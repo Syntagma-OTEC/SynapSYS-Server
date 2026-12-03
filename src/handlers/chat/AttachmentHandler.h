@@ -103,40 +103,17 @@ namespace synapsys::controller {
         AttachmentHandler(const AttachmentHandler&) = delete;
         AttachmentHandler& operator=(const AttachmentHandler&) = delete;
 
-        /**
-         * @brief Announces an upload and hands out its id.
-         *
-         * Refused if it is too large, if this user has too many waiting
-         * already, or for a DM file, if the pair has no accepted session or
-         * the recipient could not collect it: offline with the mailbox off,
-         * or with too much parked for them. Scope "hub": a file for a
-         * post in a Plexus Hub, as plexus/hubs/PlexusHubs.h uploadAllowed() says.
-         */
-        void handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Announces an upload, handing out its id; refused when too large, too many wait, or a DM file nobody could collect. */
+        void handleBegin(ClientRequest& r);
 
-        /**
-         * @brief Takes the next chunk of an upload, and records the file once the last is in.
-         *
-         * Chunks must come in order and at the announced size; anything else
-         * abandons the upload.
-         */
-        void handleChunk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Takes the next chunk, recording the file after the last; one out of order or off the announced size abandons the upload. */
+        void handleChunk(ClientRequest& r);
 
-        /**
-         * @brief Serves one chunk of a stored attachment to someone allowed to have it.
-         *
-         * With hostFp and hub, a hub's file: checked and served by the hub's host, through this server for a
-         * hub hosted elsewhere (answered when the host's pieces are in).
-         */
-        void handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Serves one chunk of an attachment to someone allowed it; a hub's file (hostFp, hub) is its host's to check and serve. */
+        void handleFetch(ClientRequest& r);
 
-        /**
-         * @brief Deletes an attachment nobody needs any more.
-         *
-         * A DM file, by its recipient once they hold it or by its sender;
-         * an unsent channel upload, or one still arriving, by its uploader.
-         */
-        void handleRelease(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Deletes an attachment nobody needs: a DM file by its sender or its recipient once held; an unsent upload by its uploader. */
+        void handleRelease(ClientRequest& r);
 
         /** @brief Whether a string has the shape of an attachment id. @return true for 32 lowercase hex characters. */
         static bool isAttachmentId(const QString& id);
@@ -160,19 +137,11 @@ namespace synapsys::controller {
             bool     hubReserved = false; ///< A hub hosted here kept room for it (PlexusHubs::uploadAllowed()); given back when it ends.
         };
 
-        /**
-         * @brief ATTACH_BEGIN {scope: "dm", toServer, toUserId}: a file for a person on a linked server.
-         *
-         * Kept here for the sender's other devices and pushed with the
-         * message that names it; the limit is the lower of both servers'
-         * and a quarter of the link's queue.
-         *
-         * @return false with @p code set when it is refused.
-         */
-        bool beginRemote(const QJsonObject& obj, Client& client, Upload& upload, const char** code);
+        /** @brief ATTACH_BEGIN {scope: "dm", toServer, toUserId}: limited to the lower of both servers' and a quarter of the link's queue. @return false once refused. */
+        bool beginRemote(ClientRequest& r, Upload& upload);
 
         /** @brief ATTACH_FETCH {attachmentId, index, hostFp, hub}: a hub's file, from the store here or from its host. */
-        void fetchHubFile(const QJsonObject& obj, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void fetchHubFile(ClientRequest& r);
 
         /** @brief Drops an unfinished upload and deletes what arrived of it. */
         void abandon(const QString& id);

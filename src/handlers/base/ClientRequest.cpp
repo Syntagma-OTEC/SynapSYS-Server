@@ -17,6 +17,12 @@ uint64_t ClientRequest::named(const char* key) {
     return id;
 }
 
+QString ClientRequest::echoed(const char* key) {
+    const QString text = body.value(QLatin1String(key)).toString();
+    echo(key, text);
+    return text;
+}
+
 bool ClientRequest::loggedIn() { return requireLogin(ctx, socket, layer, response); }
 
 void ClientRequest::fail(const QString& code, QJsonObject extra) {

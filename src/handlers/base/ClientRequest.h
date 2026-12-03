@@ -29,11 +29,17 @@ namespace synapsys::controller {
         /** @brief Refuses a request from a connection not signed in (NOT_CONNECTED). @return Whether it is signed in. */
         bool loggedIn();
 
+        /** @brief For a row with no response of its own: its answers from here on go on @p magic. */
+        void answersOn(quint32 magic) { response = magic; }
+
         /** @brief A field every refusal from here on carries, so the client knows which request it was. */
         void echo(const char* key, const QJsonValue& value) { echo_.insert(QLatin1String(key), value); }
 
         /** @brief The id under @p key, echoed from here on as the request's name. @return 0 for no id. */
         uint64_t named(const char* key);
+
+        /** @brief The text under @p key, echoed from here on as the request's name. */
+        QString echoed(const char* key);
 
         /** @brief Refuses with @p code (or a code a service gave, as given), the echo fields and any @p extra; the echo wins a clash. */
         void fail(ErrorCode code, QJsonObject extra = {}) { fail(text(code), std::move(extra)); }

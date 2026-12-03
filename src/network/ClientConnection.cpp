@@ -110,6 +110,7 @@ ClientConnection::ClientConnection(
     audit_(context),
     account_(context),
     auth_(context),
+    channelBatch_(context),
     chat_(context),
     dm_(context),
     devices_(context),
@@ -146,7 +147,7 @@ ClientConnection::ClientConnection(
 {
     frames_.add(kOwnFrames, this);
     for (FrameHandler* handler : std::initializer_list<FrameHandler*>{
-             &account_, &attachments_, &audit_, &auth_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
+             &account_, &attachments_, &audit_, &auth_, &channelBatch_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
              &recovery_, &codes_, &roleHandler_, &threads_, &cards_, &rules_, &roleMenus_, &watch_, &forum_, &docs_,
              &postSchedule_, &postAcks_, &lists_, &media_, &calls_, &events_, &scheduling_, &templates_, &reflexes_,
              &plexusAdmin_, &plexusDm_, &hubs_ })

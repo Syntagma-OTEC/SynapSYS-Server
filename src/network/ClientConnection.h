@@ -34,6 +34,7 @@
 #include "src/handlers/admin/AuditHandler.h"
 #include "src/handlers/account/AccountHandler.h"
 #include "src/handlers/account/AuthHandler.h"
+#include "src/handlers/chat/ChannelBatchHandler.h"
 #include "src/handlers/chat/ChatHandler.h"
 #include "src/handlers/dm/DMHandler.h"
 #include "src/handlers/devices/DeviceHandler.h"
@@ -385,6 +386,7 @@ private:
     AuditHandler audit_;
     AccountHandler account_;
     AuthHandler auth_;
+    ChannelBatchHandler channelBatch_;
     ChatHandler chat_;
     DMHandler dm_;
     DeviceHandler devices_;

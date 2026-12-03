@@ -21,8 +21,6 @@ namespace {
     /** @brief Entries of the id array looked at, however long the peer made it. */
     constexpr int kMaxIdsLooked = 256;
 
-    using synapsys::json::parseObject;
-
     /**
      * @brief Sends the files fetched for one request from @p from on, or hands the rest over while the peer is behind.
      *
@@ -49,23 +47,20 @@ namespace {
     }
 }
 
-void GifHandler::handleSearch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_GIF_SEARCH_RESPONSE)) return;
+void GifHandler::handleSearch(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString ref = obj["ref"].toString().left(64);
-    auto refuse = [&](const QString& code) {
-        secureLayer->sendSecure(clientSocket, MAGIC_GIF_SEARCH_RESPONSE, 1, {{"ref", ref}, {"error", code}});
-    };
+    const QString ref = r.body["ref"].toString().left(64);
+    r.echo("ref", ref);
 
-    if (!ctx.services.gifs.enabled()) return refuse(QStringLiteral("GIFS_DISABLED"));
-    const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Gif].take(limiterKey)) return refuse(QStringLiteral("RATE_LIMITED"));
+    if (!ctx.services.gifs.enabled()) return r.fail(ErrorCode::GifsDisabled);
+    const QString limiterKey = QString::number(r.userId);
+    if (!ctx.services.limiters[app::Limit::Gif].take(limiterKey)) return r.fail(ErrorCode::RateLimited);
 
-    const QString query = obj["q"].toString();
-    const int pageNumber = obj["page"].toInt(1);
+    const QString query = r.body["q"].toString();
+    const int pageNumber = r.body["page"].toInt(1);
     const auto page = ctx.services.gifs.search(query, pageNumber, limiterKey);
-    if (!page.error.isEmpty()) return refuse(page.error);
+    if (!page.error.isEmpty()) return r.fail(page.error);
 
     QJsonArray results;
     for (const auto& item : page.items) {
@@ -80,20 +75,18 @@ void GifHandler::handleSearch(const std::string& message, SocketType clientSocke
         });
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_GIF_SEARCH_RESPONSE, 0, {
-        {"ref", ref}, {"q", query}, {"page", pageNumber}, {"hasNext", page.hasNext}, {"results", results}
-    });
+    r.ok({{"ref", ref}, {"q", query}, {"page", pageNumber}, {"hasNext", page.hasNext}, {"results", results}});
 }
 
-void GifHandler::handleMedia(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_GIF_MEDIA_RESPONSE)) return;
+void GifHandler::handleMedia(ClientRequest& r) {
+    r.answersOn(MAGIC_GIF_MEDIA_RESPONSE);
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const bool full = obj["full"].toBool();
+    const bool full = r.body["full"].toBool();
     // The limit is read off the array before anything is compared: a frame
     // can hold tens of thousands of ids, and this runs before the rate limit.
     const int limit = full ? 1 : kMaxPreviewsPerRequest;
-    const QJsonArray asked = obj["ids"].toArray();
+    const QJsonArray asked = r.body["ids"].toArray();
     QStringList ids;
     QSet<QString> seen;
     for (qsizetype i = 0; i < asked.size() && i < kMaxIdsLooked && ids.size() < limit; ++i) {
@@ -105,19 +98,18 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
     }
     if (ids.isEmpty()) return;
 
-    auto refuseAll = [&](const QString& code) {
-        for (const QString& id : ids)
-            secureLayer->sendSecure(clientSocket, MAGIC_GIF_MEDIA_RESPONSE, 1, {{"id", id}, {"full", full}, {"error", code}});
+    auto refuseAll = [&](ErrorCode code) {
+        for (const QString& id : ids) r.fail(code, {{"id", id}, {"full", full}});
     };
-    if (!ctx.services.gifs.enabled()) return refuseAll(QStringLiteral("GIFS_DISABLED"));
-    const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Gif].isAllowed(limiterKey)) return refuseAll(QStringLiteral("RATE_LIMITED"));
+    if (!ctx.services.gifs.enabled()) return refuseAll(ErrorCode::GifsDisabled);
+    const QString limiterKey = QString::number(r.userId);
+    if (!ctx.services.limiters[app::Limit::Gif].isAllowed(limiterKey)) return refuseAll(ErrorCode::RateLimited);
     // Each file is a fetch from the provider and megabytes back, so each
     // counts, not the request that asked for a page of them.
     for (int i = 0; i < ids.size(); ++i) ctx.services.limiters[app::Limit::Gif].recordFailure(limiterKey);
 
     sendMedia(std::make_shared<const QVector<services::GifSearch::Media>>(ctx.services.gifs.media(ids, full, limiterKey)), 0, full,
-              clientSocket, secureLayer);
+              r.socket, r.layer);
 }
 
 }

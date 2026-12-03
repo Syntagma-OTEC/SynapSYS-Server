@@ -26,14 +26,10 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief One page of search results, or of trending ones for an empty query. */
-        void handleSearch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSearch(ClientRequest& r);
 
-        /**
-         * @brief Files for GIFs from a result: a page's previews at once, or the one being sent.
-         *
-         * Answered with one frame per GIF, so each can be shown as it arrives.
-         */
-        void handleMedia(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Files for GIFs from a result, a page's previews or the one being sent: one frame per GIF as it arrives. */
+        void handleMedia(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             { MAGIC_GIF_SEARCH, MAGIC_GIF_SEARCH_RESPONSE, kAnyBody, Access::LoggedIn, on<&GifHandler::handleSearch> },

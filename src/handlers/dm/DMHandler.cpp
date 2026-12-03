@@ -276,6 +276,14 @@ namespace {
 
     using synapsys::json::accountIn;
 
+    /** @brief The account and device a DM control is for; false for a malformed body, which is dropped unanswered. */
+    bool controlTarget(const ClientRequest& r, uint64_t& toUserId, QString& toDeviceId) {
+        if (!r.wellFormed) return false;
+        toUserId = accountIn(r.body["toUserId"]);
+        toDeviceId = r.body["toDeviceId"].toString();
+        return toUserId != 0 && devices::isDeviceId(toDeviceId);
+    }
+
     /**
      * @brief Whether this account may send another session control message now.
      *
@@ -305,24 +313,6 @@ namespace {
         return 0;
     }
 
-    /**
-     * @brief Why two people may not exchange direct messages, if one blocked the other.
-     *
-     * Asked on every path that starts, answers or carries a conversation, both
-     * ways, whether or not the two share a channel.
-     *
-     * @return BLOCKED_BY_YOU if @p from blocked @p to, BLOCKED if @p to blocked
-     *         @p from, empty when neither did.
-     */
-    QString blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
-        switch (ctx.services.blocks.between(from, to)) {
-            case services::BlockList::Between::First:  return QStringLiteral("BLOCKED_BY_YOU");
-            case services::BlockList::Between::Second: return QStringLiteral("BLOCKED");
-            case services::BlockList::Between::None:   break;
-        }
-        return {};
-    }
-
     /** @brief Whether @p userId's device list holds @p deviceId: a frame goes to no other device. */
     bool isListedDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId) {
         return ctx.userDatabase.deviceList(userId).devices.contains(deviceId);
@@ -331,24 +321,21 @@ namespace {
 
 DMHandler::~DMHandler() = default;
 
-void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-    if (!quietWriteBudget(ctx, client, QStringLiteral("dmkey:"))) return;
+void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!quietWriteBudget(ctx, r.client, QStringLiteral("dmkey:"))) return;
+    if (!r.wellFormed) return;
 
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (!doc.isObject()) return;
-    const QJsonObject obj = doc.object();
-
-    const QString dhPubKeyHex   = obj["publicKey"].toString().trimmed().toLower();
-    const QString signPubKeyB64 = obj["signPublicKey"].toString().trimmed();
+    const QString dhPubKeyHex   = r.body["publicKey"].toString().trimmed().toLower();
+    const QString signPubKeyB64 = r.body["signPublicKey"].toString().trimmed();
     if (!isHexOf(dhPubKeyHex, crypto_scalarmult_BYTES) || !isBase64Of(signPubKeyB64, crypto_sign_PUBLICKEYBYTES)
-        || (obj.contains("reset") && !obj["reset"].isBool())) {
-        qWarning() << "Ignoring a malformed DM identity from" << client.user.userId();
+        || (r.body.contains("reset") && !r.body["reset"].isBool())) {
+        qWarning() << "Ignoring a malformed DM identity from" << r.userId;
         return;
     }
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const bool reset = obj["reset"].toBool(false);
+    const uint64_t userId = r.userId;
+    const bool reset = r.body["reset"].toBool(false);
     const auto current = ctx.userDatabase.getDmIdentityKeys(userId);
     const bool same = current.found && current.dhPublicKey.toLower() == dhPubKeyHex && current.signPublicKey == signPubKeyB64;
 
@@ -368,11 +355,11 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
             case UserDatabase::KeyWrite::Same:
                 break;
             case UserDatabase::KeyWrite::Exists:
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "KEYS_EXIST"}});
+                r.layer->sendSecure(r.socket, MAGIC_ERROR, 1, {{"error", text(ErrorCode::KeysExist)}});
                 break;
             case UserDatabase::KeyWrite::Failed:
                 qWarning() << "Could not store the DM identity of" << userId;
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "SERVER_ERROR"}});
+                r.layer->sendSecure(r.socket, MAGIC_ERROR, 1, {{"error", text(ErrorCode::ServerError)}});
                 break;
         }
         return;
@@ -388,24 +375,24 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
         if (cleared) releaseSyncPins(ctx, userId, syncPins);
     }
     if (!cleared) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
-                                {{"error", "SERVER_ERROR"}, {"deviceNonce", QString::fromLatin1(client.deviceNonce.toBase64())}});
+        r.layer->sendSecure(r.socket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
+                            {{"error", text(ErrorCode::ServerError)}, {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
         return;
     }
 
     // Every other connection and every other way back in without the password ends with the old devices.
-    disconnectUserSessions(ctx, userId, QStringLiteral("DEVICE_REMOVED"), clientSocket);
+    disconnectUserSessions(ctx, userId, QStringLiteral("DEVICE_REMOVED"), r.socket);
     endAccountLink(userId, nullptr, QStringLiteral("RESET"));
     endAccountSyncPeers(userId, QStringLiteral("RESET"));
 
-    bindDevice(ctx, client, client.deviceId, DeviceState::First);
-    ctx.userDatabase.bindResumeChainDevice(client.resumeChain, userId, client.deviceId);
+    bindDevice(ctx, r.client, r.client.deviceId, DeviceState::First);
+    ctx.userDatabase.bindResumeChainDevice(r.client.resumeChain, userId, r.client.deviceId);
     drain_.reset();
 
     // The nonce is the one the last hello answer handed out, not spent yet: told again, as every hello answer does.
-    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 0,
-                            {{"status", "success"}, {"state", "first"}, {"maxDevices", maxDevices()},
-                             {"deviceNonce", QString::fromLatin1(client.deviceNonce.toBase64())}});
+    r.layer->sendSecure(r.socket, MAGIC_DEVICE_HELLO_RESPONSE, 0,
+                        {{"status", "success"}, {"state", "first"}, {"maxDevices", maxDevices()},
+                         {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
 
     announceDeviceList(ctx, userId, 0);
     recordAudit(ctx, userId, model::audit::DeviceReset, model::AuditTarget::User, userId);
@@ -432,20 +419,17 @@ bool DMHandler::signedPrekeyIsValid(uint64_t userId, const QString& deviceId, qi
                                        reinterpret_cast<const unsigned char*>(signPublicKey.constData())) == 0;
 }
 
-void DMHandler::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-    if (!quietWriteBudget(ctx, client)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
+void DMHandler::handlePrekeyUpload(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!quietWriteBudget(ctx, r.client)) return;
+    if (!r.wellFormed) return;
 
     // Under the device this connection named: each device has its own.
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const QString deviceId = client.deviceId;
+    const uint64_t userId = r.userId;
+    const QString deviceId = r.client.deviceId;
 
-    if (obj.contains("spk") && obj["spk"].isObject()) {
-        QJsonObject spkObj = obj["spk"].toObject();
+    if (r.body.contains("spk") && r.body["spk"].isObject()) {
+        QJsonObject spkObj = r.body["spk"].toObject();
         const QString keyIdStr = spkObj["keyId"].toString();
         QString pubKey     = spkObj["publicKey"].toString();
         QString sig        = spkObj["signature"].toString();
@@ -464,12 +448,12 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
     // The whole set the device holds, sent in place of what was on file:
     // a key it no longer has would be handed out, and the request made with
     // it could never be answered.
-    if (obj["replace"].toBool() && obj["opks"].isArray())
+    if (r.body["replace"].toBool() && r.body["opks"].isArray())
         ctx.userDatabase.deleteOneTimePrekeys(userId, deviceId);
 
-    if (obj.contains("opks") && obj["opks"].isArray()) {
+    if (r.body.contains("opks") && r.body["opks"].isArray()) {
         QVector<QPair<qint64, QString>> keys;
-        for (const QJsonValue& v : obj["opks"].toArray()) {
+        for (const QJsonValue& v : r.body["opks"].toArray()) {
             if (!v.isObject() || keys.size() >= kMaxOpksPerUpload) break;
             QJsonObject o = v.toObject();
             const QString keyIdStr = o["keyId"].toString();
@@ -486,37 +470,25 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
     }
 }
 
-void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_IDENTITY_RESPONSE)) return;
+void DMHandler::handleDmIdentityRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    QString requesterKey = QString::number(client.user.userId());
+    QString requesterKey = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Prekey].isAllowed(requesterKey)) {
         int wait = ctx.services.limiters[app::Limit::Prekey].secondsUntilUnlocked(requesterKey);
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
-        return;
+        return r.fail(ErrorCode::RateLimited, {{"retryAfter", wait}});
     }
     ctx.services.limiters[app::Limit::Prekey].recordFailure(requesterKey);   // count this request toward the window
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QString userIdStr = doc.object()["userId"].toString().trimmed();
+    QString userIdStr = r.body["userId"].toString().trimmed();
     bool ok = false;
     uint64_t targetUserId = userIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
+    if (!ok || targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
 
     auto identity = ctx.userDatabase.getDmIdentityKeys(targetUserId);
-    if (!identity.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "NO_DM_IDENTITY"}});
-        return;
-    }
+    if (!identity.found) return r.fail(ErrorCode::NoDmIdentity);
 
     qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
 
@@ -539,51 +511,37 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
         if (!log.isEmpty()) out["log"] = log;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 0, out);
+    r.ok(out);
 }
 
-void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PREKEY_BUNDLE_RESPONSE)) return;
+void DMHandler::handlePrekeyBundleRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    QString requesterKey = QString::number(client.user.userId());
+    QString requesterKey = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Prekey].take(requesterKey)) {
         int wait = ctx.services.limiters[app::Limit::Prekey].secondsUntilUnlocked(requesterKey);
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
-        return;
+        return r.fail(ErrorCode::RateLimited, {{"retryAfter", wait}});
     }
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    const uint64_t targetUserId = accountIn(doc.object()["userId"]);
-    if (targetUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
+    const uint64_t targetUserId = accountIn(r.body["userId"]);
+    if (targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
     const QString userIdStr = QString::number(targetUserId);
-    const bool own = targetUserId == static_cast<uint64_t>(client.user.userId());
+    r.echo("userId", userIdStr);
+    const bool own = targetUserId == r.userId;
 
     // A bundle starts a conversation, and spends one of the target's keys.
     if (!own) {
-        if (const QString refusal = blockRefusal(ctx, client.user.userId(), targetUserId); !refusal.isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", refusal}, {"userId", userIdStr}});
-            return;
-        }
+        if (const auto refusal = blockRefusal(ctx, r.userId, targetUserId)) return r.fail(*refusal);
     }
 
     // The devices the signed list holds; one's own without the asking device,
     // which sets up sessions with its siblings.
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(targetUserId);
-    if (!list.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}, {"userId", userIdStr}});
-        return;
-    }
+    if (!list.found) return r.fail(ErrorCode::NoPrekeyBundle);
     QStringList wanted = list.devices;
-    if (own) wanted.removeAll(client.deviceId);
+    if (own) wanted.removeAll(r.client.deviceId);
 
     // Bounded for the target as well: each answer spends one of each device's
     // one-time keys, and a pool anyone could drain would be no pool. Past
@@ -595,10 +553,7 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     if (spendsOpk) ctx.services.limiters[app::Limit::Prekey].recordFailure(targetKey);
 
     const UserDatabase::DmBundles bundles = ctx.userDatabase.fetchDmBundles(targetUserId, wanted, spendsOpk);
-    if (!bundles.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}, {"userId", userIdStr}});
-        return;
-    }
+    if (!bundles.found) return r.fail(ErrorCode::NoPrekeyBundle);
 
     // In device order, as the transcript frames them; a listed device with no
     // signed prekey yet has no part, and is not reachable until it has one.
@@ -654,33 +609,32 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     out["serverSignature"] = QString::fromLatin1(ctx.services.identity.sign(transcript).toBase64());
     if (!identityLog.isEmpty()) out["log"] = identityLog;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 0, out);
+    r.ok(out);
 }
 
-void DMHandler::handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    relayMessage(message, clientSocket, client, secureLayer, false);
+void DMHandler::handleDmMessageSend(ClientRequest& r) {
+    relayMessage(r, false);
 }
 
-void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    relayMessage(message, clientSocket, client, secureLayer, true);
+void DMHandler::handleDmMessageEdit(ClientRequest& r) {
+    relayMessage(r, true);
 }
 
-void DMHandler::relayMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool edit) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_MESSAGE_SEND_RESPONSE)) return;
+void DMHandler::relayMessage(ClientRequest& r, bool edit) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QJsonObject& obj = r.body;
     const uint64_t toUserId = accountIn(obj["toUserId"]);
     const QString toUserIdStr = QString::number(toUserId);
     const QString messageId = obj["messageId"].toString().trimmed();
 
     // Every refusal names the conversation, and an edit's the message it was for.
+    r.echo("toUserId", toUserIdStr);
+    if (edit) r.echo("messageId", messageId);
     bool refused = false;
-    const auto refuse = [&](const QString& error, QJsonObject extra = {}) {
+    const auto refuse = [&](const auto& code, QJsonObject extra = {}) {
         refused = true;
-        extra["error"] = error;
-        extra["toUserId"] = toUserIdStr;
-        if (edit) extra["messageId"] = messageId;
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1, extra);
+        r.fail(code, std::move(extra));
     };
 
     // Every send is answered, taken or not, in the order sent: the sender
@@ -691,11 +645,11 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
         if (refused || std::uncaught_exceptions() > exceptionsAtEntry) return;
         QJsonObject taken{ {"status", "success"}, {"toUserId", toUserIdStr} };
         if (edit) taken["messageId"] = messageId;
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 0, taken);
+        r.ok(taken);
     });
 
     if (toUserId == 0 || (edit && (messageId.isEmpty() || messageId.size() > 32))) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
+        refuse(ErrorCode::InvalidFormat);
         return;
     }
 
@@ -709,16 +663,16 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
     const QJsonValue sentAt = obj["timestamp"];
     const qint64 timestampMs = sentAt.isDouble() ? sentAt.toInteger() : sentAt.toString().toLongLong();
 
-    if (const int wait = dmMessageWait(ctx, client)) {
-        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfterSeconds", wait}});
+    if (const int wait = dmMessageWait(ctx, r.client)) {
+        refuse(ErrorCode::RateLimited, {{"retryAfterSeconds", wait}});
         return;
     }
 
-    const uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-    const QString fromDeviceId = client.deviceId;
+    const uint64_t fromUserId = r.userId;
+    const QString fromDeviceId = r.client.deviceId;
 
-    if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
-        refuse(refusal);
+    if (const auto refusal = blockRefusal(ctx, fromUserId, toUserId)) {
+        refuse(*refusal);
         return;
     }
 
@@ -726,14 +680,14 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
     // answered, a device's name, new account keys), keyed to them alone. Never an edit.
     const bool toSelf = toUserId == fromUserId;
     if (toSelf && edit) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
+        refuse(ErrorCode::InvalidFormat);
         return;
     }
 
     // Only between two people who agreed to talk. Without this any account
     // could push ciphertext, and fill the mailbox, of anyone on the server.
     if (!toSelf && !ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
-        refuse(QStringLiteral("NO_DM_SESSION"));
+        refuse(ErrorCode::NoDmSession);
         return;
     }
 
@@ -748,17 +702,17 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
 
     // The caller's device as the list has it now, not as it had it at hello: a device removed since sends nothing.
     if (!ours.found || !ours.devices.contains(fromDeviceId)) {
-        refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+        refuse(ErrorCode::DeviceNotLinked);
         return;
     }
 
     if (!devices::keysMatch(envelope, theirs.reachable, theirVersion, ourOthers, ours.version)) {
-        refuse(QStringLiteral("DEVICES_CHANGED"), {{"listVersion", static_cast<qint64>(theirVersion)},
-                                                   {"ownListVersion", static_cast<qint64>(ours.version)}});
+        refuse(ErrorCode::DevicesChanged, {{"listVersion", static_cast<qint64>(theirVersion)},
+                                           {"ownListVersion", static_cast<qint64>(ours.version)}});
         return;
     }
     if (toSelf ? ourOthers.isEmpty() : theirs.reachable.isEmpty()) {
-        refuse(QStringLiteral("NO_DEVICES"));
+        refuse(ErrorCode::NoDevices);
         return;
     }
 
@@ -847,8 +801,8 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
     // Told, not assumed: a message that reached no device would otherwise
     // vanish with the sender none the wiser. Its own copies do not go then.
     if (!reached) {
-        if (!mailboxOn) refuse(QStringLiteral("RECIPIENT_OFFLINE_NO_MAILBOX"));
-        else refuse(full && !failed ? QStringLiteral("MAILBOX_FULL") : QStringLiteral("SERVER_ERROR"));
+        if (!mailboxOn) refuse(ErrorCode::RecipientOfflineNoMailbox);
+        else refuse(full && !failed ? ErrorCode::MailboxFull : ErrorCode::ServerError);
         return;
     }
 
@@ -870,16 +824,14 @@ void DMHandler::relayMessage(const std::string& message, SocketType clientSocket
     }
 }
 
-void DMHandler::handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-    if (!quietWriteBudget(ctx, client)) return;
+void DMHandler::handleDmMailboxPrefUpdate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!quietWriteBudget(ctx, r.client)) return;
+    if (!r.wellFormed) return;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-
-    bool enabled = doc.object()["enabled"].toBool(true);
-    ctx.userDatabase.setDmMailboxPreference(static_cast<uint64_t>(client.user.userId()), enabled);
-    client.user.setDmMailboxEnabled(enabled);   // keep the in-memory Client copy in sync too
+    bool enabled = r.body["enabled"].toBool(true);
+    ctx.userDatabase.setDmMailboxPreference(r.userId, enabled);
+    r.client.user.setDmMailboxEnabled(enabled);   // keep the in-memory Client copy in sync too
 }
 
 void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -941,17 +893,15 @@ void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secure
     sendHeld(drain_, clientSocket, secureLayer);
 }
 
-void DMHandler::handleDmMailboxAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void DMHandler::handleDmMailboxAck(ClientRequest& r) {
     // Quietly, like the other fire-and-forget uploads: nothing answers an
     // acknowledgement, and one that is refused comes again with the next.
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!r.loggedIn()) return;
 
-    const QString key = QString::number(client.user.userId());
+    const QString key = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Query].take(key)) return;
-
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (!doc.isObject()) return;
-    const QJsonObject obj = doc.object();
+    if (!r.wellFormed) return;
+    const QJsonObject& obj = r.body;
 
     // Either key may be missing; one that is there has to be a good id, or
     // the whole frame is dropped.
@@ -970,7 +920,7 @@ void DMHandler::handleDmMailboxAck(const std::string& message, SocketType client
     if (messagesUpTo <= ackedMessages_ && controlsUpTo <= ackedControls_) return;
 
     // Only this device's rows: another device of the account still has its own to fetch.
-    if (!ctx.userDatabase.acknowledgeDmMailbox(static_cast<uint64_t>(client.user.userId()), client.deviceId,
+    if (!ctx.userDatabase.acknowledgeDmMailbox(r.userId, r.client.deviceId,
                                                messagesUpTo > ackedMessages_ ? messagesUpTo : 0,
                                                controlsUpTo > ackedControls_ ? controlsUpTo : 0))
         return;   // not counted, so the next one deletes them
@@ -1007,16 +957,13 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, const QString& toDevice
     }
 }
 
-void DMHandler::handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    const uint64_t toUserId = accountIn(obj["toUserId"]);
-    const QString toDeviceId = obj["toDeviceId"].toString();
-    if (toUserId == 0 || !devices::isDeviceId(toDeviceId)) return;
+void DMHandler::handleDmRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_ERROR);
+    uint64_t toUserId = 0;
+    QString toDeviceId;
+    if (!controlTarget(r, toUserId, toDeviceId)) return;
+    const QJsonObject& obj = r.body;
     if (!isBase64Of(obj["ephemeralPublicKey"].toString(), crypto_scalarmult_BYTES)) return;
     if (!isKeyId(obj["spkKeyId"].toString())) return;
     if (obj.contains("opkKeyId") && !isKeyId(obj["opkKeyId"].toString())) return;
@@ -1026,8 +973,8 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     // A device session is silent: one more device of a conversation already
     // agreed to, or one of the account's own. Otherwise it asks a person.
     const bool deviceSession = obj["device"].toBool(false);
-    const uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-    const QString fromDeviceId = client.deviceId;
+    const uint64_t fromUserId = r.userId;
+    const QString fromDeviceId = r.client.deviceId;
     const bool own = fromUserId == toUserId;
     if (own && (!deviceSession || toDeviceId == fromDeviceId)) return;
 
@@ -1046,34 +993,26 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
         if (QJsonDocument(first).toJson(QJsonDocument::Compact).size() > kMaxLocalFirstBytes) return;
     }
 
-    if (!dmControlBudget(ctx, client, deviceSession ? "devsession:" : "")) return;
+    if (!dmControlBudget(ctx, r.client, deviceSession ? "devsession:" : "")) return;
 
     // Someone who is there to answer: not a banned account, not an id nobody has.
     if (!own && !ctx.userDatabase.userExists(toUserId)) return;
 
     if (!own) {
-        if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
-            return;
-        }
+        if (const auto refusal = blockRefusal(ctx, fromUserId, toUserId))
+            return r.fail(*refusal, {{"toUserId", QString::number(toUserId)}});
     }
 
     // To a device the recipient's list holds: one removed or never listed gets nothing.
-    if (!isListedDevice(ctx, toUserId, toDeviceId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
-            {{"error", "DEVICES_CHANGED"}, {"toUserId", QString::number(toUserId)}, {"toDeviceId", toDeviceId}});
-        return;
-    }
+    if (!isListedDevice(ctx, toUserId, toDeviceId))
+        return r.fail(ErrorCode::DevicesChanged, {{"toUserId", QString::number(toUserId)}, {"toDeviceId", toDeviceId}});
 
     if (deviceSession) {
         if (!own && !ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
     } else {
         // A timed-out member starts no new conversations; ones already accepted
         // go on, end to end, between the two of them.
-        if (!timeoutRefusal(ctx, fromUserId).isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TIMED_OUT"}});
-            return;
-        }
+        if (!timeoutRefusal(ctx, fromUserId).isEmpty()) return r.fail(ErrorCode::TimedOut);
 
         if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
             qWarning() << "Could not record a DM request from" << fromUserId << "to" << toUserId;
@@ -1099,26 +1038,20 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
                           relayPayload, own);
 }
 
-void DMHandler::handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void DMHandler::handleDmRequestAccept(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_ERROR);
+    uint64_t toUserId = 0;
+    QString toDeviceId;
+    if (!controlTarget(r, toUserId, toDeviceId)) return;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    const uint64_t toUserId = accountIn(obj["toUserId"]);
-    const QString toDeviceId = obj["toDeviceId"].toString();
-    if (toUserId == 0 || !devices::isDeviceId(toDeviceId)) return;
-
-    const uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t fromUserId = r.userId;
     if (fromUserId == toUserId) return;
-    if (!dmControlBudget(ctx, client)) return;
+    if (!dmControlBudget(ctx, r.client)) return;
+    r.echo("toUserId", QString::number(toUserId));
 
     // A request sent before the block is left waiting; rejecting it still works.
-    if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
-        return;
-    }
+    if (const auto refusal = blockRefusal(ctx, fromUserId, toUserId)) return r.fail(*refusal);
 
     // Answered to the device that asked, which must still be one of the requester's.
     if (!isListedDevice(ctx, toUserId, toDeviceId)) return;
@@ -1132,33 +1065,28 @@ void DMHandler::handleDmRequestAccept(const std::string& message, SocketType cli
             qWarning() << "Ignoring a DM accept from" << fromUserId << "for" << toUserId << "accepted already";
             return;
         }
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "NO_REQUEST"}, {"toUserId", QString::number(toUserId)}});
-        return;
+        return r.fail(ErrorCode::NoRequest);
     }
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"]   = QString::number(fromUserId);
-    relayPayload["fromDeviceId"] = client.deviceId;
+    relayPayload["fromDeviceId"] = r.client.deviceId;
 
-    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, client.deviceId, QStringLiteral("ACCEPT"), MAGIC_DM_REQUEST_ACCEPT,
+    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("ACCEPT"), MAGIC_DM_REQUEST_ACCEPT,
                           relayPayload);
 }
 
-void DMHandler::handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void DMHandler::handleDmRequestReject(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    uint64_t toUserId = 0;
+    QString toDeviceId;
+    if (!controlTarget(r, toUserId, toDeviceId)) return;
+    const QJsonObject& obj = r.body;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    const uint64_t toUserId = accountIn(obj["toUserId"]);
-    const QString toDeviceId = obj["toDeviceId"].toString();
-    if (toUserId == 0 || !devices::isDeviceId(toDeviceId)) return;
-
-    const uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t fromUserId = r.userId;
     const bool own = fromUserId == toUserId;
-    if (own && toDeviceId == client.deviceId) return;
-    if (!dmControlBudget(ctx, client)) return;
+    if (own && toDeviceId == r.client.deviceId) return;
+    if (!dmControlBudget(ctx, r.client)) return;
     if (!isListedDevice(ctx, toUserId, toDeviceId)) return;
 
     // Not declined but unanswerable: made with a key this device no longer
@@ -1170,28 +1098,26 @@ void DMHandler::handleDmRequestReject(const std::string& message, SocketType cli
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"]   = QString::number(fromUserId);
-    relayPayload["fromDeviceId"] = client.deviceId;
+    relayPayload["fromDeviceId"] = r.client.deviceId;
 
     // Only that word is passed on, so the requester can ask again.
     if (unanswerable) relayPayload["reason"] = QStringLiteral("KEYS");
 
-    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, client.deviceId, QStringLiteral("REJECT"), MAGIC_DM_REQUEST_REJECT,
+    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("REJECT"), MAGIC_DM_REQUEST_REJECT,
                           relayPayload, own);
 }
 
-void DMHandler::handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
+void DMHandler::handleDmSessionEnd(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!r.wellFormed) return;
+    const QJsonObject& obj = r.body;
 
     const uint64_t toUserId = accountIn(obj["toUserId"]);
     if (toUserId == 0) return;
 
-    const uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t fromUserId = r.userId;
     if (fromUserId == toUserId) return;
-    if (!dmControlBudget(ctx, client)) return;
+    if (!dmControlBudget(ctx, r.client)) return;
 
     // Nothing to end means nothing to tell the other side: otherwise anyone
     // could fill anyone's mailbox with endings of conversations never had.
@@ -1199,7 +1125,7 @@ void DMHandler::handleDmSessionEnd(const std::string& message, SocketType client
 
     // The conversation ends on every device of both: each of the recipient's,
     // and each of the sender's but this one, which is told whose conversation it was.
-    const QString fromDeviceId = client.deviceId;
+    const QString fromDeviceId = r.client.deviceId;
     const QJsonObject toThem{ {"fromUserId", QString::number(fromUserId)}, {"fromDeviceId", fromDeviceId} };
     for (const QString& device : ctx.userDatabase.deviceList(toUserId).devices)
         relayOrQueueDmControl(toUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toThem);
@@ -1211,59 +1137,44 @@ void DMHandler::handleDmSessionEnd(const std::string& message, SocketType client
             relayOrQueueDmControl(fromUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toUs, true);
 }
 
-void DMHandler::handleBlockSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BLOCK_SET_RESPONSE)) return;
+void DMHandler::handleBlockSet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!r.wellFormed || !r.body["blocked"].isBool()) return r.fail(ErrorCode::InvalidJson);
 
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    const QJsonObject obj = doc.object();
-    if (!doc.isObject() || !obj["blocked"].isBool()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
-
-    const QString userIdStr = obj["userId"].toString().trimmed();
+    const QString userIdStr = r.body["userId"].toString().trimmed();
     bool ok = false;
     const uint64_t who = userIdStr.size() <= 20 ? userIdStr.toULongLong(&ok) : 0;
-    if (!ok || who == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
+    if (!ok || who == 0) return r.fail(ErrorCode::InvalidUserId);
 
     const QString whoStr = QString::number(who);
-    const uint64_t by = static_cast<uint64_t>(client.user.userId());
+    r.echo("userId", whoStr);
+    const uint64_t by = r.userId;
 
     // Each change reaches every device of the account; a loop of them would
     // be a way to make all of them redraw everything over and over.
     const QString key = QStringLiteral("block:") + QString::number(by);
-    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))},
-             {"userId", whoStr}});
-        return;
-    }
+    auto& limiter = ctx.services.limiters[app::Limit::Chat];
+    if (!limiter.take(key)) return r.fail(ErrorCode::RateLimited, {{"retryAfter", std::max(1, limiter.secondsUntilUnlocked(key))}});
 
-    const bool blocked = obj["blocked"].toBool();
+    const bool blocked = r.body["blocked"].toBool();
     qint64 atMs = 0;
     QString error;
     if (!blocked) {
         error = ctx.services.blocks.unblock(by, who);
     } else if (who != by && !ctx.userDatabase.userExists(who)) {
         // Only someone who is there: not an id nobody has, which would only fill the list.
-        error = QStringLiteral("INVALID_USER_ID");
+        error = text(ErrorCode::InvalidUserId);
     } else if (ctx.plexusDm && ctx.services.blocks.between(by, who) != services::BlockList::Between::First
                && static_cast<int>(ctx.services.blocks.blockedBy(by).size()) + ctx.plexusDm->memberBlockCount(by) >= services::BlockSet::kMaxPerUser) {
         // One cap for blocks of people here and on linked servers together.
-        error = QStringLiteral("BLOCK_LIMIT");
+        error = text(ErrorCode::BlockLimit);
     } else {
         error = ctx.services.blocks.block(by, who, atMs);
     }
 
-    if (!error.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", error}, {"userId", whoStr}});
-        return;
-    }
+    if (!error.isEmpty()) return r.fail(error);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 0, {{"status", "success"}, {"userId", whoStr}});
+    r.ok({{"status", "success"}, {"userId", whoStr}});
 
     // Every device of the account hides them, or shows them again, at once.
     deliverToSessions(ctx, by, MAGIC_BLOCKS_CHANGED,

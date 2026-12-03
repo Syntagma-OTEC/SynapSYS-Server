@@ -16,6 +16,7 @@
 #include <QRegularExpression>
 
 #include "src/app/ServerContext.h"
+#include "src/handlers/base/ErrorCode.h"
 #include "src/model/Role.h"
 #include "src/rules/BoundedJson.h"
 
@@ -560,6 +561,9 @@ namespace synapsys::controller {
      * @return "POST_LOCKED", "THREAD_ARCHIVED" or "THREAD_LOCKED"; nullptr for a channel that is not a thread, or open.
      */
     const char* threadWriteRefusal(ServerContext& ctx, uint64_t channel, quint64 perms);
+
+    /** @return BLOCKED_BY_YOU when @p from blocked @p to, BLOCKED when @p to blocked @p from; nothing between strangers. */
+    std::optional<ErrorCode> blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to);
 
     /** @return "TIMED_OUT" while the account is timed out, else empty. For what is not in a channel. */
     QString timeoutRefusal(ServerContext& ctx, uint64_t userId);

@@ -64,8 +64,6 @@ namespace {
      */
     constexpr qint64 kIncompleteLifetimeSecs = 24ll * 60 * 60;
 
-    using synapsys::json::parseObject;
-
     QString randomId() {
         unsigned char raw[16];
         randombytes_buf(raw, sizeof(raw));
@@ -160,39 +158,32 @@ void AttachmentHandler::abandon(const QString& id) {
     if (anyStored) ctx.messageController.attachments().discard(id);
 }
 
-void AttachmentHandler::handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_BEGIN_RESPONSE)) return;
+void AttachmentHandler::handleBegin(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString ref = obj["ref"].toString().left(64);
-    auto refuse = [&](const char* code) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_BEGIN_RESPONSE, 1, {{"ref", ref}, {"error", code}});
-    };
+    const QString ref = r.body["ref"].toString().left(64);
+    r.echo("ref", ref);
 
-    const qint64 size = obj["size"].toInteger(0);
-    const QString scope = obj["scope"].toString();
+    const qint64 size = r.body["size"].toInteger(0);
+    const QString scope = r.body["scope"].toString();
     const bool hub = scope == QLatin1String("hub");
-    if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm") && !hub)) return refuse("INVALID_FORMAT");
-    if (!hub && size > maxAttachmentBlobBytes()) return refuse("ATTACHMENT_TOO_LARGE");
+    if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm") && !hub)) return r.fail(ErrorCode::InvalidFormat);
+    if (!hub && size > maxAttachmentBlobBytes()) return r.fail(ErrorCode::AttachmentTooLarge);
 
     // A hub's file: the hub's say first (member, cap, what the hub may hold), so the answer names the hub's reason.
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t userId = r.userId;
     services::PlexusHubs::UploadCheck hubCheck;
     QString hubId, hubHost;
     if (hub) {
-        const QJsonValue hostValue = obj.value(QLatin1String("hostFp"));
+        const QJsonValue hostValue = r.body.value(QLatin1String("hostFp"));
         hubHost = hostValue.isString() ? hostValue.toString().toLower() : QString();
-        hubId = obj.value(QLatin1String("hub")).toString();
+        hubId = r.body.value(QLatin1String("hub")).toString();
         if ((!hostValue.isUndefined() && !hostValue.isNull() && !hostValue.isString())
             || (!hubHost.isEmpty() && !services::plexushub::isFp(hubHost)) || !services::plexushub::isId(hubId))
-            return refuse("INVALID_FORMAT");
-        if (!ctx.plexusHubs || !ctx.plexusHubs->ready()) return refuse("SERVER_ERROR");
+            return r.fail(ErrorCode::InvalidFormat);
+        if (!ctx.plexusHubs || !ctx.plexusHubs->ready()) return r.fail(ErrorCode::ServerError);
         hubCheck = ctx.plexusHubs->uploadAllowed(userId, hubHost, hubId, size);
-        if (!hubCheck.error.isEmpty()) {
-            static thread_local QByteArray why;
-            why = hubCheck.error.toLatin1();
-            return refuse(why.constData());
-        }
+        if (!hubCheck.error.isEmpty()) return r.fail(hubCheck.error);
     }
 
     // A hub hosted here kept room for this upload: given back if it is refused below; else when it ends.
@@ -202,15 +193,15 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     });
 
     const QString limiterKey = QString::number(userId);
-    if (!ctx.services.limiters[app::Limit::Upload].isAllowed(limiterKey)) return refuse("RATE_LIMITED");
+    if (!ctx.services.limiters[app::Limit::Upload].isAllowed(limiterKey)) return r.fail(ErrorCode::RateLimited);
     ctx.services.limiters[app::Limit::Upload].recordFailure(limiterKey);   // every upload counts toward the window
 
     expireIdle();
-    if (uploads_.size() >= kMaxConcurrentUploads) return refuse("TOO_MANY_UPLOADS");
+    if (uploads_.size() >= kMaxConcurrentUploads) return r.fail(ErrorCode::TooManyUploads);
     if (ctx.messageController.attachments().pendingCountForOwner(userId) >= kMaxPendingPerUser)
-        return refuse("TOO_MANY_UPLOADS");
+        return r.fail(ErrorCode::TooManyUploads);
     if (ctx.messageController.attachments().bytesStoredForOwner(userId) + size > maxAttachmentStorageBytes())
-        return refuse("STORAGE_QUOTA");
+        return r.fail(ErrorCode::StorageQuota);
 
     Upload upload;
     upload.owner = userId;
@@ -224,49 +215,44 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         upload.hubReserved = hubReserved;
         upload.hash = std::make_shared<crypto_generichash_state>();
         crypto_generichash_init(upload.hash.get(), nullptr, 0, 32);
-    } else if (scope == QLatin1String("dm") && obj.contains(QLatin1String("toServer"))) {
-        const char* code = nullptr;
-        if (!beginRemote(obj, client, upload, &code)) return refuse(code);
+    } else if (scope == QLatin1String("dm") && r.body.contains(QLatin1String("toServer"))) {
+        if (!beginRemote(r, upload)) return;
     } else if (scope == QLatin1String("dm")) {
         bool ok = false;
-        const uint64_t to = obj["toUserId"].toString().toULongLong(&ok);
-        if (!ok || to == 0 || to == userId) return refuse("INVALID_USER_ID");
+        const uint64_t to = r.body["toUserId"].toString().toULongLong(&ok);
+        if (!ok || to == 0 || to == userId) return r.fail(ErrorCode::InvalidUserId);
 
         // The same conditions a DM's text meets: a file nobody could ever
         // collect should not be taken in the first place.
-        if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return refuse("NO_DM_SESSION");
+        if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return r.fail(ErrorCode::NoDmSession);
 
         // As a DM's text is refused, either way round: the session stays
         // accepted after a block, and a file parked for someone who blocked
         // the sender could never be named by a message.
-        switch (ctx.services.blocks.between(userId, to)) {
-            case services::BlockList::Between::First:  return refuse("BLOCKED_BY_YOU");
-            case services::BlockList::Between::Second: return refuse("BLOCKED");
-            case services::BlockList::Between::None:   break;
-        }
+        if (const auto refusal = blockRefusal(ctx, userId, to)) return r.fail(*refusal);
         if (!isOnline(to) && !ctx.userDatabase.getDmMailboxPreference(to))
-            return refuse("RECIPIENT_OFFLINE_NO_MAILBOX");
+            return r.fail(ErrorCode::RecipientOfflineNoMailbox);
         if (ctx.messageController.attachments().parkedCountForRecipient(to) >= kMaxParkedPerRecipient
             || ctx.messageController.attachments().parkedCountForRecipient(to, userId) >= kMaxParkedPerSender)
-            return refuse("MAILBOX_FULL");
+            return r.fail(ErrorCode::MailboxFull);
 
         // Fetched by each device that can read the message naming it, as the
         // message's keys reach them: the recipient's, and the sender's others.
         // The sender's device as its list has it now: one removed since it said hello uploads nothing.
-        if (client.deviceState != model::DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
+        if (r.client.deviceState != model::DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
         const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(userId, true);
-        if (!ours.found || !ours.devices.contains(client.deviceId)) return refuse("DEVICE_NOT_LINKED");
+        if (!ours.found || !ours.devices.contains(r.client.deviceId)) return r.fail(ErrorCode::DeviceNotLinked);
 
         const UserDatabase::DeviceList theirs = ctx.userDatabase.deviceList(to, true);
-        if (theirs.reachable.isEmpty()) return refuse("NO_DEVICES");
+        if (theirs.reachable.isEmpty()) return r.fail(ErrorCode::NoDevices);
         QStringList fetchers;
         for (const QString& d : theirs.reachable) fetchers << QString::number(to) + QLatin1Char(':') + d;
         for (const QString& d : ours.reachable)
-            if (d != client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
+            if (d != r.client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
 
         upload.dm = true;
         upload.recipient = to;
-        upload.ownerDevice = client.deviceId;
+        upload.ownerDevice = r.client.deviceId;
         upload.devices = fetchers;
     }
 
@@ -274,14 +260,14 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     // costs nothing, since chunks go to the database as they arrive.
     if (adjustAnnounced(userId, size) > maxAnnouncedPerUser()) {
         adjustAnnounced(userId, -size);
-        return refuse("TOO_MANY_UPLOADS");
+        return r.fail(ErrorCode::TooManyUploads);
     }
 
     const QString id = randomId();
     uploads_.insert(id, upload);
     unreserve.dismiss();
 
-    secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_BEGIN_RESPONSE, 0, {
+    r.ok({
         {"ref", ref},
         {"attachmentId", id},
         {"chunkSize", kAttachmentChunkBytes},
@@ -289,81 +275,72 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     });
 }
 
-bool AttachmentHandler::beginRemote(const QJsonObject& obj, Client& client, Upload& upload, const char** code) {
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const auto server = services::plexusdm::serverIn(obj.value(QLatin1String("toServer")));
-    const auto to = services::plexusdm::userIdIn(obj.value(QLatin1String("toUserId")));
+bool AttachmentHandler::beginRemote(ClientRequest& r, Upload& upload) {
+    const uint64_t userId = r.userId;
+    const auto server = services::plexusdm::serverIn(r.body.value(QLatin1String("toServer")));
+    const auto to = services::plexusdm::userIdIn(r.body.value(QLatin1String("toUserId")));
     if (!server || !to) {
-        *code = "INVALID_USER_ID";
+        r.fail(ErrorCode::InvalidUserId);
         return false;
     }
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) {
-        *code = "NOT_LINKED";
+        r.fail(ErrorCode::NotLinked);
         return false;
     }
 
     // From a device the account's list holds now, as a local DM file.
-    if (client.deviceState != model::DeviceState::Linked) {
-        *code = "DEVICE_NOT_LINKED";
+    if (r.client.deviceState != model::DeviceState::Linked) {
+        r.fail(ErrorCode::DeviceNotLinked);
         return false;
     }
     const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(userId, true);
-    if (!ours.found || !ours.devices.contains(client.deviceId)) {
-        *code = "DEVICE_NOT_LINKED";
+    if (!ours.found || !ours.devices.contains(r.client.deviceId)) {
+        r.fail(ErrorCode::DeviceNotLinked);
         return false;
     }
 
     // The conversation, the blocks and the limit are the link service's to say.
-    static thread_local QByteArray error;
-    error = ctx.plexusDm->fileAllowed(*route, userId, *to, upload.size).toLatin1();
+    const QString error = ctx.plexusDm->fileAllowed(*route, userId, *to, upload.size);
     if (!error.isEmpty()) {
-        *code = error.constData();
+        r.fail(error);
         return false;
     }
 
     // Fetched here by the sender's other devices; the person there gets the copy pushed to their server.
     QStringList fetchers;
     for (const QString& d : ours.reachable)
-        if (d != client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
+        if (d != r.client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
 
     upload.dm = true;
     upload.recipient = 0;
-    upload.ownerDevice = client.deviceId;
+    upload.ownerDevice = r.client.deviceId;
     upload.devices = fetchers;
     upload.toLinkId = route->linkId;
     upload.toRemoteUser = *to;
     return true;
 }
 
-void AttachmentHandler::handleChunk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_CHUNK_RESPONSE)) return;
+void AttachmentHandler::handleChunk(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString id = obj["attachmentId"].toString();
-    const int index = obj["index"].toInt(-1);
-    auto refuse = [&](const char* code) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1, {{"attachmentId", id}, {"error", code}});
-    };
+    const QString id = r.echoed("attachmentId");
+    const int index = r.body["index"].toInt(-1);
 
     // Per account, and answered with the attachment it was for.
-    const QString budgetKey = QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Transfer].take(budgetKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1,
-            {{"attachmentId", id}, {"error", "RATE_LIMITED"},
-             {"retryAfterSeconds", ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(budgetKey)}});
-        return;
-    }
+    const QString budgetKey = QString::number(r.userId);
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Transfer];
+    if (!limiter.take(budgetKey)) return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)}});
 
     expireIdle();
     auto it = uploads_.find(id);
-    if (it == uploads_.end()) return refuse("NOT_FOUND");
+    if (it == uploads_.end()) return r.fail(ErrorCode::NotFound);
 
-    const QByteArray data = QByteArray::fromBase64(obj["data"].toString().toLatin1());
+    const QByteArray data = QByteArray::fromBase64(r.body["data"].toString().toLatin1());
     if (index != it->received || data.size() != chunkSizeAt(it->size, index)) {
         abandon(id);
-        return refuse("BAD_CHUNK");
+        return r.fail(ErrorCode::BadChunk);
     }
 
     // Straight to the database: memory holds this one chunk, whatever the file's size.
@@ -371,7 +348,7 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     if (!ctx.messageController.attachments().putChunk(id, index, data, orphanedAt)) {
         ++it->received;   // so abandon() knows there may be chunks to delete
         abandon(id);
-        return refuse("SERVER_ERROR");
+        return r.fail(ErrorCode::ServerError);
     }
     ++it->received;
     it->lastChunkMs = QDateTime::currentMSecsSinceEpoch();
@@ -379,13 +356,13 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
         crypto_generichash_update(it->hash.get(), reinterpret_cast<const unsigned char*>(data.constData()), static_cast<unsigned long long>(data.size()));
 
     if (it->received < it->chunkCount) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0, {{"attachmentId", id}, {"index", index}});
+        r.ok({{"attachmentId", id}, {"index", index}});
         return;
     }
 
     services::AttachmentRecord record;
     record.id = id;
-    record.owner = static_cast<uint64_t>(client.user.userId());
+    record.owner = r.userId;
     record.dm = it->dm;
     record.recipient = it->recipient;
     record.ownerDevice = it->ownerDevice;
@@ -419,49 +396,41 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     const bool finished = ctx.messageController.attachments().finish(record);
     // A hub's room kept for it goes back: stored, its record counts it now.
     if (hubReserved && ctx.plexusHubs) ctx.plexusHubs->uploadEnded(hubId, hubSize);
-    if (!finished) return refuse("SERVER_ERROR");
-    secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0,
-                            {{"attachmentId", id}, {"index", index}, {"stored", true}});
+    if (!finished) return r.fail(ErrorCode::ServerError);
+    r.ok({{"attachmentId", id}, {"index", index}, {"stored", true}});
 }
 
-void AttachmentHandler::handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_FETCH_RESPONSE)) return;
+void AttachmentHandler::handleFetch(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString id = obj["attachmentId"].toString();
-    const int index = obj["index"].toInt(-1);
     // One answer for missing and forbidden alike, so an id cannot be probed.
-    auto refuse = [&]() {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1, {{"attachmentId", id}, {"error", "NOT_FOUND"}});
-    };
+    const QString id = r.echoed("attachmentId");
+    const int index = r.body["index"].toInt(-1);
 
     // Per account, and answered with the chunk it was for.
-    const QString budgetKey = QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Transfer].take(budgetKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1,
-            {{"attachmentId", id}, {"index", index}, {"error", "RATE_LIMITED"},
-             {"retryAfterSeconds", ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(budgetKey)}});
-        return;
-    }
+    const QString budgetKey = QString::number(r.userId);
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Transfer];
+    if (!limiter.take(budgetKey))
+        return r.fail(ErrorCode::RateLimited, {{"index", index}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)}});
 
-    if (!isAttachmentId(id)) return refuse();
+    if (!isAttachmentId(id)) return r.fail(ErrorCode::NotFound);
 
     // A hub's file: the hub decides, here or on its host.
-    if (obj.contains(QLatin1String("hub"))) return fetchHubFile(obj, clientSocket, client, secureLayer);
+    if (r.body.contains(QLatin1String("hub"))) return fetchHubFile(r);
 
     const auto record = ctx.messageController.attachments().find(id);
-    if (!record || index < 0 || index >= record->chunkCount) return refuse();
+    if (!record || index < 0 || index >= record->chunkCount) return r.fail(ErrorCode::NotFound);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t userId = r.userId;
     bool allowed = false;
     if (record->dm) {
         // One of the devices it was sent to; a file from before devices, its recipient;
         // and any linked device of an account whose sync log keeps it, a device linked since among them.
         allowed = record->devices.isEmpty()
                 ? record->recipient == userId
-                : client.deviceState == model::DeviceState::Linked
-                  && record->devices.contains(QString::number(userId) + QLatin1Char(':') + client.deviceId);
-        if (!allowed && client.deviceState == model::DeviceState::Linked && record->syncPins.contains(userId))
+                : r.client.deviceState == model::DeviceState::Linked
+                  && record->devices.contains(QString::number(userId) + QLatin1Char(':') + r.client.deviceId);
+        if (!allowed && r.client.deviceState == model::DeviceState::Linked && record->syncPins.contains(userId))
             allowed = record->owner == userId || record->recipient == userId;
     } else if (!record->hub.isEmpty()) {
         // A hub's file only through the hub (hostFp, hub), whoever uploaded it.
@@ -510,12 +479,12 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
             }
         }
     }
-    if (!allowed) return refuse();
+    if (!allowed) return r.fail(ErrorCode::NotFound);
 
     const QByteArray data = ctx.messageController.attachments().chunk(id, index);
-    if (data.isEmpty()) return refuse();
+    if (data.isEmpty()) return r.fail(ErrorCode::NotFound);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 0, {
+    r.ok({
         {"attachmentId", id},
         {"index", index},
         {"chunkCount", record->chunkCount},
@@ -524,10 +493,10 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     });
 }
 
-void AttachmentHandler::handleRelease(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void AttachmentHandler::handleRelease(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QString id = parseObject(message)["attachmentId"].toString();
+    const QString id = r.body["attachmentId"].toString();
     if (!isAttachmentId(id)) return;
 
     if (uploads_.contains(id)) {
@@ -538,17 +507,17 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
     const auto record = ctx.messageController.attachments().find(id);
     if (!record) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t userId = r.userId;
 
     // A DM file: withdrawn by the device that sent it; otherwise kept until
     // every device it was sent to has it. One from before devices goes with
     // its recipient's release, or its sender's. One a sync log keeps stays.
     if (record->dm) {
-        const QString me = QString::number(userId) + QLatin1Char(':') + client.deviceId;
-        const bool sender = record->owner == userId && (record->ownerDevice.isEmpty() || record->ownerDevice == client.deviceId);
+        const QString me = QString::number(userId) + QLatin1Char(':') + r.client.deviceId;
+        const bool sender = record->owner == userId && (record->ownerDevice.isEmpty() || record->ownerDevice == r.client.deviceId);
         if (sender || (record->devices.isEmpty() && record->recipient == userId))
             ctx.messageController.attachments().removeUnlessPinned(id);
-        else if (!client.deviceId.isEmpty() && record->devices.contains(me))
+        else if (!r.client.deviceId.isEmpty() && record->devices.contains(me))
             ctx.messageController.attachments().releaseByDevice(id, me);
         return;
     }
@@ -561,27 +530,24 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
         ctx.messageController.attachments().remove(id);
 }
 
-void AttachmentHandler::fetchHubFile(const QJsonObject& obj, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QString id = obj.value(QLatin1String("attachmentId")).toString();
-    const int index = obj.value(QLatin1String("index")).toInt(-1);
-    const QJsonValue hostValue = obj.value(QLatin1String("hostFp"));
+void AttachmentHandler::fetchHubFile(ClientRequest& r) {
+    const QString id = r.body.value(QLatin1String("attachmentId")).toString();
+    const int index = r.body.value(QLatin1String("index")).toInt(-1);
+    const QJsonValue hostValue = r.body.value(QLatin1String("hostFp"));
     const QString hostFp = hostValue.isString() ? hostValue.toString().toLower() : QString();
-    const QString hub = obj.value(QLatin1String("hub")).toString();
+    const QString hub = r.body.value(QLatin1String("hub")).toString();
     if ((!hostValue.isUndefined() && !hostValue.isNull() && !hostValue.isString()) || (!hostFp.isEmpty() && !services::plexushub::isFp(hostFp))
-        || !services::plexushub::isId(hub) || index < 0 || !ctx.plexusHubs || !ctx.plexusHubs->ready()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1,
-                                {{"attachmentId", id}, {"index", index}, {"hostFp", hostFp}, {"hub", hub.left(32)}, {"error", "NOT_FOUND"}});
-        return;
-    }
+        || !services::plexushub::isId(hub) || index < 0 || !ctx.plexusHubs || !ctx.plexusHubs->ready())
+        return r.fail(ErrorCode::NotFound, {{"index", index}, {"hostFp", hostFp}, {"hub", hub.left(32)}});
 
     // Answered on the connection that asked, when the host's pieces are in; a closed one is not answered.
     std::weak_ptr<model::ClientChannel> weak;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        const auto it = ctx.state.channels.find(clientSocket);
+        const auto it = ctx.state.channels.find(r.socket);
         if (it != ctx.state.channels.end()) weak = it->second;
     }
-    ctx.plexusHubs->fetchFile(static_cast<uint64_t>(client.user.userId()), hostFp, hub, id, index,
+    ctx.plexusHubs->fetchFile(r.userId, hostFp, hub, id, index,
                               [weak](quint8 status, const QJsonObject& payload) {
         const auto channel = weak.lock();
         if (channel && channel->usable()) channel->layer->sendSecure(channel->socket(), MAGIC_ATTACH_FETCH_RESPONSE, status, payload);

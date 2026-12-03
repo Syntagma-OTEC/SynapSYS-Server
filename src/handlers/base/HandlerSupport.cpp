@@ -632,6 +632,15 @@ namespace synapsys::controller {
         return parent != 0 ? parent : channelId;
     }
 
+    std::optional<ErrorCode> blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
+        switch (ctx.services.blocks.between(from, to)) {
+            case services::BlockList::Between::First:  return ErrorCode::BlockedByYou;
+            case services::BlockList::Between::Second: return ErrorCode::Blocked;
+            case services::BlockList::Between::None:   break;
+        }
+        return std::nullopt;
+    }
+
     // --- Time-outs, locks, slow mode and the invite pause ---
 
     QString timeoutRefusal(ServerContext& ctx, uint64_t userId) {

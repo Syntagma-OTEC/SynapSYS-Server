@@ -40,140 +40,45 @@ namespace synapsys::controller {
 
         // --- Key distribution --------------------------------------------------
 
-        /**
-         * @brief Stores the caller's long-term DM identity public keys.
-         *
-         * Only while the account has no device list, or with reset: true
-         * (Start over), which also deletes the list and everything of every
-         * device, ends the account's other connections and answers with
-         * MAGIC_DEVICE_HELLO_RESPONSE in state "first".
-         *
-         * @param message      Decrypted request body: {publicKey, signPublicKey, reset?}.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Stores the DM identity keys while the account has no device list; reset: true wipes every device, ends other sessions, answers hello "first". */
+        void handleDmIdentityUpload(ClientRequest& r);
 
-        /**
-         * @brief Stores the signed prekey and one-time prekeys of the caller's device.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Stores the signed prekey and one-time prekeys of the caller's device. */
+        void handlePrekeyUpload(ClientRequest& r);
 
-        /**
-         * @brief Serves another user's identity keys, signed by the server.
-         *
-         * Rate limited per requester.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Serves another user's identity keys, signed by the server; rate limited per requester. */
+        void handleDmIdentityRequest(ClientRequest& r);
 
-        /**
-         * @brief Serves an account's prekey bundle: one part per listed device
-         *        with a signed prekey, each consuming one one-time prekey.
-         *
-         * Signed by the server and rate limited per requester. The caller's
-         * own account comes without the caller's device.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Serves a signed, rate-limited prekey bundle, a part per listed device with a signed prekey and a one-time prekey spent; own: not this device. */
+        void handlePrekeyBundleRequest(ClientRequest& r);
 
         // --- Message relay -----------------------------------------------------
 
-        /**
-         * @brief Relays a message to each of the recipient's devices and the
-         *        sender's other devices, live or mailboxed per device.
-         *
-         * Its keys must name exactly the devices that can read it, at the
-         * lists it was made for; otherwise DEVICES_CHANGED and nothing goes.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays a message to the recipient's and the sender's other devices; keys not for exactly the devices of its lists: DEVICES_CHANGED, nothing goes. */
+        void handleDmMessageSend(ClientRequest& r);
 
-        /**
-         * @brief Sets whether messages are held while this user is offline.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Sets whether messages are held while this user is offline. */
+        void handleDmMailboxPrefUpdate(ClientRequest& r);
 
         // --- Session lifecycle -------------------------------------------------
 
-        /**
-         * @brief Relays an opening DM request to the recipient.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays an opening DM request to the recipient. */
+        void handleDmRequest(ClientRequest& r);
 
-        /**
-         * @brief Relays an acceptance back to whoever asked.
-         *
-         * No request left (canceled, or the requester gone): MAGIC_ERROR {error: NO_REQUEST, toUserId} (protocol 62).
-         * A pair accepted already (by another device of the same person): no answer.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays an acceptance to whoever asked; no request left: MAGIC_ERROR NO_REQUEST; accepted already by another device of theirs: no answer. */
+        void handleDmRequestAccept(ClientRequest& r);
 
-        /**
-         * @brief Relays a refusal back to whoever asked.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays a refusal back to whoever asked. */
+        void handleDmRequestReject(ClientRequest& r);
 
-        /**
-         * @brief Tells the peer a conversation has been closed.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Tells the peer a conversation has been closed. */
+        void handleDmSessionEnd(ClientRequest& r);
 
-        /**
-         * @brief Relays an edited direct message, shaped as a send, to the same devices.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays an edited direct message, shaped as a send, to the same devices. */
+        void handleDmMessageEdit(ClientRequest& r);
 
-        /**
-         * @brief MAGIC_BLOCK_SET: blocks or unblocks someone for this account.
-         *
-         * Answers the asking session, then tells every session of the
-         * account, which hide that person or show them again.
-         *
-         * @param message      Decrypted request body: {userId, blocked}.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleBlockSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Blocks or unblocks someone for this account: answers the asker, then tells every session of the account. */
+        void handleBlockSet(ClientRequest& r);
 
         /**
          * @brief Called once the connection is a linked device: pushes the
@@ -190,19 +95,8 @@ namespace synapsys::controller {
          */
         void sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /**
-         * @brief Deletes the mailbox rows the client says it has handled.
-         *
-         * Only this device's rows up to the ids named, and the next page of a
-         * login's delivery goes out once the one before has been acknowledged.
-         * Nothing answers it.
-         *
-         * @param message      Decrypted request body: {messages, controls}, decimal ids as strings, either optional.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to send the next page.
-         */
-        void handleDmMailboxAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Deletes this device's mailbox rows up to the ids named ({messages, controls}); the next page goes once the last is acknowledged. No answer. */
+        void handleDmMailboxAck(ClientRequest& r);
 
     private:
         /**
@@ -224,11 +118,8 @@ namespace synapsys::controller {
                                    const QString& fromDeviceId, const QString& kind, quint32 liveMagic,
                                    const QJsonObject& relayPayload, bool alwaysHold = false);
 
-        /**
-         * @brief A send or an edit: validated, then to each device.
-         * @param edit Whether it is an edit, which carries messageId and goes through the control mailbox.
-         */
-        void relayMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool edit);
+        /** @brief A send or an edit (@p edit: carries messageId, goes through the control mailbox): validated, then to each device. */
+        void relayMessage(ClientRequest& r, bool edit);
 
         /**
          * @brief Sends the next page of the mailbox, if the last one is acknowledged.

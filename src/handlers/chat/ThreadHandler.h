@@ -31,28 +31,28 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief Starts a thread in a channel, from one of its messages or from nothing. */
-        void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCreate(ClientRequest& r);
 
         /** @brief A page of a channel's threads, the most recently active first. */
-        void handleList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleList(ClientRequest& r);
 
         /** @brief Renames a thread: its starter, or someone who manages the channel's messages. */
-        void handleRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRename(ClientRequest& r);
 
         /** @brief Deletes a thread and everything said in it: someone who manages the channel's messages. */
-        void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDelete(ClientRequest& r);
 
         /** @brief Follows a thread, or stops. */
-        void handleFollow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleFollow(ClientRequest& r);
 
         /** @brief Locks or unlocks (@p archive false), archives or brings back (true) a thread: its starter's own, or a manager's. */
-        void handleMark(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool archive);
+        void handleMark(ClientRequest& r, bool archive);
 
         /** @brief Copies a thread into a new forum post, which it then points to, locked. */
-        void handleToForum(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleToForum(ClientRequest& r);
 
         /** @brief Who is in a private thread: set by its starter or a manager, or left by one put in it. */
-        void handleAudience(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAudience(ClientRequest& r);
 
     private:
         /**

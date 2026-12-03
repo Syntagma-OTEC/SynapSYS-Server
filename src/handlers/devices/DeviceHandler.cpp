@@ -39,16 +39,6 @@ namespace {
         return out;
     }
 
-    /** @brief BLOCKED_BY_YOU, BLOCKED, or empty: as for a prekey bundle. */
-    QString blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
-        switch (ctx.services.blocks.between(from, to)) {
-            case services::BlockList::Between::First:  return text(ErrorCode::BlockedByYou);
-            case services::BlockList::Between::Second: return text(ErrorCode::Blocked);
-            case services::BlockList::Between::None:   break;
-        }
-        return {};
-    }
-
     /** @brief Where @p list is in the key log, under a head that covers it; empty if it is not there (the client refuses it then). */
     QJsonObject listLog(ServerContext& ctx, uint64_t userId, const UserDatabase::DeviceList& list) {
         if (!ctx.keyLog) return {};
@@ -337,7 +327,7 @@ void DeviceHandler::handleFetch(ClientRequest& r) {
     // A device the list does not hold looks only at its own account's.
     if (r.client.deviceState == DeviceState::Unlinked && target != userId) return r.fail(ErrorCode::DeviceNotLinked);
     if (target != userId) {
-        if (const QString refusal = blockRefusal(ctx, userId, target); !refusal.isEmpty()) return r.fail(refusal);
+        if (const auto refusal = blockRefusal(ctx, userId, target)) return r.fail(*refusal);
     }
 
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(target);

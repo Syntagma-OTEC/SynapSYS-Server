@@ -50,470 +50,6 @@ namespace {
         return s.toLongLong(&ok) > 0 && ok;
     }
 
-    /** @brief Whether a channel batch operation sets a slow mode or a lock; such a batch holds nothing else. */
-    bool isModerationOp(const QJsonValue& op) {
-        const QString type = op.toObject()["type"].toString();
-        return type == QLatin1String("set_slowmode") || type == QLatin1String("set_lock");
-    }
-
-    /** @brief Whether a channel batch operation changes the tree rather than its permissions. */
-    bool isStructureOp(const QString& type) {
-        return type != QLatin1String("set_permissions") && type != QLatin1String("clear_permissions")
-            && type != QLatin1String("sync_permissions") && type != QLatin1String("detach_permissions");
-    }
-
-    /** @brief A real id as the protocol sends ids: decimal text, not zero. @return false for anything else. */
-    bool positiveId(const QJsonValue& value, uint64_t& id) {
-        if (!value.isString()) return false;
-        const QString text = value.toString();
-        if (text.isEmpty() || text.size() > 20) return false;
-        for (const QChar c : text)
-            if (c < u'0' || c > u'9') return false;
-        bool ok = false;
-        id = text.toULongLong(&ok);
-        return ok && id != 0;
-    }
-
-    /** @brief Whether a string is a client id as the client makes them for items not created yet. */
-    bool isClientId(const QJsonValue& value) {
-        static const QRegularExpression shape(QStringLiteral("\\Atemp-[A-Za-z0-9_-]{1,59}\\z"));
-        return value.isString() && shape.match(value.toString()).hasMatch();
-    }
-
-    /** @brief The client ids made so far in one batch, by kind. */
-    struct MadeInBatch {
-        QSet<QString> categories;
-        QSet<QString> channels;
-    };
-
-    /**
-     * @brief Rewrites one operation into the only shape the batch applies, or refuses it.
-     *
-     * What is checked before the batch and what the batch then does must
-     * name the same thing. So each operation is rebuilt here from the fields
-     * that count, an item named by exactly one of a real id or a client id
-     * made earlier in the same batch, of the right kind, and the batch is
-     * handed what was rebuilt, never what was sent.
-     *
-     * @param op As sent.
-     * @param made Client ids of items made earlier in the batch; extended by creates.
-     * @param out Set to the rebuilt operation.
-     * @return Empty when it is well formed, otherwise an error code for the client.
-     */
-    QString canonicalOp(const QJsonObject& op, MadeInBatch& made, QJsonObject& out) {
-        const QString invalid = QStringLiteral("INVALID_FORMAT");
-        const QString type = op["type"].toString();
-        out = QJsonObject{ {"type", type} };
-
-        // An existing item by id, or one made earlier in this batch by its
-        // client id: one of them, never both, and never a client id unknown here.
-        auto target = [&](const QSet<QString>& sameKind, bool allowNew) -> bool {
-            const bool hasId = op.contains("id");
-            const bool hasClient = op.contains("client_id");
-            if (hasId == hasClient) return false;
-            if (hasId) {
-                uint64_t id = 0;
-                if (!positiveId(op["id"], id)) return false;
-                out["id"] = QString::number(id);
-                return true;
-            }
-            if (!allowNew || !isClientId(op["client_id"]) || !sameKind.contains(op["client_id"].toString())) return false;
-            out["client_id"] = op["client_id"].toString();
-            return true;
-        };
-
-        auto name = [&]() -> bool {
-            if (!op["name"].isString()) return false;
-            out["name"] = op["name"].toString();
-            return true;
-        };
-
-        auto fresh = [&](QSet<QString>& into) -> bool {
-            const QString id = op["client_id"].toString();
-            if (!isClientId(op["client_id"]) || made.categories.contains(id) || made.channels.contains(id)) return false;
-            out["client_id"] = id;
-            into.insert(id);
-            return true;
-        };
-
-        if (type == QLatin1String("create_category")) {
-            if (!name() || !fresh(made.categories)) return invalid;
-        } else if (type == QLatin1String("create_channel")) {
-            // A kind both sides can show and keep; text when none is named.
-            if (op.contains("channel_type")) {
-                const auto kind = model::channelTypeFromKey(op["channel_type"].toString());
-                if (!op["channel_type"].isString() || !kind || !model::canCreateChannelType(*kind)) return invalid;
-                out["channel_type"] = model::channelTypeKey(*kind);
-            }
-
-            const QJsonValue cat = op["category_id"];
-            uint64_t catId = 0;
-            if (isClientId(cat) && made.categories.contains(cat.toString())) out["category_id"] = cat.toString();
-            else if (positiveId(cat, catId)) out["category_id"] = QString::number(catId);
-            else return invalid;
-            if (!name() || !fresh(made.channels)) return invalid;
-        } else if (type == QLatin1String("update_category") || type == QLatin1String("update_channel")) {
-            const bool category = type == QLatin1String("update_category");
-            if (!target(category ? made.categories : made.channels, true) || !name()) return invalid;
-        } else if (type == QLatin1String("delete_category") || type == QLatin1String("delete_channel")) {
-            const bool category = type == QLatin1String("delete_category");
-            if (!target(category ? made.categories : made.channels, true)) return invalid;
-        } else if (type == QLatin1String("set_permissions") || type == QLatin1String("clear_permissions")) {
-            const QString kind = op["kind"].toString();
-            if (kind != QLatin1String("channel") && kind != QLatin1String("category")) return invalid;
-            out["kind"] = kind;
-
-            // About a role or about a member: one of them, never both.
-            if (op.contains("roleId") == op.contains("userId")) return invalid;
-            const char* subject = op.contains("userId") ? "userId" : "roleId";
-            uint64_t subjectId = 0;
-            if (!positiveId(op[subject], subjectId)) return invalid;
-            out[subject] = QString::number(subjectId);
-
-            if (!target(kind == QLatin1String("category") ? made.categories : made.channels, true)) return invalid;
-            if (type == QLatin1String("set_permissions")) {
-                uint64_t allow = 0, deny = 0;
-                // Zero is a value here, so these take "0" as well.
-                const auto bitsOf = [](const QJsonValue& v, uint64_t& bits) {
-                    if (v.isString() && v.toString() == QLatin1String("0")) { bits = 0; return true; }
-                    return positiveId(v, bits);
-                };
-                if (!bitsOf(op["allow"], allow) || !bitsOf(op["deny"], deny)) return invalid;
-                out["allow"] = QString::number(allow & kChannelPermissions);
-                out["deny"] = QString::number(deny & kChannelPermissions);
-                if (op.contains("required") && (!op["required"].isBool() || op.contains("userId") || subjectId == kEveryoneRoleId)) return invalid;
-                if (op["required"].toBool()) out["required"] = true;
-            }
-        } else if (type == QLatin1String("sync_permissions") || type == QLatin1String("detach_permissions")) {
-            // Only a channel follows a category or stops following it.
-            if (!target(made.channels, true)) return invalid;
-        } else if (type == QLatin1String("set_layout")) {
-            // Its own shape, checked in full by checkLayout() and the batch.
-            out["layout"] = op["layout"];
-            if (op.contains("sync")) out["sync"] = op["sync"];
-        } else {
-            return invalid;
-        }
-        return {};
-    }
-
-    /**
-     * @brief Whether an actor may see what a structure operation is about.
-     *
-     * A channel by canView(), a category by being in the actor's own tree.
-     * A category is deleted only with every channel in it, so only by
-     * someone who sees all of them, or an administrator. Items made in the
-     * same batch are the actor's own and pass.
-     *
-     * @return Empty when allowed, otherwise an error code for the client.
-     */
-    QString checkSight(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms) {
-        const QString forbidden = QStringLiteral("FORBIDDEN");
-        const QString type = op["type"].toString();
-        const uint64_t id = op["id"].toString().toULongLong();
-        if (type == QLatin1String("create_channel")) {
-            const uint64_t cat = op["category_id"].toString().toULongLong();
-            if (!op["category_id"].toString().startsWith(QLatin1String("temp-"))
-                && !ctx.messageController.showsCategory(actorId, cat)) return forbidden;
-            return {};
-        }
-
-        if (id == 0) return {}; // made in this batch, or not about an item
-
-        if (type == QLatin1String("update_channel") || type == QLatin1String("delete_channel")) {
-            if (!ctx.messageController.canView(actorId, id)) return forbidden;
-        } else if (type == QLatin1String("update_category") || type == QLatin1String("delete_category")) {
-            if (!ctx.messageController.showsCategory(actorId, id)) return forbidden;
-            if (type == QLatin1String("delete_category") && !(actorPerms & Administrator))
-                for (uint64_t channel : ctx.messageController.channelsIn(id))
-                    if (!ctx.messageController.canView(actorId, channel)) return forbidden;
-        }
-        return {};
-    }
-
-    /**
-     * @brief The permission sets as a batch leaves them, operation by operation, for checking the ones after.
-     *
-     * Each operation is checked against what the batch has done before it,
-     * as the batch then applies it: a channel made in a category follows it,
-     * a synced channel takes a copy of its category's set when changed, a
-     * moved channel keeps its set or follows where it went. Categories and
-     * channels are named by id or by client id; what the batch has not
-     * touched is read from the server as it is.
-     */
-    class PermissionDraft {
-    public:
-        PermissionDraft(ServerContext& ctx, uint64_t actorId)
-            : ctx_(ctx), actorId_(actorId), roles_(ctx.roles.roles()), actorHeld_(ctx.roles.rolesOf(actorId)),
-              actorOwner_(ctx.roles.isOwner(actorId)) {}
-
-        /** @return The set a category holds. */
-        QVector<Overwrite> categorySet(const QString& key) {
-            const auto it = categories_.constFind(key);
-            if (it != categories_.constEnd()) return *it;
-            return isNew(key) ? QVector<Overwrite>() : ctx_.roles.overwrites(key.toULongLong(), true);
-        }
-
-        /** @return The category a channel is in; empty for one that is not there. */
-        QString categoryOf(const QString& channelKey) { return channel(channelKey).category; }
-
-        /** @return Whether a channel follows its category. */
-        bool synced(const QString& channelKey) { return channel(channelKey).synced; }
-
-        /** @return The set that applies in a channel. */
-        QVector<Overwrite> effective(const QString& channelKey) {
-            const Channel& c = channel(channelKey);
-            return c.synced ? categorySet(c.category) : c.own;
-        }
-
-        /** @return The channel-scoped bits that mean something in a channel of this kind. */
-        quint64 meaningful(const QString& channelKey) { return permissionsIn(channel(channelKey).type, kChannelPermissions); }
-
-        /** @return What the actor holds in a category, or in a channel, with @p set applying there. */
-        quint64 actorWith(const QVector<Overwrite>& set, const QString& channelKey = QString()) {
-            const quint64 perms = model::channelPermissions(roles_, actorHeld_, actorOwner_, actorId_, set);
-            if (channelKey.isEmpty()) return perms;
-            return ctx_.messageController.gatedByRules(actorId_, permissionsIn(channel(channelKey).type, perms));
-        }
-
-        void createCategory(const QString& key) { categories_.insert(key, {}); }
-
-        void createChannel(const QString& key, const QString& categoryKey, ChannelType type) {
-            channels_.insert(key, Channel{ categoryKey, true, {}, type });
-        }
-
-        /** @brief Puts an entry in, or takes one out with nothing allowed or denied, as the batch will. */
-        void setEntry(const QString& key, bool category, const Overwrite& entry) {
-            if (category) {
-                categories_.insert(key, withEntry(categorySet(key), entry));
-                return;
-            }
-
-            Channel& c = channel(key);
-            const bool clearing = entry.empty();
-            if (c.synced) {
-                // A clear of nothing leaves a synced channel synced.
-                const QVector<Overwrite> from = categorySet(c.category);
-                if (clearing && !std::any_of(from.cbegin(), from.cend(), [&](const Overwrite& w) { return w.sameSubject(entry); })) return;
-                c.own = from;
-                c.synced = false;
-            }
-            c.own = withEntry(c.own, entry);
-        }
-
-        void sync(const QString& key) {
-            Channel& c = channel(key);
-            c.synced = true;
-            c.own.clear();
-        }
-
-        void detach(const QString& key) {
-            Channel& c = channel(key);
-            if (!c.synced) return;
-            c.own = categorySet(c.category);
-            c.synced = false;
-        }
-
-        void move(const QString& key, const QString& toCategory, bool follow) {
-            if (follow) sync(key);
-            else detach(key);
-            channel(key).category = toCategory;
-        }
-
-    private:
-        struct Channel {
-            QString category;            ///< Its key; empty for a channel that is not there.
-            bool synced = true;
-            QVector<Overwrite> own;
-            ChannelType type = ChannelType::Text;
-        };
-
-        static bool isNew(const QString& key) { return key.startsWith(QLatin1String("temp-")); }
-
-        Channel& channel(const QString& key) {
-            auto it = channels_.find(key);
-            if (it != channels_.end()) return *it;
-
-            Channel c;
-            if (!isNew(key)) {
-                const uint64_t id = key.toULongLong();
-                const uint64_t category = ctx_.messageController.categoryOf(id);
-                if (category != 0) c.category = QString::number(category);
-                c.synced = ctx_.roles.synced(id);
-                c.own = ctx_.roles.overwrites(id, false);
-                c.type = ctx_.messageController.channelType(id);
-            }
-            return *channels_.insert(key, c);
-        }
-
-        ServerContext& ctx_;
-        const uint64_t actorId_;
-        const QVector<RoleDef> roles_;
-        const QVector<quint64> actorHeld_;
-        const bool actorOwner_;
-        QHash<QString, QVector<Overwrite>> categories_;
-        QHash<QString, Channel> channels_;
-    };
-
-    /**
-     * @brief Whether an actor may put one set where another applied.
-     *
-     * Every role or member whose entry changes in a bit that means something
-     * there must be within the actor's reach: a role below their own top, or
-     * @everyone; a member they outrank. And every such bit must be one the
-     * actor holds, @p bound being what they hold there.
-     *
-     * @param ctx The server.
-     * @param actorId Who changes it.
-     * @param was The set that applied.
-     * @param will The set that is to apply.
-     * @param bound What the actor holds there; for a change of the whole set, both before and after.
-     * @param meaningful The bits that mean something there.
-     * @return Empty when allowed, FORBIDDEN or CANNOT_GRANT.
-     */
-    QString checkReplace(ServerContext& ctx, uint64_t actorId, const QVector<Overwrite>& was, const QVector<Overwrite>& will,
-                         quint64 bound, quint64 meaningful) {
-        const int actorTop = ctx.roles.topPosition(actorId);
-        const bool actorOwner = ctx.roles.isOwner(actorId);
-
-        QVector<Overwrite> subjects = was;
-        for (const Overwrite& w : will)
-            if (std::none_of(subjects.cbegin(), subjects.cend(), [&](const Overwrite& s) { return s.sameSubject(w); })) subjects.append(w);
-
-        quint64 changed = 0;
-        for (const Overwrite& subject : subjects) {
-            const Overwrite a = entryFor(was, subject);
-            const Overwrite b = entryFor(will, subject);
-            const quint64 flipped = ((a.allow ^ b.allow) | (a.deny ^ b.deny)) & meaningful;
-            if (flipped == 0) continue;
-
-            if (subject.member) {
-                if (!ctx.roles.canTarget(actorId, subject.id)) return QStringLiteral("FORBIDDEN");
-            } else {
-                // An entry for a role that is gone applies to nobody.
-                const auto role = ctx.roles.role(subject.id);
-                if (role && !role->isEveryone() && !canManageRole(actorTop, actorOwner, *role)) return QStringLiteral("FORBIDDEN");
-            }
-            changed |= flipped;
-        }
-        return canGrant(bound, changed) ? QString() : QStringLiteral("CANNOT_GRANT");
-    }
-
-    /**
-     * @brief Whether an actor may arrange the tree as one set_layout operation says.
-     *
-     * Reordering asks for nothing beyond ManageChannels, which the caller has
-     * checked, and sight of every category and channel named. A channel moved
-     * to another category keeps what applied to it, as a set of its own:
-     * nobody's permissions change, so that is a move like any other. One the
-     * operation's sync list names follows the category it goes to instead, a
-     * permission change in all but name, so it is held to what making that
-     * change by hand would be: ManagePermissions, sight of the channel and of
-     * where it goes, and every changed entry within reach, flipping only bits
-     * the actor holds in the channel both before and after.
-     *
-     * @param ctx The server.
-     * @param op The set_layout operation.
-     * @param actorId Who sent it.
-     * @param actorPerms Their server-wide permissions.
-     * @param draft The sets as the batch leaves them so far; the moves are made in it.
-     * @return An error code for the client, empty when allowed.
-     */
-    QString checkLayout(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms, PermissionDraft& draft) {
-        // A tree far larger than any server has, and each entry is a write.
-        static constexpr int kMaxLayoutCategories = 500;
-        static constexpr int kMaxLayoutChannels = 2000;
-        const QString invalid = QStringLiteral("INVALID_FORMAT");
-        const QString forbidden = QStringLiteral("FORBIDDEN");
-
-        if (!op["layout"].isArray()) return invalid;
-        const QJsonArray layout = op["layout"].toArray();
-        if (layout.size() > kMaxLayoutCategories) return invalid;
-
-        // The moved channels that are to follow where they go, each a channel the layout moves.
-        if (op.contains("sync") && !op["sync"].isArray()) return invalid;
-        QSet<QString> following;
-        for (const QJsonValue& v : op["sync"].toArray()) {
-            uint64_t id = 0;
-            if (!(v.isString() && v.toString().startsWith(QLatin1String("temp-"))) && !positiveId(v, id)) return invalid;
-            following.insert(id != 0 ? QString::number(id) : v.toString());
-        }
-        if (following.size() > kMaxLayoutChannels) return invalid;
-
-        struct Move { QString channel, to; };
-        QVector<Move> moves;
-        QSet<QString> listedChannels;
-
-        int listed = 0;
-        for (const QJsonValue& entryVal : layout) {
-            if (!entryVal.isObject()) return invalid;
-            const QJsonObject entry = entryVal.toObject();
-            const QString targetStr = entry["category"].toString();
-            if (targetStr.isEmpty() || !entry["channels"].isArray()) return invalid;
-            const bool targetNew = targetStr.startsWith(QLatin1String("temp-"));
-            uint64_t target = 0;
-            if (!targetNew) {
-                bool ok = false;
-                target = targetStr.toULongLong(&ok);
-                if (!ok || target == 0) return invalid;
-            }
-            const QString targetKey = targetNew ? targetStr : QString::number(target);
-
-            // Nor a category missing from their own tree, even just to order it.
-            if (!targetNew && !ctx.messageController.showsCategory(actorId, target)) return forbidden;
-
-            const QJsonArray channels = entry["channels"].toArray();
-            listed += channels.size();
-            if (listed > kMaxLayoutChannels) return invalid;
-            for (const QJsonValue& chVal : channels) {
-                if (!chVal.isString()) return invalid;
-
-                const bool channelNew = chVal.toString().startsWith(QLatin1String("temp-"));
-                uint64_t channel = 0;
-                if (!channelNew) {
-                    bool ok = false;
-                    channel = chVal.toString().toULongLong(&ok);
-                    if (!ok || channel == 0) return invalid;
-                }
-                const QString channelKey = channelNew ? chVal.toString() : QString::number(channel);
-                if (listedChannels.contains(channelKey)) return invalid;
-                listedChannels.insert(channelKey);
-
-                const QString from = draft.categoryOf(channelKey);
-                if (from.isEmpty()) return invalid;
-
-                // Nobody arranges what they cannot see. One made in this same
-                // batch is the actor's own, made with ManageChannels.
-                const QVector<Overwrite> was = draft.effective(channelKey);
-                const quint64 before = draft.actorWith(was, channelKey);
-                if (!channelNew && !hasPermission(before, ViewChannel)) return forbidden;
-
-                if (from == targetKey) {
-                    if (following.contains(channelKey)) return invalid;
-                    continue;
-                }
-                moves.append({ channelKey, targetKey });
-                if (!following.contains(channelKey)) continue;
-
-                // Following where it goes: a change of what applies there.
-                if (!hasPermission(actorPerms, ManagePermissions)) return forbidden;
-                if (!targetNew && !hasPermission(draft.actorWith(draft.categorySet(targetKey)), ViewChannel)) return forbidden;
-
-                const QVector<Overwrite> will = draft.categorySet(targetKey);
-                const quint64 after = draft.actorWith(will, channelKey);
-                const QString refusal = checkReplace(ctx, actorId, was, will, before & after, draft.meaningful(channelKey));
-                if (!refusal.isEmpty()) return refusal;
-            }
-        }
-
-        // Every channel to follow is one this layout moves.
-        for (const QString& channel : following)
-            if (std::none_of(moves.cbegin(), moves.cend(), [&](const Move& m) { return m.channel == channel; })) return invalid;
-
-        for (const Move& m : moves) draft.move(m.channel, m.to, following.contains(m.channel));
-        return {};
-    }
-
     /** @return @p sealed opened with the key of @p channelId; empty when it does not open. */
     QString opened(ServerContext& ctx, uint64_t channelId, const QString& sealed) {
         try {
@@ -605,52 +141,38 @@ namespace {
     }
 }
 
-void ChatHandler::handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
+void ChatHandler::handleChat(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_ERROR);
+    if (!r.wellFormed) return;
+    const QJsonObject& obj = r.body;
 
     // Every message counts, accepted or not: what is being bounded is how
     // often one account can make the server store and broadcast.
-    const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Chat].take(limiterKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(limiterKey)}});
-        return;
-    }
+    const QString limiterKey = QString::number(r.client.user.userId());
+    if (!ctx.services.limiters[app::Limit::Chat].take(limiterKey)) return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(limiterKey)}});
 
     // A forward's header may take it past the usual length (model/Forward.h).
     const bool forwarding = obj.contains("forward");
     const int longest = kMaxChatContentLength + (forwarding ? model::forward::kHeaderMax : 0);
     const QString content = obj["content"].toString();
-    if (!isAcceptableChatContent(content, longest)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
-            {{"error", content.size() > longest ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
-        return;
-    }
+    if (!isAcceptableChatContent(content, longest))
+        return r.fail(content.size() > longest ? ErrorCode::MessageTooLong : ErrorCode::ContentInvalid);
 
     // A channel that exists. Anything else would be stored under a name no
     // client can open and broadcast to everyone regardless.
     // The id is stored in the form every other message has it, so "007"
     // and "7" cannot land in two channels.
     const QString givenChannel = obj["channelId"].toString();
-    if (!isMessageId(givenChannel) || !ctx.messageController.channelExists(givenChannel.toULongLong())) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "CHANNEL_NOT_FOUND"}});
-        return;
-    }
+    if (!isMessageId(givenChannel) || !ctx.messageController.channelExists(givenChannel.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
     const QString channelId = QString::number(givenChannel.toULongLong());
 
     // What this account may do here, decided once and stamped on the message
     // where it matters: the text is opaque, so whether "@everyone" in it is a
     // ping or a word is recorded now rather than guessed at later.
-    const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t authorId = r.userId;
     const quint64 perms = channelPermissions(ctx, authorId, channelId);
-    if (hasPermission(perms, ViewChannel) && ctx.messageController.mustAgreeToRules(authorId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "RULES_NOT_AGREED"}});
-        return;
-    }
+    if (hasPermission(perms, ViewChannel) && ctx.messageController.mustAgreeToRules(authorId)) return r.fail(ErrorCode::RulesNotAgreed);
 
     // A post goes in an announcements channel or a forum, and an item in a
     // media channel, by those who may post there; anything else into one goes
@@ -672,25 +194,18 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         // Told why when a time-out or a lock is what stands in the way, so the
         // client can say until when; anything else is just forbidden.
         const QString held = hasPermission(perms, ViewChannel) ? interactionRefusal(ctx, authorId, channelId) : QString();
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", held.isEmpty() ? QStringLiteral("FORBIDDEN") : held}});
-        return;
+        return r.fail(held.isEmpty() ? text(ErrorCode::Forbidden) : held);
     }
 
     // A forum post locked, or closed as a duplicate; any other thread archived, or locked: the same gate for every
     // creator of messages in a thread.
-    if (const char* closed = threadWriteRefusal(ctx, channelNumber, perms)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", closed}});
-        return;
-    }
+    if (const char* closed = threadWriteRefusal(ctx, channelNumber, perms)) return r.fail(closed);
 
     // An item says what it is, which is all the gallery's filters go by.
     std::optional<model::media::Kind> mediaKind;
     if (mediaItem) {
         mediaKind = model::media::kindFromKey(obj.value("media").toString());
-        if (!mediaKind) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "INVALID_FORMAT"}});
-            return;
-        }
+        if (!mediaKind) return r.fail(ErrorCode::InvalidFormat);
     }
 
     // A forum post: tags the forum has, at least one when it has any, and a
@@ -701,23 +216,15 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         const auto tags = model::forum::tagIdsFrom(obj.value("tags"), model::forum::kMaxTagsPerPost);
         forumThreadName = cleanName(obj.value("threadName").toString());
         if (!tags || !obj.value("threadName").isString() || forumThreadName.isEmpty()
-            || forumThreadName.size() > model::kThreadNameMax) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "INVALID_FORMAT"}});
-            return;
-        }
+            || forumThreadName.size() > model::kThreadNameMax)
+            return r.fail(ErrorCode::InvalidFormat);
 
         const auto settings = ctx.messageController.forumSettings(channelNumber);
         const QStringList offered = settings ? settings->tagIds : QStringList();
         for (const QString& tag : *tags)
-            if (!offered.contains(tag)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TAG_UNKNOWN"}});
-                return;
-            }
+            if (!offered.contains(tag)) return r.fail(ErrorCode::TagUnknown);
 
-        if (!offered.isEmpty() && tags->isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TAGS_REQUIRED"}});
-            return;
-        }
+        if (!offered.isEmpty() && tags->isEmpty()) return r.fail(ErrorCode::TagsRequired);
         forumTags = *tags;
     }
 
@@ -736,33 +243,22 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         attachmentIds.append(id);
     }
 
-    if (!attachmentIds.isEmpty() && !hasPermission(perms, AttachFiles)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (!attachmentIds.isEmpty() && !hasPermission(perms, AttachFiles)) return r.fail(ErrorCode::Forbidden);
     if (attachmentIds.size() != named.size() || attachmentIds.size() > kMaxAttachmentsPerMessage
-        || !ctx.messageController.attachments().areUnsentChannelUploads(attachmentIds, authorId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
-        return;
-    }
+        || !ctx.messageController.attachments().areUnsentChannelUploads(attachmentIds, authorId))
+        return r.fail(ErrorCode::AttachmentInvalid);
 
     // An item carries the files its kind does, and no more.
     if (mediaKind) {
         const auto [least, most] = model::media::fileCount(*mediaKind);
-        if (attachmentIds.size() < least || attachmentIds.size() > most) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
-            return;
-        }
+        if (attachmentIds.size() < least || attachmentIds.size() > most) return r.fail(ErrorCode::AttachmentInvalid);
     }
 
     // A forward is a true copy of something its author can see, or nothing.
     std::optional<QJsonObject> forwardStamp;
     if (forwarding) {
         forwardStamp = checkedForward(ctx, obj.value("forward"), content, channelNumber, authorId, attachmentIds);
-        if (!forwardStamp) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORWARD_INVALID"}});
-            return;
-        }
+        if (!forwardStamp) return r.fail(ErrorCode::ForwardInvalid);
     }
 
     // The roles it may ping, out of the ones it says it names: each must
@@ -783,12 +279,9 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 
     // Last, once nothing else refuses it: a turn is used up when taken.
     const int slowWait = takeSlowModeTurn(ctx, authorId, channelId, perms);
-    if (slowWait > 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "SLOW_MODE"}, {"retryAfterSeconds", slowWait}});
-        return;
-    }
+    if (slowWait > 0) return r.fail(ErrorCode::SlowMode, {{"retryAfterSeconds", slowWait}});
 
-    Message msg(client.user.username(), content, channelId);
+    Message msg(r.client.user.username(), content, channelId);
     if (post) msg.setKind(model::posts::kPost, QString());
     if (forumPost) msg.setKind(model::forum::kForum, QString());
     if (mediaKind) msg.setKind(model::media::kMedia, model::media::kindKey(*mediaKind));
@@ -803,10 +296,10 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
             case MessageController::ForumPostResult::Done:
                 break;
             case MessageController::ForumPostResult::AttachmentInvalid:
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
+                r.fail(ErrorCode::AttachmentInvalid);
                 break;
             case MessageController::ForumPostResult::ThreadLimit:
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "THREAD_LIMIT"}});
+                r.fail(ErrorCode::ThreadLimit);
                 break;
         }
         return;
@@ -814,17 +307,14 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 
     // Two sends can race for one upload; the loser is told, not stored.
     uint64_t made = 0;
-    if (!ctx.messageController.handleClientMessage(msg, attachmentIds, &made)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
-        return;
-    }
+    if (!ctx.messageController.handleClientMessage(msg, attachmentIds, &made)) return r.fail(ErrorCode::AttachmentInvalid);
 
     // A post that asks its readers to confirm: who presses Got it is kept from now on.
     if (post && obj.value("confirm").toBool()) ctx.messageController.createPostAck(made, channelId.toULongLong(), authorId);
 
     // In a private thread, a mention of somebody not let in reaches nobody: the sender is told whom.
     if (!topLevel && !forwarding && ctx.messageController.isPrivateThread(channelNumber))
-        tellUnreached(clientSocket, secureLayer, channelNumber, content);
+        tellUnreached(r.socket, r.layer, channelNumber, content);
 
     // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
@@ -869,356 +359,23 @@ void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLaye
                             {{"op", "unreached"}, {"threadId", QString::number(threadId)}, {"userIds", missed}});
 }
 
-void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
+void ChatHandler::handleMessageHistoryRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_CHANNEL_HISTORY);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject() || !doc.object().contains("ops") || !doc.object()["ops"].isArray()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!r.wellFormed || !r.body.contains("channelId")) return r.fail(ErrorCode::NoChannelid);
 
-    // The client only shows channel management to those who may use it.
-    // Enforced here, per operation, because the client is not where the
-    // structure is protected: the tree needs ManageChannels, an overwrite
-    // needs ManagePermissions and a role below the actor or a member they
-    // outrank, and may only allow what the actor could do there anyway.
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    const quint64 actorPerms = serverPermissions(ctx, actorId);
-    const bool actorOwner = ctx.roles.isOwner(actorId);
-    const int actorTop = ctx.roles.topPosition(actorId);
-
-    // A batch ends in a tree for everyone, and each operation is a write.
-    static constexpr int kMaxOps = 200;
-    QJsonArray opsArray = doc.object()["ops"].toArray();
-    if (opsArray.size() > kMaxOps) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "TOO_MANY_OPS"}});
-        return;
-    }
-
-    // An empty batch changes nothing and would still reload the channels and
-    // send everyone a tree; and nobody who may change neither spends a write.
-    if (opsArray.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
-    if (!hasPermission(actorPerms, ManageChannels) && !hasPermission(actorPerms, ManagePermissions)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
-
-    // Slow mode and locks change no structure and no overwrite: a batch of
-    // them alone, checked and applied on their own.
-    const qsizetype moderationOps = std::count_if(opsArray.cbegin(), opsArray.cend(), isModerationOp);
-    if (moderationOps != 0) {
-        if (moderationOps != opsArray.size()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-            return;
-        }
-        applyModerationOps(opsArray, actorId, clientSocket, secureLayer);
-        return;
-    }
-
-    PermissionDraft draft(ctx, actorId);
-    bool laidOut = false;
-    MadeInBatch made;
-    QJsonArray canonical;
-    for (const QJsonValue& v : opsArray) {
-        QJsonObject op;
-        if (!v.isObject()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-            return;
-        }
-
-        const QString malformed = canonicalOp(v.toObject(), made, op);
-        if (!malformed.isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", malformed}});
-            return;
-        }
-
-        canonical.append(op);
-        const QString type = op["type"].toString();
-
-        if (isStructureOp(type)) {
-            if (!hasPermission(actorPerms, ManageChannels)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-                return;
-            }
-
-            // Nobody renames, deletes, picks as the default or adds to what
-            // they cannot see. One answer for hidden and missing alike.
-            const QString seen = checkSight(ctx, op, actorId, actorPerms);
-            if (!seen.isEmpty()) {
-                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", seen}});
-                return;
-            }
-
-            if (type == QLatin1String("set_layout")) {
-                // One per batch: a second would be checked against where the
-                // first had not yet put anything.
-                const QString refusal = laidOut ? QStringLiteral("INVALID_FORMAT") : checkLayout(ctx, op, actorId, actorPerms, draft);
-                laidOut = true;
-                if (!refusal.isEmpty()) {
-                    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", refusal}});
-                    return;
-                }
-            } else if (type == QLatin1String("create_category")) {
-                draft.createCategory(op["client_id"].toString());
-            } else if (type == QLatin1String("create_channel")) {
-                // Made synced with the category it is made in.
-                draft.createChannel(op["client_id"].toString(), op["category_id"].toString(),
-                                    model::storedChannelType(op["channel_type"].toString()));
-            }
-            continue;
-        }
-
-        if (!hasPermission(actorPerms, ManagePermissions)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-            return;
-        }
-
-        const auto refuse = [&](const QString& error) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", error}});
-        };
-
-        // Only somewhere that is there and that the actor sees: a category by
-        // the same rule as the tree's, a channel and never a thread, whose
-        // overwrites nothing reads. One made earlier in the batch is theirs.
-        const bool category = op["kind"].toString() == QLatin1String("category");
-        const bool existing = op.contains("id");
-        const QString key = existing ? op["id"].toString() : op["client_id"].toString();
-        if (existing) {
-            const uint64_t id = key.toULongLong();
-            const bool there = category
-                ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
-                : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
-            if (!there) return refuse(QStringLiteral("FORBIDDEN"));
-
-            // A channel a reflex made has the permissions the reflex gave it, until it is taken over.
-            if (!category && ctx.messageController.reflexOf(id) != 0) return refuse(QStringLiteral("REFLEX_CHANNEL"));
-        }
-
-        // What applies there now, and what the actor holds with it; somewhere
-        // they cannot see is off limits altogether.
-        const QVector<Overwrite> was = category ? draft.categorySet(key) : draft.effective(key);
-        const quint64 held = category ? draft.actorWith(was) : draft.actorWith(was, key);
-        if (existing && !hasPermission(held, ViewChannel)) return refuse(QStringLiteral("FORBIDDEN"));
-        const quint64 meaningful = category ? kChannelPermissions : draft.meaningful(key);
-
-        if (type == QLatin1String("sync_permissions") || type == QLatin1String("detach_permissions")) {
-            if (type == QLatin1String("detach_permissions")) {
-                // A copy of what applies: nobody's permissions change.
-                draft.detach(key);
-                continue;
-            }
-
-            // Following the category again changes what applies to everyone
-            // the two sets differ on: bounded as a move that follows is.
-            const QVector<Overwrite> will = draft.categorySet(draft.categoryOf(key));
-            const QString refusal = checkReplace(ctx, actorId, was, will, held & draft.actorWith(will, key), meaningful);
-            if (!refusal.isEmpty()) return refuse(refusal);
-            draft.sync(key);
-            continue;
-        }
-
-        // About whom: a role below the actor's own, or @everyone; or a member
-        // they outrank, whose account is there.
-        Overwrite entry;
-        entry.member = op.contains("userId");
-        entry.id = op[entry.member ? "userId" : "roleId"].toString().toULongLong();
-        if (entry.member) {
-            if (ctx.userDatabase.getUserAnyStatus(entry.id).userId() == 0) return refuse(QStringLiteral("USER_NOT_FOUND"));
-            if (!ctx.roles.canTarget(actorId, entry.id)) return refuse(QStringLiteral("FORBIDDEN"));
-        } else {
-            const auto role = ctx.roles.role(entry.id);
-            if (!role || role->divider || (!role->isEveryone() && !canManageRole(actorTop, actorOwner, *role)))
-                return refuse(QStringLiteral("FORBIDDEN"));
-        }
-
-        if (type == QLatin1String("set_permissions")) {
-            entry.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
-            entry.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~entry.allow;
-            entry.required = op["required"].toBool();
-        }
-
-        // What the actor may hand out is bounded by what they hold where the
-        // overwrite lands. Every bit the change flips, allowed or denied, set
-        // or cleared, is one the actor must hold: taking a permission away
-        // from a role above one's own is as much a change as granting.
-        const QVector<Overwrite> will = withEntry(was, entry);
-        const QString refusal = checkReplace(ctx, actorId, was, will, held, meaningful);
-        if (!refusal.isEmpty()) return refuse(refusal);
-
-        // A target says something about a bounded number of members.
-        if (entry.member && (entry.allow != 0 || entry.deny != 0)
-            && std::count_if(will.cbegin(), will.cend(), [](const Overwrite& w) { return w.member; }) > kMaxMemberOverwrites)
-            return refuse(QStringLiteral("TOO_MANY_OVERWRITES"));
-        if (entry.required && std::count_if(will.cbegin(), will.cend(), [](const Overwrite& w) { return w.required; }) > kMaxRequiredRoles)
-            return refuse(QStringLiteral("TOO_MANY_OVERWRITES"));
-
-        draft.setEntry(key, category, entry);
-    }
-
-    QHash<QString, uint64_t> tempToReal;
-    QString errorReason;
-    std::vector<model::AuditEntry> applied;
-
-    // What was checked, not what was sent.
-    bool success = ctx.messageController.applyChannelBatch(canonical, tempToReal, errorReason, &applied);
-    // Whatever took effect, the part before a failure included.
-    for (const model::AuditEntry& e : applied) recordAudit(ctx, actorId, e.action, e.targetKind, e.targetId, e.details);
-
-    QJsonObject res;
-    if (success) {
-        res["success"] = true;
-        QJsonObject mappings;
-        for (auto it = tempToReal.constBegin(); it != tempToReal.constEnd(); ++it) {
-            mappings[it.key()] = QString::number(it.value());
-        }
-        res["mappings"] = mappings;
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 0, res);
-
-        // After the answer, so the admin's client has its mappings before the
-        // tree they describe arrives.
-        ctx.messageController.broadcastChannelStructure();
-    } else {
-        res["success"] = false;
-        res["error"] = errorReason;
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, res);
-
-        // A batch is not a transaction: whatever came before the operation
-        // that failed has been applied, and every tree has to show it.
-        ctx.messageController.broadcastChannelStructure();
-    }
-}
-
-void ChatHandler::applyModerationOps(const QJsonArray& ops, uint64_t actorId, SocketType clientSocket, SecureLayer* secureLayer) {
-    const auto refuse = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", error}});
-    };
-
-    // Every operation is checked before any is applied: a batch that would
-    // fail halfway changes nothing.
-    struct Change {
-        uint64_t channel = 0;
-        bool slow = false;
-        int seconds = 0;
-        bool locked = false;
-        int minutes = 0;
-        QVector<quint64> exempt;
-    };
-    QVector<Change> changes;
-    changes.reserve(ops.size());
-
-    for (const QJsonValue& v : ops) {
-        const QJsonObject op = v.toObject();
-        Change c;
-
-        // A channel the actor sees and may manage; never a thread, which has no settings of its own.
-        if (!positiveId(op["id"], c.channel)) return refuse(QStringLiteral("INVALID_FORMAT"));
-        if (!ctx.messageController.channelExists(c.channel) || ctx.messageController.parentOf(c.channel) != 0
-            || !ctx.messageController.canView(actorId, c.channel))
-            return refuse(QStringLiteral("FORBIDDEN"));
-        if (!hasPermission(channelPermissions(ctx, actorId, QString::number(c.channel)), ManageChannels))
-            return refuse(QStringLiteral("FORBIDDEN"));
-
-        c.slow = op["type"].toString() == QLatin1String("set_slowmode");
-        if (c.slow) {
-            const auto seconds = synapsys::json::intIn(op["seconds"], 0, 6 * 3600);
-            if (!seconds || !isSlowModeChoice(*seconds)) return refuse(QStringLiteral("INVALID_SLOW_MODE"));
-            c.seconds = *seconds;
-        } else {
-            if (!op["locked"].isBool()) return refuse(QStringLiteral("INVALID_FORMAT"));
-            c.locked = op["locked"].toBool();
-            if (c.locked) {
-                const auto minutes = synapsys::json::intIn(op["minutes"], 0, kLockMaxMinutes);
-                if (!minutes) return refuse(QStringLiteral("INVALID_DURATION"));
-                c.minutes = *minutes;
-
-                const QJsonValue exempt = op["exempt"];
-                if (!exempt.isUndefined() && !exempt.isArray()) return refuse(QStringLiteral("INVALID_FORMAT"));
-                const QJsonArray roles = exempt.toArray();
-                if (roles.size() > kLockMaxExempt) return refuse(QStringLiteral("TOO_MANY_ROLES"));
-                for (const QJsonValue& r : roles) {
-                    uint64_t role = 0;
-                    if (!positiveId(r, role)) return refuse(QStringLiteral("INVALID_FORMAT"));
-                    const auto def = ctx.roles.role(role);
-                    if (!def || def->divider || def->isEveryone()) return refuse(QStringLiteral("ROLE_NOT_FOUND"));
-                    if (!c.exempt.contains(role)) c.exempt.append(role);
-                }
-            }
-        }
-        changes.append(c);
-    }
-
-    for (const Change& c : std::as_const(changes)) {
-        const QString name = ctx.messageController.itemName(c.channel, false);
-
-        if (c.slow) {
-            const int before = ctx.roles.moderation(c.channel).slowSeconds;
-            const QString result = ctx.roles.setSlowMode(c.channel, c.seconds);
-            if (!result.isEmpty()) return refuse(result);
-            if (before != c.seconds)
-                recordAudit(ctx, actorId, audit::ChannelSlowMode, AuditTarget::Channel, c.channel,
-                            { {"name", name}, {"from", before}, {"to", c.seconds} });
-            continue;
-        }
-
-        const QString key = QStringLiteral("lock:") + QString::number(c.channel);
-        if (!c.locked) {
-            const bool wasLocked = ctx.roles.moderation(c.channel).lockActive(QDateTime::currentMSecsSinceEpoch());
-            const QString result = ctx.roles.setLock(c.channel, false, 0, actorId, {});
-            if (!result.isEmpty()) return refuse(result);
-            ctx.services.scheduler.cancel(key);
-            if (wasLocked) recordAudit(ctx, actorId, audit::ChannelUnlock, AuditTarget::Channel, c.channel, { {"name", name} });
-            continue;
-        }
-
-        const qint64 until = c.minutes == 0 ? 0 : QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(c.minutes) * 60 * 1000;
-        const QString result = ctx.roles.setLock(c.channel, true, until, actorId, c.exempt);
-        if (!result.isEmpty()) return refuse(result);
-
-        if (until == 0) ctx.services.scheduler.cancel(key);
-        else scheduleLockEnd(ctx, c.channel, until);
-
-        QJsonArray exempt;
-        for (quint64 role : c.exempt) {
-            const auto def = ctx.roles.role(role);
-            exempt.append(QJsonObject{ {"id", QString::number(role)}, {"name", def ? def->name : QString()} });
-        }
-        recordAudit(ctx, actorId, audit::ChannelLock, AuditTarget::Channel, c.channel,
-                    { {"name", name}, {"minutes", c.minutes}, {"until", QString::number(until)}, {"exempt", exempt} });
-    }
-
-    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 0, {{"success", true}, {"mappings", QJsonObject()}});
-    ctx.messageController.broadcastChannelStructure();
-}
-
-void ChatHandler::handleMessageHistoryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject() || !doc.object().contains("channelId")) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 1, {{"error", "NO_CHANNELID"}});
-        return;
-    }
-
-    QJsonObject obj = doc.object();
+    const QJsonObject& obj = r.body;
     QString channelId = obj["channelId"].toString();
     QString before = obj["before"].toString();
     // Zero would mean "no limit" to the database.
     const int limit = std::clamp(obj.value("limit").toInt(50), 1, 100);
 
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_HISTORY)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // A channel one may not view has no history, as far as they are concerned.
-    if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 1, {{"channelId", channelId}, {"error", "FORBIDDEN"}});
-        return;
-    }
+    if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) return r.fail(ErrorCode::Forbidden, {{"channelId", channelId}});
 
     QJsonObject payload;
     payload["channelId"] = channelId;
@@ -1250,11 +407,11 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
     }
     payload["messages"] = messagesToJson(ctx, messages, userId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 0, payload);
+    r.ok(payload);
 }
 
-void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
+void ChatHandler::handleChannelUnreadQuery(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     static constexpr int kMaxChannels   = 200;
     static constexpr int kMaxPerChannel = 100;
@@ -1265,20 +422,13 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
     static constexpr int kMaxMessages = 1000;
     static constexpr qsizetype kMaxAnswerBytes = network::kMaxFrameBody / 2;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject() || !doc.object()["channels"].isArray()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!r.body["channels"].isArray()) return r.fail(ErrorCode::InvalidFormat);
 
-    const QJsonArray requested = doc.object()["channels"].toArray();
-    if (requested.size() > kMaxChannels) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 1, {{"error", "TOO_MANY_CHANNELS"}});
-        return;
-    }
+    const QJsonArray requested = r.body["channels"].toArray();
+    if (requested.size() > kMaxChannels) return r.fail(ErrorCode::TooManyChannels);
 
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     QJsonArray result;
     QSet<QString> answered;
@@ -1336,24 +486,21 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
         result.append(out);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 0, {{"channels", result}});
+    r.ok({{"channels", result}});
 }
 
-void ChatHandler::handleChannelViewers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
+void ChatHandler::handleChannelViewers(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QString channelId = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object().value("channelId").toString();
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_VIEWERS_RESPONSE, 1, {{"channelId", channelId}, {"error", error}});
-    };
-    if (!isMessageId(channelId)) { fail("INVALID_FORMAT"); return; }
+    const QString channelId = r.echoed("channelId");
+    if (!isMessageId(channelId)) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // One the asker cannot see answers as one that is not there.
     const uint64_t channel = channelId.toULongLong();
-    if (!ctx.messageController.canView(userId, channel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!ctx.messageController.canView(userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Every account the member list can show; one answer per channel, shared
     // by everyone asking until the roles, the channels or the accounts change.
@@ -1365,25 +512,18 @@ void ChatHandler::handleChannelViewers(const std::string& message, SocketType cl
     answer["status"] = "success";
     answer["channelId"] = channelId;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_VIEWERS_RESPONSE, 0, answer);
+    r.ok(answer);
 }
 
-void ChatHandler::handleMessageLookup(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
+void ChatHandler::handleMessageLookup(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     static constexpr int kMaxIds = 50;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject() || !doc.object()["ids"].isArray()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!r.body["ids"].isArray()) return r.fail(ErrorCode::InvalidFormat);
 
-    const QJsonArray requested = doc.object()["ids"].toArray();
-    if (requested.size() > kMaxIds) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 1, {{"error", "TOO_MANY_IDS"}});
-        return;
-    }
+    const QJsonArray requested = r.body["ids"].toArray();
+    if (requested.size() > kMaxIds) return r.fail(ErrorCode::TooManyIds);
 
     QVector<int64_t> ids;
     QSet<QString> wanted;
@@ -1397,8 +537,8 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
     // A message in a channel the asker may not view is reported missing,
     // which is what it is to them; so is a deleted one, whose marker says
     // whose it was and is sent to nobody.
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     auto all = ctx.messageController.returnMessagesByIds(ids);
     std::vector<Message> messages;
@@ -1414,67 +554,46 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
     QJsonObject payload;
     payload["messages"] = messagesToJson(ctx, messages, userId);
     payload["missing"]  = missing;
-    secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 0, payload);
+    r.ok(payload);
 }
 
-void ChatHandler::handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void ChatHandler::handleMessageEdit(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_MSG_EDIT);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QJsonObject obj    = doc.object();
+    const QJsonObject& obj = r.body;
     QString messageId  = obj["messageId"].toString();
     QString newContent = obj["content"].toString();
     QString channelId  = obj["channelId"].toString();
 
-    if (!isMessageId(messageId) || newContent.isEmpty() || channelId.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MISSING_FIELDS"}});
-        return;
-    }
-    if (!isAcceptableChatContent(newContent)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1,
-            {{"error", newContent.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
-        return;
-    }
+    if (!isMessageId(messageId) || newContent.isEmpty() || channelId.isEmpty()) return r.fail(ErrorCode::MissingFields);
+    if (!isAcceptableChatContent(newContent))
+        return r.fail(newContent.size() > kMaxChatContentLength ? ErrorCode::MessageTooLong : ErrorCode::ContentInvalid);
 
-    const uint64_t requesterUserId = userIdOn(ctx, clientSocket);
-    if (requesterUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "NOT_LOGGED_IN"}});
-        return;
-    }
+    const uint64_t requesterUserId = r.userId;
+    if (requesterUserId == 0) return r.fail(ErrorCode::NotLoggedIn);
 
     // An edit is a write and a broadcast, like a message.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_EDIT)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // The channel the message is actually in, not the one the request
     // named: the broadcast tells every client where to apply the change.
     const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
-    if (actualChannel.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MESSAGE_NOT_FOUND"}});
-        return;
-    }
+    if (actualChannel.isEmpty()) return r.fail(ErrorCode::MessageNotFound);
 
     // Only the author edits (the database checks that); and only somewhere
     // they may still see and write. A post, a forum post or a media item
     // only while they may still make one there: rewriting an announcement
     // is announcing.
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
-    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
     const QString kind = ctx.messageController.getMessageKind(messageId);
     if (kind == QLatin1String("post") || kind == QLatin1String("forum") || kind == QLatin1String("media")) {
         const quint64 creates = createPermission(ctx.messageController.channelType(actualChannel.toULongLong()));
-        if (creates != 0 && (perms & creates) != creates) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
-            return;
-        }
+        if (creates != 0 && (perms & creates) != creates) return r.fail(ErrorCode::Forbidden);
     }
 
     // A media item's own pictures, changed with it: a cover uploaded for it now, the one it had let go of.
@@ -1489,18 +608,9 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         }
         return true;
     };
-    if (!attachmentIds(obj.value("attachments"), adding) || !attachmentIds(obj.value("dropAttachments"), dropping)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
-    if ((!adding.isEmpty() || !dropping.isEmpty()) && kind != QLatin1String("media")) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!adding.isEmpty() && !ctx.messageController.attachments().areUnsentChannelUploads(adding, requesterUserId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
-        return;
-    }
+    if (!attachmentIds(obj.value("attachments"), adding) || !attachmentIds(obj.value("dropAttachments"), dropping)) return r.fail(ErrorCode::InvalidFormat);
+    if ((!adding.isEmpty() || !dropping.isEmpty()) && kind != QLatin1String("media")) return r.fail(ErrorCode::Forbidden);
+    if (!adding.isEmpty() && !ctx.messageController.attachments().areUnsentChannelUploads(adding, requesterUserId)) return r.fail(ErrorCode::AttachmentInvalid);
 
     // An item keeps the files its kind carries, as posting makes it: what it has, less what is let go, plus what is
     // added, must still be within them. Counted before anything is written.
@@ -1510,28 +620,18 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         const int have = ctx.messageController.attachments().countOfMessage(messageId.toULongLong());
         const int letGo = dropping.isEmpty() ? 0
             : ctx.messageController.attachments().countOfMessage(messageId.toULongLong(), dropping, requesterUserId);
-        if (!itemKind || have < 0 || letGo < 0) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
-            return;
-        }
+        if (!itemKind || have < 0 || letGo < 0) return r.fail(ErrorCode::AttachmentInvalid);
         const auto [least, most] = model::media::fileCount(*itemKind);
         const int after = have - letGo + static_cast<int>(adding.size());
-        if (after < least || after > most) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
-            return;
-        }
+        if (after < least || after > most) return r.fail(ErrorCode::AttachmentInvalid);
     }
 
     // The new files are taken first, all or none: one that someone else took meanwhile refuses the whole edit.
-    if (!adding.isEmpty() && !ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong())) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
-        return;
-    }
+    if (!adding.isEmpty() && !ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong())) return r.fail(ErrorCode::AttachmentInvalid);
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
         // The files taken for it go again, so a failed edit leaves nothing bound to the item.
         if (!adding.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(adding, requesterUserId, messageId.toULongLong());
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
-        return;
+        return r.fail(ErrorCode::EditFailed);
     }
     if (!dropping.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropping, requesterUserId, messageId.toULongLong());
 
@@ -1543,38 +643,26 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     ctx.messageController.broadcastMessageEdit(broadcast);
 }
 
-void ChatHandler::handleMessageDelete(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void ChatHandler::handleMessageDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_MSG_DELETE);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QJsonObject obj   = doc.object();
+    const QJsonObject& obj = r.body;
     QString messageId = obj["messageId"].toString();
     QString channelId = obj["channelId"].toString();
 
-    if (!isMessageId(messageId) || channelId.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MISSING_FIELDS"}});
-        return;
-    }
+    if (!isMessageId(messageId) || channelId.isEmpty()) return r.fail(ErrorCode::MissingFields);
 
-    const uint64_t requesterUserId = userIdOn(ctx, clientSocket);
-    if (requesterUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_DELETE)) return;
+    const uint64_t requesterUserId = r.userId;
+    if (requesterUserId == 0) return r.fail(ErrorCode::NotLoggedIn);
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Author, channel and kind from one read of the message.
     const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
     const uint64_t authorUserId = stored.empty() ? 0 : stored.front().userId();
-    if (authorUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
-        return;
-    }
+    if (authorUserId == 0) return r.fail(ErrorCode::MessageNotFound);
     const QString actualChannel = stored.front().channelId();
 
     // Your own, anywhere you can still see; anyone else's, only where you
@@ -1584,10 +672,8 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
     const model::Permission moderates = isOwnMessage ? ManageMessages : moderationFor(stored.front().kind());
     if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, moderates))
-        || !mayModerateAuthor(ctx, requesterUserId, authorUserId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+        || !mayModerateAuthor(ctx, requesterUserId, authorUserId))
+        return r.fail(ErrorCode::Forbidden);
 
     // A forum post or a media item takes its replies or comments with it.
     // Its author takes it alone only while all of those are theirs too;
@@ -1598,15 +684,9 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     const uint64_t channelNumber = actualChannel.toULongLong();
     bool mayTake = true;
     std::vector<model::Thread> othersThreads = threadsTakenBy(ctx, requesterUserId, messageId, channelNumber, authorUserId, mayTake);
-    if (!mayTake || (isOwnMessage && !othersThreads.empty() && !hasPermission(perms, takesOthersWith(ctx, channelNumber)))) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (!mayTake || (isOwnMessage && !othersThreads.empty() && !hasPermission(perms, takesOthersWith(ctx, channelNumber)))) return r.fail(ErrorCode::Forbidden);
 
-    if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete, actualChannel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
-        return;
-    }
+    if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete, actualChannel)) return r.fail(ErrorCode::DeleteFailed);
 
     // Others' replies gone with one's own post: on the record, thread by thread.
     if (isOwnMessage) auditThreadsTaken(ctx, requesterUserId, othersThreads);
@@ -1626,78 +706,64 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     ctx.messageController.broadcastMessageDelete(broadcast);
 }
 
-void ChatHandler::handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping) {
-     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void ChatHandler::handleTypingStatus(ClientRequest& r, bool isTyping) {
+    if (!r.loggedIn()) return;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-
-    QString channelId = doc.object()["channelId"].toString();
+    const QString channelId = r.body["channelId"].toString();
     if (channelId.isEmpty()) return;
 
     // Dropped past the limit, without an answer: a typing notice is not
     // something a client waits on, and a flood of them is a broadcast flood.
-    const QString limiterKey = QString::number(client.user.userId());
+    const QString limiterKey = QString::number(r.client.user.userId());
     if (!ctx.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
     // Only where they could actually type: where they see the channel and
     // may write in it, as handleChat() asks. A hidden channel's typing bar
     // is not somewhere to put one's name.
-    const uint64_t typist = static_cast<uint64_t>(client.user.userId());
+    const uint64_t typist = r.userId;
     if (!hasChannelPermission(ctx, typist, channelId, ViewChannel)
         || !hasChannelPermission(ctx, typist, channelId, SendMessages)) return;
 
     QJsonObject payload;
     // In the form every message has it, so it names the channel and nothing else.
     payload["channelId"] = QString::number(channelId.toULongLong());
-    payload["username"]  = client.user.username();
+    payload["username"]  = r.client.user.username();
     payload["userId"]    = QString::number(typist);
     payload["isTyping"]  = isTyping;
     ctx.messageController.broadcastTypingStatus(payload);
 }
 
-void ChatHandler::handlePinSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
+void ChatHandler::handlePinSet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    const QJsonObject obj = doc.object();
-    const QString messageId = obj.value("messageId").toString();
-    if (!doc.isObject() || !isMessageId(messageId) || !obj.value("pinned").isBool()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MISSING_FIELDS"}});
-        return;
-    }
+    const QJsonObject& obj = r.body;
+    const QString messageId = r.echoed("messageId");
+    if (!isMessageId(messageId) || !obj.value("pinned").isBool()) return r.fail(ErrorCode::MissingFields);
     const bool pin = obj.value("pinned").toBool();
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Where the message is now, not where the request says it is.
     const QString where = ctx.messageController.getChannelIdForMessage(messageId);
     const quint64 perms = where.isEmpty() ? 0 : channelPermissions(ctx, actorId, where);
-    if (!hasPermission(perms, ViewChannel)) {
-        // One unseen is one that is not there, as far as the asker is concerned.
-        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MESSAGE_NOT_FOUND"}});
-        return;
-    }
-    if (!hasPermission(perms, PinMessages)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "FORBIDDEN"}});
-        return;
-    }
+    // One unseen is one that is not there, as far as the asker is concerned.
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
+    if (!hasPermission(perms, PinMessages)) return r.fail(ErrorCode::Forbidden);
 
     QString channelId;
     switch (ctx.messageController.setPinned(messageId, pin, actorId, &channelId)) {
         case services::MessageDatabase::PinResult::NotFound:
-            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MESSAGE_NOT_FOUND"}});
-            return;
+            return r.fail(ErrorCode::MessageNotFound);
         case services::MessageDatabase::PinResult::Unchanged:
             // Already as asked: nothing to tell anyone else.
-            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 0, {{"messageId", messageId}, {"status", "success"}});
+            r.ok({{"messageId", messageId}, {"status", "success"}});
             return;
         case services::MessageDatabase::PinResult::Done:
             break;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 0, {{"messageId", messageId}, {"status", "success"}});
+    r.ok({{"messageId", messageId}, {"status", "success"}});
 
     QJsonObject told{ {"channelId", channelId}, {"messageId", messageId}, {"pinned", pin} };
     if (pin) {
@@ -1705,7 +771,7 @@ void ChatHandler::handlePinSet(const std::string& message, SocketType clientSock
         told["pinnedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     }
     ctx.messageController.broadcastToChannel(told, MAGIC_PIN_BROADCAST, channelId.toULongLong());
-    if (pin) ctx.messageController.postPinNotice(channelId, actorId, client.user.username(), messageId);
+    if (pin) ctx.messageController.postPinNotice(channelId, actorId, r.client.user.username(), messageId);
 
     // Which message, never what it says.
     const uint64_t place = auditPlaceOf(ctx, channelId.toULongLong());
@@ -1713,23 +779,18 @@ void ChatHandler::handlePinSet(const std::string& message, SocketType clientSock
                 place, { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId} });
 }
 
-void ChatHandler::handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
+void ChatHandler::handlePinList(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QJsonObject& obj = r.body;
     const QString given = obj.value("channelId").toString();
-    if (!isMessageId(given)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
-        return;
-    }
+    if (!isMessageId(given)) return r.fail(ErrorCode::MissingFields);
     const QString channelId = QString::number(given.toULongLong());
 
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
-    if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"channelId", channelId}, {"error", "FORBIDDEN"}});
-        return;
-    }
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    r.echo("channelId", channelId);
+    if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) return r.fail(ErrorCode::Forbidden);
 
     // A page at a time, newest pin first: a channel may pin as many as it
     // likes. The next page starts after the last one of the page before,
@@ -1740,10 +801,7 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
     if (obj.contains("beforeAt") || obj.contains("beforeId")) {
         beforeAt = QDateTime::fromString(obj.value("beforeAt").toString(), Qt::ISODateWithMs);
         beforeId = obj.value("beforeId").toString();
-        if (!beforeAt.isValid() || !isMessageId(beforeId)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"channelId", channelId}, {"error", "INVALID_FORMAT"}});
-            return;
-        }
+        if (!beforeAt.isValid() || !isMessageId(beforeId)) return r.fail(ErrorCode::InvalidFormat);
     }
 
     static constexpr int kPinPage = 50;
@@ -1758,70 +816,59 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
     };
     if (!beforeAt.isValid()) answer["total"] = ctx.messageController.pinnedCount(channelId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 0, answer);
+    r.ok(answer);
 }
 
-void ChatHandler::handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+void ChatHandler::handleReactionSet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
     namespace ex = model::expressions;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString messageId = obj.value("messageId").toString();
+    const QJsonObject& obj = r.body;
+    const QString messageId = r.echoed("messageId");
     const QString key = obj.value("key").toString();
-    auto fail = [&](const char* error, QJsonObject extra = {}) {
-        extra["messageId"] = messageId;
-        extra["error"] = error;
-        secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 1, extra);
-    };
-    if (!isMessageId(messageId) || !obj.value("on").isBool()) { fail("MISSING_FIELDS"); return; }
+    if (!isMessageId(messageId) || !obj.value("on").isBool()) return r.fail(ErrorCode::MissingFields);
     const bool on = obj.value("on").toBool();
     const bool everyones = obj.value("all").toBool(false);
     // Taking one off for everyone needs no more than that it is there to take:
     // an emoji a reaction was made with may be one no longer allowed.
-    if (everyones ? (on || key.isEmpty() || key.size() > 64) : !ex::isReactionKey(key)) { fail("BAD_KEY"); return; }
+    if (everyones ? (on || key.isEmpty() || key.size() > 64) : !ex::isReactionKey(key)) return r.fail(ErrorCode::BadKey);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    if (everyones) {
-        handleReactionClear(messageId, key, userId, clientSocket, secureLayer);
-        return;
-    }
+    if (everyones) return clearReaction(r, messageId, key);
     // Reacting is writing: not before agreeing to the rules.
-    if (on && ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (on && ctx.messageController.mustAgreeToRules(userId)) return r.fail(ErrorCode::RulesNotAgreed);
 
     // One of the server's emoji, and only while it is there. Taking a
     // reaction back always works, whatever became of its emoji.
     if (on) {
         if (const quint64 custom = ex::customReactionId(key)) {
             const auto kind = ctx.userDatabase.expressionKind(custom);
-            if (!kind || *kind != ex::Kind::Emoji) { fail("BAD_KEY"); return; }
+            if (!kind || *kind != ex::Kind::Emoji) return r.fail(ErrorCode::BadKey);
         }
     }
 
     // A message in a channel one cannot see is one that is not there.
     const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
-    if (channelId.isEmpty() || !hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
-        fail("MESSAGE_NOT_FOUND");
-        return;
-    }
+    if (channelId.isEmpty() || !hasChannelPermission(ctx, userId, channelId, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
 
     // Adding one is writing; a time-out or a lock stops it. Taking one's own
     // back stays possible: it only removes.
     if (on) {
         const QString held = interactionRefusal(ctx, userId, channelId);
-        if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
+        if (!held.isEmpty()) return r.fail(held);
     }
 
     QString where;
     using Result = services::MessageDatabase::ReactionResult;
     const Result result = ctx.messageController.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage,
                                                             ex::kMaxOwnReactionsPerMessage, &where);
-    if (result == Result::NotFound) { fail("MESSAGE_NOT_FOUND"); return; }
-    if (result == Result::Full) { fail("REACTION_LIMIT", QJsonObject{ {"max", ex::kMaxReactionsPerMessage} }); return; }
-    if (result == Result::OwnFull) { fail("TOO_MANY_OWN_REACTIONS", QJsonObject{ {"max", ex::kMaxOwnReactionsPerMessage} }); return; }
+    if (result == Result::NotFound) return r.fail(ErrorCode::MessageNotFound);
+    if (result == Result::Full) return r.fail(ErrorCode::ReactionLimit, {{"max", ex::kMaxReactionsPerMessage}});
+    if (result == Result::OwnFull) return r.fail(ErrorCode::TooManyOwnReactions, {{"max", ex::kMaxOwnReactionsPerMessage}});
 
-    secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 0, { {"messageId", messageId}, {"status", "success"} });
+    r.ok({ {"messageId", messageId}, {"status", "success"} });
     if (result == Result::Unchanged) return;
 
     ctx.messageController.broadcastToChannel(QJsonObject{
@@ -1832,24 +879,21 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
     if (on && ctx.reflexes) ctx.reflexes->reactionAdded(userId, where.toULongLong(), messageId.toULongLong(), key);
 }
 
-void ChatHandler::handleReactionClear(const QString& messageId, const QString& key, uint64_t actorId,
-                                      SocketType clientSocket, SecureLayer* secureLayer) {
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", error}});
-    };
+void ChatHandler::clearReaction(ClientRequest& r, const QString& messageId, const QString& key) {
+    const uint64_t actorId = r.userId;
 
     // A moderator's, in the message's own channel; one they cannot see is not there.
     const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
     const quint64 perms = channelId.isEmpty() ? 0 : channelPermissions(ctx, actorId, channelId);
-    if (!hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
+    if (!hasPermission(perms, ManageMessages)) return r.fail(ErrorCode::Forbidden);
 
     QString where;
     using Result = services::MessageDatabase::ReactionResult;
     const Result result = ctx.messageController.clearReaction(messageId, key, &where);
-    if (result == Result::NotFound) { fail("MESSAGE_NOT_FOUND"); return; }
+    if (result == Result::NotFound) return r.fail(ErrorCode::MessageNotFound);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 0, { {"messageId", messageId}, {"status", "success"} });
+    r.ok({ {"messageId", messageId}, {"status", "success"} });
     if (result == Result::Unchanged) return;
 
     ctx.messageController.broadcastToChannel(QJsonObject{
@@ -1862,20 +906,16 @@ void ChatHandler::handleReactionClear(const QString& messageId, const QString& k
                 { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId}, {"key", key} });
 }
 
-void ChatHandler::handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
+void ChatHandler::handleSearch(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     static constexpr int kMaxChannels = 200;
     static constexpr int kMaxPeople   = 25;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QJsonObject& obj = r.body;
     // Echoed, so the client can tell the answer to its latest query from older ones.
     const int requestId = obj.value("requestId").toInt();
-    auto fail = [&](const char* error, QJsonObject extra = {}) {
-        extra["requestId"] = requestId;
-        extra["error"] = error;
-        secureLayer->sendSecure(clientSocket, MAGIC_SEARCH_RESPONSE, 1, extra);
-    };
+    r.echo("requestId", requestId);
 
     // Ids as the protocol sends them, each a real one, and not too many.
     auto idList = [](const QJsonValue& v, int max, std::vector<uint64_t>& out) {
@@ -1895,10 +935,8 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     if (query.text.size() > 4 * search::kMaxQueryChars
         || !idList(obj.value("channelIds"), kMaxChannels, wanted)
         || !idList(obj.value("authorIds"), kMaxPeople, query.authors)
-        || !idList(obj.value("mentionIds"), kMaxPeople, query.mentions)) {
-        fail("BAD_QUERY");
-        return;
-    }
+        || !idList(obj.value("mentionIds"), kMaxPeople, query.mentions))
+        return r.fail(ErrorCode::BadQuery);
 
     query.has = static_cast<uint8_t>(obj.value("has").toInt() & (search::HasLink | search::HasImage
                                                                   | search::HasFile | search::HasVideo));
@@ -1920,13 +958,11 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     // Something to look for: a query of nothing would list every message.
     const bool filtered = !query.authors.empty() || !query.mentions.empty() || query.has != 0
                        || query.pinned.has_value() || obj.value("after").isDouble() || obj.value("before").isDouble();
-    if (search::terms(query.text).isEmpty() && !filtered) {
-        fail("EMPTY_QUERY");
-        return;
-    }
+    if (search::terms(query.text).isEmpty() && !filtered)
+        return r.fail(ErrorCode::EmptyQuery);
 
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Search], QString::number(userId), clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Search])) return;
 
     // Only where they may read, decided now. A channel asked for that they
     // may not read, or that is not there, is the same: nothing is in it.
@@ -1943,51 +979,35 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
     const auto found = index.search(query);
-    if (!found) {
-        fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
-        return;
-    }
+    if (!found) return r.fail(ErrorCode::Indexing, {{"progress", index.progress()}});
 
-    sendFound(clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE, requestId, *found, query, userId);
+    sendFound(r, requestId, *found, query, userId);
 }
 
-void ChatHandler::handleInbox(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
+void ChatHandler::handleInbox(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QJsonObject& obj = r.body;
     // Echoed, so the client can tell the answer to its latest question from older ones.
     const int requestId = obj.value("requestId").toInt();
-    auto fail = [&](const char* error, QJsonObject extra = {}) {
-        extra["requestId"] = requestId;
-        extra["error"] = error;
-        secureLayer->sendSecure(clientSocket, MAGIC_INBOX_RESPONSE, 1, extra);
-    };
+    r.echo("requestId", requestId);
 
     // Which pings, and the places left out (muted on the asker's device): real ids, not too many.
     const int pings = obj.value("pings").toInt() & search::PingAll;
     const QJsonValue skipped = obj.value("skipChannelIds");
     std::unordered_set<uint64_t> skip;
     if (!skipped.isUndefined() && !skipped.isNull()) {
-        if (!skipped.isArray() || skipped.toArray().size() > search::kInboxMaxSkipped) {
-            fail("BAD_QUERY");
-            return;
-        }
+        if (!skipped.isArray() || skipped.toArray().size() > search::kInboxMaxSkipped) return r.fail(ErrorCode::BadQuery);
         for (const QJsonValue& v : skipped.toArray()) {
             const QString id = v.toString();
-            if (!isMessageId(id)) {
-                fail("BAD_QUERY");
-                return;
-            }
+            if (!isMessageId(id)) return r.fail(ErrorCode::BadQuery);
             skip.insert(id.toULongLong());
         }
     }
-    if (pings == 0) {
-        fail("EMPTY_QUERY");
-        return;
-    }
+    if (pings == 0) return r.fail(ErrorCode::EmptyQuery);
 
-    const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Search], QString::number(userId), clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
+    const uint64_t userId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Search])) return;
 
     // Whom it pings: the asker, their roles as the server has them, @everyone.
     services::SearchIndex::Query query;
@@ -2006,10 +1026,7 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
     // Only those since a moment, for how many are new: never further back than the window.
     if (const QJsonValue after = obj.value("after"); after.isDouble()) {
         const double d = after.toDouble();
-        if (!std::isfinite(d) || d < 0 || d > 1e15) {
-            fail("BAD_QUERY");
-            return;
-        }
+        if (!std::isfinite(d) || d < 0 || d > 1e15) return r.fail(ErrorCode::BadQuery);
         query.afterMs = std::max<int64_t>(query.afterMs, static_cast<int64_t>(d));
     }
     const QString olderThan = obj.value("olderThan").toString();
@@ -2024,33 +1041,32 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
     const auto found = index.search(query);
-    if (!found) {
-        fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
-        return;
-    }
+    if (!found) return r.fail(ErrorCode::Indexing, {{"progress", index.progress()}});
 
     // Reminders of posts not yet confirmed, on the first page and newest first: counted with what is new.
     QJsonArray reminders;
     if (query.olderThan == 0) {
         const auto kept = ctx.messageController.postReminders(userId, query.afterMs, search::kPageSize);
         QVector<int64_t> ids;
-        for (const auto& r : kept)
-            if (!skip.count(r.channelId) && ctx.messageController.canView(userId, r.channelId)) ids.append(static_cast<int64_t>(r.messageId));
+        for (const auto& reminder : kept)
+            if (!skip.count(reminder.channelId) && ctx.messageController.canView(userId, reminder.channelId))
+                ids.append(static_cast<int64_t>(reminder.messageId));
         std::vector<Message> posts;
         for (Message& m : ctx.messageController.returnMessagesByIds(ids))
             if (!m.deleted()) posts.push_back(std::move(m));
         const QJsonArray shown = messagesToJson(ctx, posts, userId);
         for (const QJsonValue& v : shown) {
             const QString id = v.toObject().value("id").toString();
-            for (const auto& r : kept)
-                if (QString::number(r.messageId) == id) reminders.append(QJsonObject{ {"message", v}, {"at", static_cast<double>(r.atMs)} });
+            for (const auto& reminder : kept)
+                if (QString::number(reminder.messageId) == id)
+                    reminders.append(QJsonObject{ {"message", v}, {"at", static_cast<double>(reminder.atMs)} });
         }
     }
 
-    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId, reminders);
+    sendFound(r, requestId, *found, query, userId, reminders);
 }
 
-void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
+void ChatHandler::sendFound(ClientRequest& r, int requestId,
                             const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
                             uint64_t userId, const QJsonArray& reminders) {
     // In the order found; any deleted between the query and now are left out.
@@ -2088,27 +1104,23 @@ void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, q
         {"threads", threads}
     };
     if (!reminders.isEmpty()) answer["reminders"] = reminders;
-    secureLayer->sendSecure(clientSocket, magic, 0, answer);
+    r.ok(answer);
 }
 
-void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_MSG_BULK_DELETE);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
+    if (!r.wellFormed) return;
 
-    QJsonArray idsArray = obj["messageIds"].toArray();
+    const QJsonArray idsArray = r.body["messageIds"].toArray();
     if (idsArray.isEmpty()) return;
 
     constexpr int kMaxBulk = 200;
-    if (idsArray.size() > kMaxBulk) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_DELETE, 1, {{"error", "TOO_MANY_IDS"}});
-        return;
-    }
+    if (idsArray.size() > kMaxBulk) return r.fail(ErrorCode::TooManyIds);
 
-    const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_DELETE)) return;
+    const uint64_t requesterUserId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Each message is judged in the channel it is actually in; the same
     // channel is asked about once.
@@ -2180,58 +1192,39 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     }
 }
 
-void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    r.answersOn(MAGIC_MSG_BULK_MOVE);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
+    if (!r.wellFormed) return;
 
-    const QString givenTarget = obj["targetChannelId"].toString();
-    QJsonArray itemsArray = obj["items"].toArray();
+    const QString givenTarget = r.body["targetChannelId"].toString();
+    const QJsonArray itemsArray = r.body["items"].toArray();
     if (!isMessageId(givenTarget) || itemsArray.isEmpty()) return;
 
     // Stored in the form every message has it, and only somewhere that exists.
     const QString targetChannelId = QString::number(givenTarget.toULongLong());
-    if (!ctx.messageController.channelExists(targetChannelId.toULongLong())) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
-        return;
-    }
+    if (!ctx.messageController.channelExists(targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
 
     constexpr int kMaxBulk = 200;
-    if (itemsArray.size() > kMaxBulk) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "TOO_MANY_IDS"}});
-        return;
-    }
+    if (itemsArray.size() > kMaxBulk) return r.fail(ErrorCode::TooManyIds);
 
     // Moving is managing messages at both ends, and seeing both: a server-wide
     // Manage Messages survives an overwrite that only hides a channel, and
     // must not carry hidden messages out of it or public ones into it. A
     // channel the mover cannot see answers as one that does not exist.
-    const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_MOVE)) return;
-    if (!ctx.messageController.canView(requesterUserId, targetChannelId.toULongLong())) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
-        return;
-    }
-    if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    const uint64_t requesterUserId = r.userId;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
+    if (!ctx.messageController.canView(requesterUserId, targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) return r.fail(ErrorCode::Forbidden);
 
     // Into a channel that takes plain messages, or a thread: never in among an
     // announcements channel's posts or a forum's, where nothing shows them.
     const uint64_t target = targetChannelId.toULongLong();
-    if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) return r.fail(ErrorCode::Forbidden);
 
     // Nor into a thread that is archived, or locked to whoever does not manage it: a move is a write there too.
-    if (const char* closed = threadWriteRefusal(ctx, target, channelPermissions(ctx, requesterUserId, targetChannelId))) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", closed}});
-        return;
-    }
+    if (const char* closed = threadWriteRefusal(ctx, target, channelPermissions(ctx, requesterUserId, targetChannelId))) return r.fail(closed);
 
     // The messages as stored, not as the request says they read: re-encoded
     // here under the target channel's key, so that moving never lets anyone
@@ -2253,8 +1246,7 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     uint32_t targetKey = 0;
     try { targetKey = ctx.messageController.channelKey(targetChannelId.toULongLong()); }
     catch (const std::exception&) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
-        return;
+        return r.fail(ErrorCode::ChannelNotFound);
     }
 
     QVector<QPair<QString, QString>> items; // messageId -> its text under the target channel's key
@@ -2269,14 +1261,8 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         // so a batch drawn from several would leave clients showing stale
         // history for all but one of them.
         if (sourceChannelId.isEmpty()) {
-            if (!ctx.messageController.canView(requesterUserId, from.toULongLong())) {
-                secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
-                return;
-            }
-            if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
-                return;
-            }
+            if (!ctx.messageController.canView(requesterUserId, from.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+            if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) return r.fail(ErrorCode::Forbidden);
             try { sourceKey = ctx.messageController.channelKey(from.toULongLong()); }
             catch (const std::exception&) { return; }
             sourceChannelId = from;

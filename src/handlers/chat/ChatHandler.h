@@ -1,19 +1,4 @@
-/**
- * @file ChatHandler.h
- * @brief Channel messages: sending, history, editing, deletion and structure.
- * @author SashexSRB
- *
- * The last of the five clusters extracted from CommandController.
- *
- * Named ChatHandler rather than MessageHandler to avoid reading as a sibling
- * of MessageController, which is a different layer - this class validates and
- * authorises requests, MessageController persists and broadcasts the results.
- *
- * Unlike DMHandler, everything here passes through the server in a form the
- * server can read: the per-channel obfuscation key is issued by the server, so
- * channel content is not end-to-end encrypted. See SECURITY.md.
- */
-
+/** @file ChatHandler.h @brief Channel messages: sending, history, edits, deletes and moves, pins, reactions, search and the inbox. */
 #pragma once
 
 #include "src/handlers/base/FrameHandler.h"
@@ -21,166 +6,80 @@
 
 #include <QJsonArray>
 
-#include <string>
-
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief Handles channel-scoped message and structure requests. */
+    /** @brief Checks and authorizes channel message requests; MessageController stores and broadcasts. Channel text is not end to end encrypted. */
     class ChatHandler : public FramesOf<ChatHandler> {
     public:
         using FramesOf::FramesOf;
 
-        // --- Messages ----------------------------------------------------------
-
         /** @brief Accepts a message and hands it to MessageController to store and broadcast. */
-        void handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleChat(ClientRequest& r);
 
         /** @brief Returns a page of channel history, resolving author names in one batched lookup. */
-        void handleMessageHistoryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleMessageHistoryRequest(ClientRequest& r);
 
-        /**
-         * @brief Tells a client what arrived in each channel after the point it last read.
-         *
-         * The client sends its own read positions and gets back, per channel,
-         * the newest message id and up to a hundred messages after the position
-         * it gave. Nothing about the request is stored: where a user has read
-         * up to never leaves their machine.
-         */
-        void handleChannelUnreadQuery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Per channel, the newest id and up to a hundred messages after the read position sent; positions are never stored. */
+        void handleChannelUnreadQuery(ClientRequest& r);
 
-        /**
-         * @brief Says who may see a channel, for the member list beside it.
-         *
-         * Only of a channel the asker sees: whoever sees it may know who else
-         * does. Answered with whichever is shorter, those who see it or those
-         * who do not, or that everyone does.
-         */
-        void handleChannelViewers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Who may see a channel the asker sees: whichever list is shorter, or everyone. */
+        void handleChannelViewers(ClientRequest& r);
 
-        /**
-         * @brief Returns messages by id, for reply previews whose parent is not loaded.
-         *
-         * Up to fifty ids; the ones that do not exist come back under "missing".
-         */
-        void handleMessageLookup(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Up to fifty messages by id, for reply previews; those not there come back under "missing". */
+        void handleMessageLookup(ClientRequest& r);
 
-        /** @brief Edits a message. Ownership is enforced by the database filter. */
-        void handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Edits a message; the database enforces ownership. */
+        void handleMessageEdit(ClientRequest& r);
 
-        /**
-         * @brief Deletes a message, soft or hard per MSG_DELETE_MODE.
-         *
-         * Own messages are always deletable; deleting someone else's requires
-         * outranking its author.
-         */
-        void handleMessageDelete(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Deletes a message, soft or hard per MSG_DELETE_MODE; someone else's only by outranking its author. */
+        void handleMessageDelete(ClientRequest& r);
 
-        // --- Bulk moderation ---------------------------------------------------
+        /** @brief Deletes up to 200 messages, rank-checking each one. */
+        void handleMessageBulkDelete(ClientRequest& r);
 
-        /** @brief Deletes up to 200 messages, rank-checking each one individually. */
-        void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-        /**
-         * @brief Moves up to 200 messages to another channel, re-encoded here.
-         *
-         * Needs Manage Messages at both ends, and outranking the author of any
-         * message that is not the mover's own.
-         */
-        void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-        // --- Structure and presence --------------------------------------------
-
-        /** @brief Applies a batch of category/channel create, rename and delete operations. */
-        void handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Moves up to 200 messages to another channel, re-encoded here; Manage Messages at both ends and outranking each other author. */
+        void handleMessageBulkMove(ClientRequest& r);
 
         /** @brief Relays a typing indicator to the rest of the channel. */
-        void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);
+        void handleTypingStatus(ClientRequest& r, bool isTyping);
 
-        /**
-         * @brief Pins or unpins a message, for those who may pin in its channel.
-         *
-         * Answers on MAGIC_PIN_SET_RESPONSE; a change goes to everyone who
-         * sees the channel, a pin with a notice in it, and into the audit log.
-         */
-        void handlePinSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Pins or unpins a message, for those who may pin there; the change is broadcast, noticed and audited. */
+        void handlePinSet(ClientRequest& r);
 
         /** @brief Lists a channel's pinned messages, for those who see it. */
-        void handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handlePinList(ClientRequest& r);
 
-        /**
-         * @brief Finds messages in the channels the asker may read.
-         *
-         * Answers on MAGIC_SEARCH_RESPONSE with a page of messages, newest
-         * first, and how many match in all; with INDEXING and how far along
-         * it is while the index is still being built at startup.
-         */
-        void handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Finds messages where the asker may read, newest first; INDEXING with progress while the index builds. */
+        void handleSearch(ClientRequest& r);
 
-        /**
-         * @brief The asker's inbox: messages that ping them, newest first, from the last 30 days.
-         *
-         * {pings, skipChannelIds?, olderThan?, after?}: pings is model::search::Pings bits, the skipped places
-         * are those muted on the asker's device (their threads go with them), after (ms) asks only for newer
-         * ones (the total is how many are new). Never their own messages, nor
-         * those of anyone they blocked. Answers on MAGIC_INBOX_RESPONSE as handleSearch() does.
-         */
-        void handleInbox(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Messages from the last 30 days that ping the asker, never their own or those of anyone they blocked. */
+        void handleInbox(ClientRequest& r);
 
-        /**
-         * @brief Adds or takes back a reaction to a channel message, for those who see the channel.
-         *
-         * An emoji written as text, or one of the server's emoji that is
-         * still there; at most expressions::kMaxReactionsPerMessage kinds a
-         * message. Answers on MAGIC_REACTION_SET_RESPONSE; a change goes to
-         * everyone who sees the channel.
-         */
-        void handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-        /**
-         * @brief Takes one reaction off a message for everyone, for a moderator.
-         * @param messageId The message, already checked for shape.
-         * @param key The reaction.
-         * @param actorId Who asks; needs Manage Messages where the message is.
-         */
-        void handleReactionClear(const QString& messageId, const QString& key, uint64_t actorId,
-                                 SocketType clientSocket, SecureLayer* secureLayer);
+        /** @brief Adds or takes back a reaction to a message in a channel the asker sees; within the per-message limits. */
+        void handleReactionSet(ClientRequest& r);
 
     private:
+        /** @brief Takes one reaction off a message for everyone; Manage Messages where the message is. */
+        void clearReaction(ClientRequest& r, const QString& messageId, const QString& key);
+
         /** @return The channel a thread's messages may be found through for @p userId: none for a private one they are not in. */
         uint64_t readableParent(uint64_t userId, uint64_t channel);
 
         /** @brief Tells a sender which of the people their message in a private thread mentions are not let in, so were not reached. */
         void tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent);
 
-        /**
-         * @brief Applies a batch of set_slowmode and set_lock operations, and nothing else.
-         *
-         * Each needs Manage Channels in a channel the actor sees, never a
-         * thread. All are checked before any is applied. Answers on
-         * MAGIC_CHANNEL_RESPONSE, then sends everyone their tree.
-         */
-        void applyModerationOps(const QJsonArray& ops, uint64_t actorId, SocketType clientSocket, SecureLayer* secureLayer);
-
-        /**
-         * @brief Sends a page of what the search index found, as handleSearch() and handleInbox() answer.
-         * @param magic The response's magic.
-         * @param where Where the asker may read: anything found elsewhere since is left out.
-         * @param reminders The inbox's reminders of posts to confirm, each {message, at}: counted in the total.
-         */
-        void sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
-                       const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
-                       uint64_t userId, const QJsonArray& reminders = QJsonArray());
+        /** @brief Answers a page of what the search index found, only where @p where reads; @p reminders count in the total. */
+        void sendFound(ClientRequest& r, int requestId, const services::SearchIndex::Result& found,
+                       const services::SearchIndex::Query& where, uint64_t userId, const QJsonArray& reminders = QJsonArray());
 
     public:
         static constexpr FrameSpec kFrames[] = {
             // kMaxChatContentLength characters, six bytes each escaped, ten attachments, the mentions and a reply.
             { MAGIC_CHAT_SEND,            0,                              128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleChat> },
             { MAGIC_MSG_EDIT,             0,                              128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleMessageEdit> },
-            // Up to 200 operations: a layout of thousands of channels with every role's overwrites.
-            { MAGIC_CHANNEL_UPDATE,       MAGIC_CHANNEL_RESPONSE,         kLargestRequestBody, Access::LoggedIn, on<&ChatHandler::handleChannelUpdates> },
             { MAGIC_CHANNEL_HISTORY,      0,                              kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageHistoryRequest> },
             { MAGIC_CHANNEL_UNREAD_QUERY, MAGIC_CHANNEL_UNREAD_RESPONSE,  kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleChannelUnreadQuery> },
             { MAGIC_MSG_LOOKUP,           MAGIC_MSG_LOOKUP_RESPONSE,      kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageLookup> },
