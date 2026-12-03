@@ -32,6 +32,7 @@ add_test(NAME shared_manifest
 
 synapsys_add_test(tst_ratelimiter)
 synapsys_add_test(tst_limiterdefaults)
+synapsys_add_test(tst_accountdata)
 synapsys_add_test(tst_invitecodeservice)
 synapsys_add_test(tst_authutils)
 synapsys_add_test(tst_usernamepolicy)

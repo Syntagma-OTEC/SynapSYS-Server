@@ -3,6 +3,7 @@
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/integrity/KeyLog.h"
 #include "src/security/integrity/RowSeal.h"
+#include "src/store/sql/AccountData.h"
 #include "src/store/sql/SchemaMigrations.h"
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/AuthUtils.h"
@@ -2688,9 +2689,9 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     if (!beginTransaction(db, "eraseAccountData")) return false;
 
     const QVariant id = QVariant::fromValue<quint64>(userId);
-    const auto run = [&db, &id](const char* sql) {
+    const auto run = [&db, &id](const char* table, const char* where) {
         QSqlQuery query(db);
-        query.prepare(QString::fromLatin1(sql));
+        query.prepare(QStringLiteral("DELETE FROM %1 WHERE %2").arg(QLatin1String(table), QLatin1String(where)));
         query.bindValue(":user_id", id);
         if (query.exec()) return true;
         qWarning() << "eraseAccountData:" << query.lastError().text();
@@ -2721,37 +2722,13 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         replaceSlot = text.startsWith(QLatin1String("c|")) && text.endsWith(QLatin1Char('|') + profile.extraHash);
     }
 
-    // Its DM keys, its device list and everything waiting to or from it, its
-    // sync log, the codes' wraps, the keyring wrap and admit tokens, its
-    // conversations (on linked servers' people too), its blocks of others and
-    // every device's way back in without the password; its requests setting
-    // back to the default. The files its log kept were let go of with its
-    // others (AttachmentDatabase::purgeOwner()).
-    const bool cleared =
-           drop("dm_code_wraps", "user_id = :user_id", byUser)
-        && drop("dm_keyring_wrap", "user_id = :user_id", byUser)
-        && drop("dm_admit_tokens", "user_id = :user_id", byUser)
-        && drop("sync_log_pins", "user_id = :user_id", byUser)
-        && drop("sync_log", "user_id = :user_id", byUser)
-        && drop("sync_log_state", "user_id = :user_id", byUser)
-        && drop("dm_device_lists", "user_id = :user_id", byUser)
-        && drop("dm_devices", "user_id = :user_id", byUser)
-        && drop("dm_signed_prekeys", "user_id = :user_id", byUser)
-        && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
-        && run("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
-        && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
-        && drop("dm_sessions", "user_lo = :user_id OR user_hi = :user_id", byUser)
-        && drop("user_blocks", "blocker_id = :user_id", byUser)
-        // Its conversations with people on linked servers, its sends to them waiting for an answer, its blocks of them
-        // and the profiles it sent there: as a deletion's cascade takes them.
-        && drop("dm_remote_sessions", "local_user_id = :user_id", byUser)
-        && drop("plexus_dm_sent", "from_user_id = :user_id", byUser)
-        && drop("plexus_member_blocks", "local_user_id = :user_id", byUser)
-        && drop("plexus_profile_sent", "user_id = :user_id", byUser)
-        // The hubs on linked servers it joined.
-        && drop("plexus_hub_members", "user_id = :user_id", byUser)
-        && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
-                { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
+    // Every table the registry wipes, in its order (DM keys, devices, mailboxes, sync log, wraps, conversations, blocks,
+    // hubs joined), then each device's way back in but the one kept. Its log's files went with its others (purgeOwner).
+    bool cleared = true;
+    for (const store::AccountRow& r : store::kAccountData)
+        if (r.wipe) cleared = cleared && (r.sealed ? drop(r.name, r.wipe, byUser) : run(r.name, r.wipe));
+    cleared = cleared && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
+                              { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
     if (!cleared || !forgetInAuditLog(db, userId)) {
         db.rollback();
         return false;
