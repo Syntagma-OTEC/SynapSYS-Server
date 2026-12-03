@@ -181,6 +181,18 @@ public:
      */
     bool heldBack() const { return heldBack_; }
 
+    /** @return Whether @p magic is one of the link frames, which only links send. */
+    static bool isLinkMagic(quint32 magic);
+
+    /** @brief The response a request expects; 0 for one nothing answers. */
+    static quint32 responseMagicFor(quint32 requestMagic);
+
+    /** @brief Whether a request may come before login: login and its salt, registration, recovery, a link's hello. */
+    static bool allowedBeforeLogin(quint32 magic);
+
+    /** @brief The largest body a request may have with its sequence number and tag; checked once the frame is open. */
+    static quint32 maxBodyFor(quint32 magic);
+
 private:
     /**
      * @brief Tries to complete the handshake from what is buffered.
@@ -225,38 +237,8 @@ private:
     /** @brief The link came up on this connection: link mode, out of every client broadcast. */
     void becomeLink();
 
-    /** @return Whether @p magic is one of the link frames, which only links send. */
-    static bool isLinkMagic(quint32 magic);
-
     /** @brief Answers MAGIC_SERVER_INFO_REQUEST: in full the first time, without the icon after. */
     void answerServerInfo();
-
-    /**
-     * @brief The response a request expects, if it expects one.
-     * @param requestMagic The request that was being handled.
-     * @return The response magic, or 0 for a request nothing answers.
-     */
-    static quint32 responseMagicFor(quint32 requestMagic);
-
-    /**
-     * @brief Whether a request may be made before logging in.
-     * @param magic The request.
-     * @return true for login and the salt it is derived with, registration
-     *         and the recovery steps.
-     */
-    static bool allowedBeforeLogin(quint32 magic);
-
-    /**
-     * @brief The largest body a request of this kind can legitimately have.
-     *
-     * What kind of request a frame is, is sealed inside it, so this is
-     * checked once it is open; before that, admitHeader() bounds the frame
-     * by what the connection could need at all.
-     *
-     * @param magic The request.
-     * @return The most its body may be, plus the sequence number and the tag, in bytes.
-     */
-    static quint32 maxBodyFor(quint32 magic);
 
     /**
      * @brief Checks a frame's declared length before its body is read.
