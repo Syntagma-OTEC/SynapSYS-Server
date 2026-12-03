@@ -181,17 +181,39 @@ public:
      */
     bool heldBack() const { return heldBack_; }
 
+    /** @brief The frames a connection answers itself; each handler's come from its routes(). */
+    static constexpr FrameSpec kOwnFrames[] = {
+        // Nothing: the client asks who the server is.
+        { MAGIC_SERVER_INFO_REQUEST, 0,                             4 * KiB,             Access::PreLogin },
+        // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
+        { MAGIC_LOGIN,               MAGIC_LOGIN_RESPONSE,          16 * KiB,            Access::PreLogin },
+        // A resume token; a channel id; a presence; an invite pause.
+        { MAGIC_LOGIN_RESUME,        MAGIC_LOGIN_RESPONSE,          4 * KiB,             Access::PreLogin },
+        { MAGIC_PRESENCE_SET,        0,                             4 * KiB,             Access::LoggedIn },
+        { MAGIC_VIEWING,             0,                             4 * KiB,             Access::LoggedIn },
+        // An animated avatar of up to 1 MiB or a banner of up to 2 MiB, as base64, one per update.
+        { MAGIC_UPDATE,              MAGIC_UPDATE_RESPONSE,         kLargestRequestBody, Access::DuringPasswordChange },
+        { MAGIC_ACCOUNT_DELETE,      MAGIC_ACCOUNT_DELETE_RESPONSE, kAnyBody,            Access::LoggedIn },
+        { MAGIC_LOGOUT,              0,                             kAnyBody,            Access::DuringPasswordChange },
+    };
+
+    /** @brief The frames only links send, beside handlePlexusFrame(); a link's hello and confirm come before login. */
+    static constexpr FrameSpec kLinkFrames[] = {
+        // A link's hello, confirm, acknowledgement and liveness: keys, nonces, a signature, a number.
+        { MAGIC_PLEXUS_LINK_HELLO,          0, 4 * KiB,             Access::PreLogin },
+        { MAGIC_PLEXUS_LINK_CONFIRM,        0, 4 * KiB,             Access::PreLogin },
+        { MAGIC_PLEXUS_LINK_ACK,            0, 4 * KiB,             Access::LoggedIn },
+        { MAGIC_PLEXUS_LINK_PING,           0, 4 * KiB,             Access::LoggedIn },
+        { MAGIC_PLEXUS_LINK_PONG,           0, 4 * KiB,             Access::LoggedIn },
+        { MAGIC_PLEXUS_LINK_HELLO_RESPONSE, 0, kAnyBody,            Access::LoggedIn },
+        // One queued item, its body as base64: up to the largest frame (rules/plexus/PlexusRules.h kMaxItemBodyBytes).
+        { MAGIC_PLEXUS_LINK_FRAME,          0, kLargestRequestBody, Access::LoggedIn },
+        // A live frame: a request head or 48 KiB of a signal connection, in base64, and the call's fields.
+        { MAGIC_PLEXUS_LINK_LIVE,           0, 96 * KiB,            Access::LoggedIn },
+    };
+
     /** @return Whether @p magic is one of the link frames, which only links send. */
-    static bool isLinkMagic(quint32 magic);
-
-    /** @brief The response a request expects; 0 for one nothing answers. */
-    static quint32 responseMagicFor(quint32 requestMagic);
-
-    /** @brief Whether a request may come before login: login and its salt, registration, recovery, a link's hello. */
-    static bool allowedBeforeLogin(quint32 magic);
-
-    /** @brief The largest body a request may have with its sequence number and tag; checked once the frame is open. */
-    static quint32 maxBodyFor(quint32 magic);
+    static bool isPlexusLinkMagic(quint32 magic);
 
 private:
     /**
@@ -335,9 +357,6 @@ private:
     /** @brief Applies a moderation action, then rebroadcasts the roster. */
     void handleUserManagementCommand(const std::string& messageStr);
 
-    /** @brief The largest body maxBodyFor() allows any request: a picture, a profile, a channel layout, a sync log append. */
-    static constexpr quint32 kLargestRequestBody = 4u * 1024u * 1024u;
-
     /** @brief The most any frame may declare once logged in: the largest request, padded. */
     static constexpr quint32 kLargestFrame = kLargestRequestBody + network::frame::kPadQuantum;
 
@@ -410,6 +429,15 @@ private:
     PlexusHandler plexusAdmin_;
     PlexusDmHandler plexusDm_;
     HubHandler hubs_;
+
+    /** @brief The frames this connection takes: its own, then each handler's. */
+    FrameTable frames_;
+
+    /** @return @p magic's row, a link frame's included; null for one nothing takes. */
+    const FrameSpec* specFor(quint32 magic) const;
+
+    /** @return The response a refusal of @p magic answers with; 0 for one nothing answers. */
+    quint32 responseFor(quint32 magic) const;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

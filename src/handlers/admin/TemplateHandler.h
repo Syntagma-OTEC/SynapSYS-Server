@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -23,17 +23,20 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_TEMPLATE_*: whether the server may be replaced, and the import itself. */
-    class TemplateHandler {
+    class TemplateHandler : public FramesOf<TemplateHandler> {
     public:
-        explicit TemplateHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_TEMPLATE_STATE,  MAGIC_TEMPLATE_STATE_RESPONSE,  kAnyBody,   Access::LoggedIn },
+            // A template's roles, categories and channels with their overwrites, as large as a plan may be.
+            { MAGIC_TEMPLATE_IMPORT, MAGIC_TEMPLATE_IMPORT_RESPONSE, 1024 * KiB, Access::LoggedIn },
+        };
 
         /** @brief Whether Replace is on offer: only while no channel holds anything. */
         void handleState(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief Checks a plan and applies it. */
         void handleImport(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 }

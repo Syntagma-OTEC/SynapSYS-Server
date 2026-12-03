@@ -29,7 +29,7 @@
 
 #include <memory>
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/shared/SecureLayer.h"
 
 #include <QByteArray>
@@ -93,13 +93,21 @@ namespace synapsys::controller {
     inline constexpr int kMaxAttachmentsPerMessage = 10;
 
     /** @brief Begins, receives, serves and releases attachments for one connection. */
-    class AttachmentHandler {
+    class AttachmentHandler : public FramesOf<AttachmentHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit AttachmentHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_ATTACH_BEGIN,   MAGIC_ATTACH_BEGIN_RESPONSE, kAnyBody,  Access::LoggedIn },
+            { MAGIC_ATTACH_FETCH,   MAGIC_ATTACH_FETCH_RESPONSE, kAnyBody,  Access::LoggedIn },
+            { MAGIC_ATTACH_RELEASE, 0,                           kAnyBody,  Access::LoggedIn },
+            // One kAttachmentChunkBytes chunk, in base64, and its id and index.
+            { MAGIC_ATTACH_CHUNK,   MAGIC_ATTACH_CHUNK_RESPONSE, 512 * KiB, Access::LoggedIn },
+        };
 
         /** @brief Deletes what arrived of any upload left unfinished. */
         ~AttachmentHandler();
@@ -196,7 +204,6 @@ namespace synapsys::controller {
         bool isOnline(uint64_t userId);
 
         /** @brief Shared server context. */
-        ServerContext& ctx;
 
         /** @brief This connection's unfinished uploads, by attachment id. */
         QHash<QString, Upload> uploads_;

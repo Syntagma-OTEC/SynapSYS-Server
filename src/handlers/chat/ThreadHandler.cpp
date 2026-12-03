@@ -38,8 +38,6 @@ namespace {
     }
 }
 
-ThreadHandler::ThreadHandler(ServerContext& context) : ctx(context) {}
-
 QString ThreadHandler::checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
                                      const QVector<quint64>& had) {
     // Roles there are, never @everyone: a private thread for everyone is a thread.

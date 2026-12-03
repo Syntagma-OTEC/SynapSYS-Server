@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -26,9 +26,18 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief A media channel's gallery: MAGIC_MEDIA_*. */
-    class MediaHandler {
+    class MediaHandler : public FramesOf<MediaHandler> {
     public:
-        explicit MediaHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A media channel, a kind and an item; an album.
+            { MAGIC_MEDIA_LIST,       MAGIC_MEDIA_LIST_RESPONSE,       4 * KiB,  Access::LoggedIn },
+            { MAGIC_MEDIA_ALBUMS,     MAGIC_MEDIA_ALBUMS_RESPONSE,     4 * KiB,  Access::LoggedIn },
+            { MAGIC_MEDIA_ALBUM,      MAGIC_MEDIA_ALBUM_RESPONSE,      4 * KiB,  Access::LoggedIn },
+            // An album's sealed name and up to its whole list of items.
+            { MAGIC_MEDIA_ALBUM_EDIT, MAGIC_MEDIA_ALBUM_EDIT_RESPONSE, 16 * KiB, Access::LoggedIn },
+        };
 
         /** @brief A page of a media channel's items, newest first, perhaps of one kind. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -41,8 +50,5 @@ namespace synapsys::controller {
 
         /** @brief Makes, changes or deletes an album. */
         void handleAlbumEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 }

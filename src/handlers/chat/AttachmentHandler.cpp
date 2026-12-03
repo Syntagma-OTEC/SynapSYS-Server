@@ -108,9 +108,6 @@ qint64 maxAttachmentStorageBytes() {
 QHash<uint64_t, qint64> AttachmentHandler::announcedByUser_;
 std::mutex AttachmentHandler::announcedMutex_;
 
-AttachmentHandler::AttachmentHandler(ServerContext& context)
-    : ctx(context) {}
-
 AttachmentHandler::~AttachmentHandler() {
     // Nothing may escape a destructor: a database out of reach at this
     // moment would end the process. The chunks expire on their own.

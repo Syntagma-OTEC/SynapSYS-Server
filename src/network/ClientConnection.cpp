@@ -142,7 +142,15 @@ ClientConnection::ClientConnection(
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
-{}
+{
+    frames_.add(kOwnFrames);
+    for (const FrameHandler* handler : std::initializer_list<const FrameHandler*>{
+             &attachments_, &audit_, &auth_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
+             &recovery_, &codes_, &roleHandler_, &threads_, &cards_, &rules_, &roleMenus_, &watch_, &forum_, &docs_,
+             &postSchedule_, &postAcks_, &lists_, &media_, &calls_, &events_, &scheduling_, &templates_, &reflexes_,
+             &plexusAdmin_, &plexusDm_, &hubs_ })
+        handler->routes(frames_);
+}
 
 void ClientConnection::begin(network::OutboundQueue::WantWrite wantWrite) {
     handle_ = std::make_shared<model::SocketHandle>(socket);
@@ -285,697 +293,28 @@ bool ClientConnection::consumeHandshake() {
     return true;
 }
 
-quint32 ClientConnection::responseMagicFor(quint32 requestMagic) {
-    switch (requestMagic) {
-        case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
-        case MAGIC_LOGIN_RESUME:            return MAGIC_LOGIN_RESPONSE;
-        case MAGIC_LOGIN_SALT:              return MAGIC_LOGIN_SALT_RESPONSE;
-        case MAGIC_REGISTER:                return MAGIC_REGISTER_RESPONSE;
-        case MAGIC_UPDATE:
-        case MAGIC_UPDATE_BIN:              return MAGIC_UPDATE_RESPONSE;
-        case MAGIC_CHANNEL_UPDATE:          return MAGIC_CHANNEL_RESPONSE;
-        case MAGIC_CHANNEL_UNREAD_QUERY:    return MAGIC_CHANNEL_UNREAD_RESPONSE;
-        case MAGIC_CHANNEL_VIEWERS:         return MAGIC_CHANNEL_VIEWERS_RESPONSE;
-        case MAGIC_MSG_LOOKUP:              return MAGIC_MSG_LOOKUP_RESPONSE;
-        case MAGIC_RECOVERY_REQUEST:
-        case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
-        case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
-        case MAGIC_BACKUP_REGENERATE:       return MAGIC_BACKUP_REGENERATE_RESPONSE;
-        case MAGIC_BACKUP_CODE_OPEN:        return MAGIC_BACKUP_CODE_OPEN_RESPONSE;
-        case MAGIC_CODE_WRAPS_SET:          return MAGIC_CODE_WRAPS_SET_RESPONSE;
-        case MAGIC_KEYRING_SET:             return MAGIC_KEYRING_SET_RESPONSE;
-        case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
-        case MAGIC_BLOCK_SET:               return MAGIC_BLOCK_SET_RESPONSE;
-        case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
-        case MAGIC_APOPTOSIS_SET:           return MAGIC_APOPTOSIS_SET_RESPONSE;
-        case MAGIC_APOPTOSIS_REMOVE:        return MAGIC_APOPTOSIS_REMOVE_RESPONSE;
-        case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
-        case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
-        case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
-        case MAGIC_DM_IDENTITY_REQUEST:     return MAGIC_DM_IDENTITY_RESPONSE;
-        case MAGIC_DM_MESSAGE_SEND:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
-        case MAGIC_DM_MESSAGE_EDIT:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
-        case MAGIC_DEVICE_HELLO:            return MAGIC_DEVICE_HELLO_RESPONSE;
-        case MAGIC_DEVICE_LIST_PUBLISH:     return MAGIC_DEVICE_LIST_PUBLISH_RESPONSE;
-        case MAGIC_DEVICE_LIST_FETCH:       return MAGIC_DEVICE_LIST_FETCH_RESPONSE;
-        case MAGIC_KEYLOG_HEAD:             return MAGIC_KEYLOG_HEAD_RESPONSE;
-        case MAGIC_KEYLOG_CONSISTENCY:      return MAGIC_KEYLOG_CONSISTENCY_RESPONSE;
-        case MAGIC_LINK_WAIT:               return MAGIC_LINK_WAIT_RESPONSE;
-        case MAGIC_LINK_JOIN:               return MAGIC_LINK_JOIN_RESPONSE;
-        case MAGIC_SYNC_APPEND:             return MAGIC_SYNC_APPEND_RESPONSE;
-        case MAGIC_SYNC_READ:               return MAGIC_SYNC_READ_RESPONSE;
-        case MAGIC_SYNC_COMPACT_BEGIN:      return MAGIC_SYNC_COMPACT_BEGIN_RESPONSE;
-        case MAGIC_SYNC_COMPACT_COMMIT:     return MAGIC_SYNC_COMPACT_COMMIT_RESPONSE;
-        case MAGIC_SYNC_SET_ENABLED:        return MAGIC_SYNC_SET_ENABLED_RESPONSE;
-        case MAGIC_SYNC_PEER_OFFER:         return MAGIC_SYNC_PEER_OFFER_RESPONSE;
-        case MAGIC_ATTACH_BEGIN:            return MAGIC_ATTACH_BEGIN_RESPONSE;
-        case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
-        case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
-        case MAGIC_GIF_SEARCH:              return MAGIC_GIF_SEARCH_RESPONSE;
-        case MAGIC_ROLE_MANAGE:             return MAGIC_ROLE_MANAGE_RESPONSE;
-        case MAGIC_INVITE_CREATE:           return MAGIC_INVITE_CREATE_RESPONSE;
-        case MAGIC_INVITE_PAUSE:            return MAGIC_INVITE_PAUSE_RESPONSE;
-        case MAGIC_INVITE_PAUSE_GET:        return MAGIC_INVITE_PAUSE_GET_RESPONSE;
-        case MAGIC_INVITE_LIST:             return MAGIC_INVITE_LIST_RESPONSE;
-        case MAGIC_INVITE_REVOKE:           return MAGIC_INVITE_REVOKE_RESPONSE;
-        case MAGIC_AUDIT_LOG_REQUEST:       return MAGIC_AUDIT_LOG_RESPONSE;
-        case MAGIC_SETTINGS_REQUEST:        return MAGIC_SETTINGS_RESPONSE;
-        case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
-        case MAGIC_SERVER_PROFILE_UPDATE:   return MAGIC_SERVER_PROFILE_UPDATE_RESPONSE;
-        case MAGIC_SERVER_PICTURE_REQUEST:  return MAGIC_SERVER_PICTURE_RESPONSE;
-        case MAGIC_PIN_SET:                 return MAGIC_PIN_SET_RESPONSE;
-        case MAGIC_PIN_LIST:                return MAGIC_PIN_LIST_RESPONSE;
-        case MAGIC_SEARCH:                  return MAGIC_SEARCH_RESPONSE;
-        case MAGIC_INBOX:                   return MAGIC_INBOX_RESPONSE;
-        case MAGIC_REACTION_SET:            return MAGIC_REACTION_SET_RESPONSE;
-        case MAGIC_EXPRESSION_ADD:          return MAGIC_EXPRESSION_ADD_RESPONSE;
-        case MAGIC_EXPRESSION_RENAME:       return MAGIC_EXPRESSION_RENAME_RESPONSE;
-        case MAGIC_EXPRESSION_DELETE:       return MAGIC_EXPRESSION_DELETE_RESPONSE;
-        case MAGIC_THREAD_CREATE:           return MAGIC_THREAD_CREATE_RESPONSE;
-        case MAGIC_THREAD_LIST:             return MAGIC_THREAD_LIST_RESPONSE;
-        case MAGIC_THREAD_RENAME:           return MAGIC_THREAD_RENAME_RESPONSE;
-        case MAGIC_THREAD_DELETE:           return MAGIC_THREAD_DELETE_RESPONSE;
-        case MAGIC_THREAD_FOLLOW:           return MAGIC_THREAD_FOLLOW_RESPONSE;
-        case MAGIC_THREAD_LOCK:             return MAGIC_THREAD_LOCK_RESPONSE;
-        case MAGIC_THREAD_ARCHIVE:          return MAGIC_THREAD_ARCHIVE_RESPONSE;
-        case MAGIC_THREAD_TO_FORUM:         return MAGIC_THREAD_TO_FORUM_RESPONSE;
-        case MAGIC_THREAD_AUDIENCE:         return MAGIC_THREAD_AUDIENCE_RESPONSE;
-        case MAGIC_CARD_CREATE:             return MAGIC_CARD_CREATE_RESPONSE;
-        case MAGIC_CARD_VOTE:               return MAGIC_CARD_VOTE_RESPONSE;
-        case MAGIC_CARD_CLOSE:              return MAGIC_CARD_CLOSE_RESPONSE;
-        case MAGIC_CARD_SUBMIT:             return MAGIC_CARD_SUBMIT_RESPONSE;
-        case MAGIC_CARD_MINE:               return MAGIC_CARD_MINE_RESPONSE;
-        case MAGIC_CARD_ANSWERS:            return MAGIC_CARD_ANSWERS_RESPONSE;
-        case MAGIC_RULES_GET:               return MAGIC_RULES_GET_RESPONSE;
-        case MAGIC_RULES_SAVE:              return MAGIC_RULES_SAVE_RESPONSE;
-        case MAGIC_RULES_AGREE:             return MAGIC_RULES_AGREE_RESPONSE;
-        case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
-        case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
-        case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
-        case MAGIC_MEDIA_ALBUMS:            return MAGIC_MEDIA_ALBUMS_RESPONSE;
-        case MAGIC_MEDIA_ALBUM:             return MAGIC_MEDIA_ALBUM_RESPONSE;
-        case MAGIC_MEDIA_ALBUM_EDIT:        return MAGIC_MEDIA_ALBUM_EDIT_RESPONSE;
-        case MAGIC_CALL_TICKET:             return MAGIC_CALL_TICKET_RESPONSE;
-        case MAGIC_CALL_JOINED:             return MAGIC_CALL_JOINED_RESPONSE;
-        case MAGIC_CALL_LEAVE:              return MAGIC_CALL_LEAVE_RESPONSE;
-        case MAGIC_CALL_SELF:               return MAGIC_CALL_SELF_RESPONSE;
-        case MAGIC_CALL_MODERATE:           return MAGIC_CALL_MODERATE_RESPONSE;
-        case MAGIC_CALL_LIST:               return MAGIC_CALL_LIST_RESPONSE;
-        case MAGIC_CALL_ROOMS:              return MAGIC_CALL_ROOMS_RESPONSE;
-        case MAGIC_CALL_ROOM_SAVE:          return MAGIC_CALL_ROOM_SAVE_RESPONSE;
-        case MAGIC_CALL_ROOM_DELETE:        return MAGIC_CALL_ROOM_DELETE_RESPONSE;
-        case MAGIC_CALL_MOVE:               return MAGIC_CALL_MOVE_RESPONSE;
-        case MAGIC_CALL_TALK:               return MAGIC_CALL_TALK_RESPONSE;
-        case MAGIC_CALL_VOICE_SETTINGS:     return MAGIC_CALL_VOICE_SETTINGS_RESPONSE;
-        case MAGIC_CALL_VOICE:              return MAGIC_CALL_VOICE_RESPONSE;
-        case MAGIC_CALL_STREAM:             return MAGIC_CALL_STREAM_RESPONSE;
-        case MAGIC_CALL_DM_TICKET:          return MAGIC_CALL_DM_TICKET_RESPONSE;
-        case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
-        case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
-        case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
-        case MAGIC_EVENT_EDIT:              return MAGIC_EVENT_EDIT_RESPONSE;
-        case MAGIC_EVENT_DELETE:            return MAGIC_EVENT_DELETE_RESPONSE;
-        case MAGIC_EVENT_RSVP:              return MAGIC_EVENT_RSVP_RESPONSE;
-        case MAGIC_EVENT_ANSWERS:           return MAGIC_EVENT_ANSWERS_RESPONSE;
-        case MAGIC_EVENT_THREAD:            return MAGIC_EVENT_THREAD_RESPONSE;
-        case MAGIC_SCHED_GET:               return MAGIC_SCHED_GET_RESPONSE;
-        case MAGIC_SCHED_CREATE:            return MAGIC_SCHED_CREATE_RESPONSE;
-        case MAGIC_SCHED_ANSWER:            return MAGIC_SCHED_ANSWER_RESPONSE;
-        case MAGIC_SCHED_CLOSE:             return MAGIC_SCHED_CLOSE_RESPONSE;
-        case MAGIC_SCHED_REMIND:            return MAGIC_SCHED_REMIND_RESPONSE;
-        case MAGIC_TEMPLATE_STATE:          return MAGIC_TEMPLATE_STATE_RESPONSE;
-        case MAGIC_TEMPLATE_IMPORT:         return MAGIC_TEMPLATE_IMPORT_RESPONSE;
-        case MAGIC_REFLEX_LIST:             return MAGIC_REFLEX_LIST_RESPONSE;
-        case MAGIC_REFLEX_GET:              return MAGIC_REFLEX_GET_RESPONSE;
-        case MAGIC_REFLEX_SAVE:             return MAGIC_REFLEX_SAVE_RESPONSE;
-        case MAGIC_REFLEX_DELETE:           return MAGIC_REFLEX_DELETE_RESPONSE;
-        case MAGIC_REFLEX_ENABLE:           return MAGIC_REFLEX_ENABLE_RESPONSE;
-        case MAGIC_REFLEX_PAUSE_ALL:        return MAGIC_REFLEX_PAUSE_ALL_RESPONSE;
-        case MAGIC_REFLEX_COMMANDS:         return MAGIC_REFLEX_COMMANDS_RESPONSE;
-        case MAGIC_REFLEX_COMMAND:          return MAGIC_REFLEX_COMMAND_RESPONSE;
-        case MAGIC_REFLEX_ACTIONS:          return MAGIC_REFLEX_ACTIONS_RESPONSE;
-        case MAGIC_REFLEX_ACTION:           return MAGIC_REFLEX_ACTION_RESPONSE;
-        case MAGIC_REFLEX_TEST:                  return MAGIC_REFLEX_TEST_RESPONSE;
-        case MAGIC_REFLEX_HISTORY:               return MAGIC_REFLEX_HISTORY_RESPONSE;
-        case MAGIC_REFLEX_STOP_RUN:              return MAGIC_REFLEX_STOP_RUN_RESPONSE;
-        case MAGIC_REFLEX_RUN_AGAIN:             return MAGIC_REFLEX_RUN_AGAIN_RESPONSE;
-        case MAGIC_REFLEX_RUN_NOW:               return MAGIC_REFLEX_RUN_NOW_RESPONSE;
-        case MAGIC_REFLEX_VERSIONS:              return MAGIC_REFLEX_VERSIONS_RESPONSE;
-        case MAGIC_REFLEX_VERSION:               return MAGIC_REFLEX_VERSION_RESPONSE;
-        case MAGIC_REFLEX_RESTORE:               return MAGIC_REFLEX_RESTORE_RESPONSE;
-        case MAGIC_REFLEX_VALUES:                return MAGIC_REFLEX_VALUES_RESPONSE;
-        case MAGIC_REFLEX_EVENTS:                return MAGIC_REFLEX_EVENTS_RESPONSE;
-        case MAGIC_REFLEX_VALUE_ENTRIES:         return MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE;
-        case MAGIC_REFLEX_VALUE_SAVE:            return MAGIC_REFLEX_VALUE_SAVE_RESPONSE;
-        case MAGIC_REFLEX_VALUE_DELETE:          return MAGIC_REFLEX_VALUE_DELETE_RESPONSE;
-        case MAGIC_REFLEX_VALUE_SET:             return MAGIC_REFLEX_VALUE_SET_RESPONSE;
-        case MAGIC_REFLEX_BUTTON:                return MAGIC_REFLEX_BUTTON_RESPONSE;
-        case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
-        case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
-        case MAGIC_CALL_HAND:                    return MAGIC_CALL_HAND_RESPONSE;
-        case MAGIC_CALL_WATCH:                   return MAGIC_CALL_WATCH_RESPONSE;
-        case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
-        case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
-        case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
-        case MAGIC_WATCH_START:                  return MAGIC_WATCH_START_RESPONSE;
-        case MAGIC_WATCH_CONTROL:                return MAGIC_WATCH_CONTROL_RESPONSE;
-        case MAGIC_WATCH_SETTINGS:               return MAGIC_WATCH_SETTINGS_RESPONSE;
-        case MAGIC_WATCH_STATUS:                 return MAGIC_WATCH_STATUS_RESPONSE;
-        case MAGIC_WATCH_STOP:                   return MAGIC_WATCH_STOP_RESPONSE;
-        case MAGIC_WATCH_GET:                    return MAGIC_WATCH_GET_RESPONSE;
-        case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
-        case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
-        case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
-        case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
-        case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
-        case MAGIC_FORUM_SETTINGS_GET:      return MAGIC_FORUM_SETTINGS_GET_RESPONSE;
-        case MAGIC_FORUM_SETTINGS_SAVE:     return MAGIC_FORUM_SETTINGS_SAVE_RESPONSE;
-        case MAGIC_FORUM_VOTE:              return MAGIC_FORUM_VOTE_RESPONSE;
-        case MAGIC_FORUM_LOCK:              return MAGIC_FORUM_LOCK_RESPONSE;
-        case MAGIC_FORUM_DUPLICATE:         return MAGIC_FORUM_DUPLICATE_RESPONSE;
-        case MAGIC_FORUM_MERGE:             return MAGIC_FORUM_MERGE_RESPONSE;
-        case MAGIC_FORUM_SIMILAR:           return MAGIC_FORUM_SIMILAR_RESPONSE;
-        case MAGIC_DOCS_LIST:               return MAGIC_DOCS_LIST_RESPONSE;
-        case MAGIC_DOCS_PAGE:               return MAGIC_DOCS_PAGE_RESPONSE;
-        case MAGIC_DOCS_CREATE:             return MAGIC_DOCS_CREATE_RESPONSE;
-        case MAGIC_DOCS_SAVE:               return MAGIC_DOCS_SAVE_RESPONSE;
-        case MAGIC_DOCS_LOCK:               return MAGIC_DOCS_LOCK_RESPONSE;
-        case MAGIC_DOCS_MOVE:               return MAGIC_DOCS_MOVE_RESPONSE;
-        case MAGIC_DOCS_HISTORY:            return MAGIC_DOCS_HISTORY_RESPONSE;
-        case MAGIC_DOCS_VERSION:            return MAGIC_DOCS_VERSION_RESPONSE;
-        case MAGIC_DOCS_RESTORE:            return MAGIC_DOCS_RESTORE_RESPONSE;
-        case MAGIC_DOCS_DELETE:             return MAGIC_DOCS_DELETE_RESPONSE;
-        case MAGIC_DOCS_ACCESS:             return MAGIC_DOCS_ACCESS_RESPONSE;
-        case MAGIC_DOCS_TEMPLATES:          return MAGIC_DOCS_TEMPLATES_RESPONSE;
-        case MAGIC_DOCS_TEMPLATE_SAVE:      return MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE;
-        case MAGIC_DOCS_TEMPLATE_DELETE:    return MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE;
-        case MAGIC_POST_SCHEDULE:           return MAGIC_POST_SCHEDULE_RESPONSE;
-        case MAGIC_POST_SCHEDULED:          return MAGIC_POST_SCHEDULED_RESPONSE;
-        case MAGIC_POST_SCHEDULE_CANCEL:    return MAGIC_POST_SCHEDULE_CANCEL_RESPONSE;
-        case MAGIC_POST_ACK:                return MAGIC_POST_ACK_RESPONSE;
-        case MAGIC_POST_ACKS:               return MAGIC_POST_ACKS_RESPONSE;
-        case MAGIC_POST_REMIND:             return MAGIC_POST_REMIND_RESPONSE;
-        case MAGIC_DOCS_COMMENTS:           return MAGIC_DOCS_COMMENTS_RESPONSE;
-        case MAGIC_DOCS_COMMENT_ADD:        return MAGIC_DOCS_COMMENT_ADD_RESPONSE;
-        case MAGIC_DOCS_COMMENT_RESOLVE:    return MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE;
-        case MAGIC_DOCS_COMMENT_DELETE:     return MAGIC_DOCS_COMMENT_DELETE_RESPONSE;
-        case MAGIC_DOCS_SUGGESTION_SETTLE:  return MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE;
-        case MAGIC_LIST_GET:                return MAGIC_LIST_GET_RESPONSE;
-        case MAGIC_LIST_ITEM:               return MAGIC_LIST_ITEM_RESPONSE;
-        case MAGIC_LIST_CREATE:             return MAGIC_LIST_CREATE_RESPONSE;
-        case MAGIC_LIST_EDIT:               return MAGIC_LIST_EDIT_RESPONSE;
-        case MAGIC_LIST_MOVE:               return MAGIC_LIST_MOVE_RESPONSE;
-        case MAGIC_LIST_CHECK:              return MAGIC_LIST_CHECK_RESPONSE;
-        case MAGIC_LIST_VOTE:               return MAGIC_LIST_VOTE_RESPONSE;
-        case MAGIC_LIST_DELETE:             return MAGIC_LIST_DELETE_RESPONSE;
-        case MAGIC_LIST_THREAD:             return MAGIC_LIST_THREAD_RESPONSE;
-        case MAGIC_LIST_SETTINGS_SAVE:      return MAGIC_LIST_SETTINGS_SAVE_RESPONSE;
-        case MAGIC_LIST_TEMPLATES:          return MAGIC_LIST_TEMPLATES_RESPONSE;
-        case MAGIC_LIST_TEMPLATE_SAVE:      return MAGIC_LIST_TEMPLATE_SAVE_RESPONSE;
-        case MAGIC_LIST_TEMPLATE_DELETE:    return MAGIC_LIST_TEMPLATE_DELETE_RESPONSE;
-        case MAGIC_LIST_TEMPLATE_APPLY:     return MAGIC_LIST_TEMPLATE_APPLY_RESPONSE;
-        case MAGIC_PLEXUS_LINKS_FETCH:      return MAGIC_PLEXUS_LINKS_FETCH_RESPONSE;
-        case MAGIC_PLEXUS_LINK_ADD:         return MAGIC_PLEXUS_LINK_ADD_RESPONSE;
-        case MAGIC_PLEXUS_LINK_REMOVE:      return MAGIC_PLEXUS_LINK_REMOVE_RESPONSE;
-        case MAGIC_PLEXUS_LINK_PAUSE:       return MAGIC_PLEXUS_LINK_PAUSE_RESPONSE;
-        case MAGIC_PLEXUS_LINK_APPROVE:     return MAGIC_PLEXUS_LINK_APPROVE_RESPONSE;
-        case MAGIC_PLEXUS_SERVER_BLOCK:     return MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE;
-        case MAGIC_PLEXUS_PEERS_FETCH:      return MAGIC_PLEXUS_PEERS_FETCH_RESPONSE;
-        case MAGIC_PLEXUS_DM_LOOKUP:        return MAGIC_PLEXUS_DM_LOOKUP_RESPONSE;
-        case MAGIC_PLEXUS_REQUESTS_SET:     return MAGIC_PLEXUS_REQUESTS_SET_RESPONSE;
-        case MAGIC_PLEXUS_USER_BLOCK:       return MAGIC_PLEXUS_USER_BLOCK_RESPONSE;
-        case MAGIC_PLEXUS_PROFILES_FETCH:   return MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE;
-        default:                            return HubHandler::responseFor(requestMagic);
-    }
+const FrameSpec* ClientConnection::specFor(quint32 magic) const {
+    if (const FrameSpec* row = frames_.find(magic)) return row;
+    for (const FrameSpec& link : kLinkFrames)
+        if (link.magic == magic) return &link;
+    return nullptr;
+}
+
+quint32 ClientConnection::responseFor(quint32 magic) const {
+    const FrameSpec* row = specFor(magic);
+    return row ? row->response : 0;
 }
 
 void ClientConnection::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
     // Only where the client is actually waiting for an answer. A fire-and-forget
     // request such as typing has nothing to answer, and MAGIC_ERROR is not a
     // substitute: the client reads that as being disconnected.
-    const quint32 responseMagic = responseMagicFor(requestMagic);
+    const quint32 responseMagic = responseFor(requestMagic);
     if (responseMagic == 0 || !secureLayer) return;
 
     QJsonObject refusal{{"error", QString::fromLatin1(code)}};
     nameDmSend(requestMagic, body, refusal);
     secureLayer->sendSecure(socket, responseMagic, 1, refusal);
-}
-
-bool ClientConnection::allowedBeforeLogin(quint32 magic) {
-    switch (magic) {
-        // Another server's hello and confirm: a link begins as a connection that has not logged in.
-        case MAGIC_PLEXUS_LINK_HELLO:
-        case MAGIC_PLEXUS_LINK_CONFIRM:
-        case MAGIC_SERVER_INFO_REQUEST:
-        case MAGIC_LOGIN_SALT:
-        case MAGIC_LOGIN:
-        case MAGIC_LOGIN_RESUME:
-        case MAGIC_REGISTER:
-        case MAGIC_RECOVERY_REQUEST:
-        case MAGIC_RECOVERY_VERIFY:
-        case MAGIC_BACKUP_RECOVERY:
-            return true;
-        default:
-            return false;
-    }
-}
-
-quint32 ClientConnection::maxBodyFor(quint32 magic) {
-    // What a header declares is the ciphertext: the request as the client
-    // sealed it, plus an eight-byte sequence number and the tag. The margins
-    // are wide on purpose. A cap that refuses a real request breaks a client;
-    // one that is loose by a factor of two still bounds what a peer can make
-    // this side hold to something small.
-    constexpr quint32 KiB = 1024;
-    switch (magic) {
-        // Nothing: the client asks who the server is.
-        case MAGIC_SERVER_INFO_REQUEST:
-            return 4 * KiB;
-
-        // A link's hello, confirm, acknowledgement and liveness: keys, nonces, a signature, a number.
-        case MAGIC_PLEXUS_LINK_HELLO:
-        case MAGIC_PLEXUS_LINK_CONFIRM:
-        case MAGIC_PLEXUS_LINK_ACK:
-        case MAGIC_PLEXUS_LINK_PING:
-        case MAGIC_PLEXUS_LINK_PONG:
-            return 4 * KiB;
-
-        // One queued item, its body as base64: up to the largest frame (rules/plexus/PlexusRules.h kMaxItemBodyBytes).
-        case MAGIC_PLEXUS_LINK_FRAME:
-            return kLargestRequestBody;
-
-        // A live frame: a request head or 48 KiB of a signal connection, in base64, and the call's fields.
-        case MAGIC_PLEXUS_LINK_LIVE:
-            return 96 * KiB;
-
-        // The same from a member's device, for a call hosted on a linked server.
-        case MAGIC_PLEXUS_CALL_TUNNEL:
-            return 96 * KiB;
-
-        // A name, a password hash, an invite code, a signature, a set of
-        // backup-code verifiers.
-        case MAGIC_LOGIN_SALT:
-        case MAGIC_LOGIN:
-        case MAGIC_REGISTER:
-        case MAGIC_RECOVERY_REQUEST:
-        case MAGIC_RECOVERY_VERIFY:
-        case MAGIC_BACKUP_RECOVERY:
-            return 16 * KiB;
-
-        // A backup-code verifier.
-        case MAGIC_BACKUP_CODE_OPEN:
-            return 4 * KiB;
-
-        // Eight verifiers, with each code's wrap of the code key and the keyring
-        // wrap (up to 48 KiB, in base64), beside a recovery key and the password.
-        case MAGIC_BACKUP_REGENERATE:
-        case MAGIC_RECOVERY_PROVISION:
-        case MAGIC_CODE_WRAPS_SET:
-        case MAGIC_KEYRING_SET:
-            return 96 * KiB;
-
-        // Two credentials and a flag.
-        case MAGIC_APOPTOSIS_SET:
-        case MAGIC_APOPTOSIS_REMOVE:
-            return 4 * KiB;
-
-        // A resume token; a channel id; a presence; an invite pause.
-        case MAGIC_INVITE_PAUSE:
-        case MAGIC_INVITE_PAUSE_GET:
-        case MAGIC_INVITE_LIST:
-        case MAGIC_INVITE_REVOKE:
-        case MAGIC_LOGIN_RESUME:
-        case MAGIC_TYPING_START:
-        case MAGIC_TYPING_STOP:
-        case MAGIC_PRESENCE_SET:
-        case MAGIC_VIEWING:
-        case MAGIC_CHANNEL_VIEWERS:
-            return 4 * KiB;
-
-        // kMaxChatContentLength characters, six bytes each at worst once
-        // escaped, beside up to ten attachments with their keys, the
-        // mentions and a reply.
-        case MAGIC_CHAT_SEND:
-        case MAGIC_MSG_EDIT:
-            return 128 * KiB;
-
-        // A query: a few hundred characters and up to 200 channel ids.
-        case MAGIC_SEARCH:
-            return 16 * KiB;
-
-        // Which pings, and up to 500 muted places' ids.
-        case MAGIC_INBOX:
-            return 24 * KiB;
-
-        // A sticker of up to 512 KiB, in base64, and its name.
-        case MAGIC_EXPRESSION_ADD:
-            return 1024 * KiB;
-
-        // A message id and an emoji; two row ids.
-        case MAGIC_REACTION_SET:
-        case MAGIC_DM_MAILBOX_ACK:
-            return 4 * KiB;
-
-        // A device id; an account id; nothing; a reason; a link's id and platform.
-        case MAGIC_DEVICE_HELLO:
-        case MAGIC_DEVICE_LIST_FETCH:
-        case MAGIC_LINK_JOIN:
-        case MAGIC_LINK_END:
-        case MAGIC_LINK_WAIT:
-            return 4 * KiB;
-
-        // Nothing; two sizes (and the server they are of).
-        case MAGIC_KEYLOG_HEAD:
-        case MAGIC_KEYLOG_CONSISTENCY:
-            return 4 * KiB;
-
-        // Nothing; a server, a name and a size; a word (cross-server DMs).
-        case MAGIC_PLEXUS_PEERS_FETCH:
-        case MAGIC_PLEXUS_DM_LOOKUP:
-        case MAGIC_PLEXUS_REQUESTS_SET:
-            return 4 * KiB;
-
-        // A server and up to 100 ids; a server, a person and a flag.
-        case MAGIC_PLEXUS_PROFILES_FETCH:
-            return 8 * KiB;
-        case MAGIC_PLEXUS_USER_BLOCK:
-            return 4 * KiB;
-
-        // A signed list of five devices and those that leave it.
-        case MAGIC_DEVICE_LIST_PUBLISH:
-            return 8 * KiB;
-
-        // One payload of a device link: 192 KiB, in base64.
-        case MAGIC_LINK_MSG:
-            return 260 * KiB;
-
-        // Sync log entries: up to 2.75 MiB sealed, in base64 beside their tags and pins.
-        case MAGIC_SYNC_APPEND:
-            return kLargestRequestBody;
-
-        // A sequence number and a count; nothing; a flag; a device id; a pair id and a reason.
-        case MAGIC_SYNC_READ:
-        case MAGIC_SYNC_COMPACT_BEGIN:
-        case MAGIC_SYNC_SET_ENABLED:
-        case MAGIC_SYNC_PEER_OFFER:
-        case MAGIC_SYNC_PEER_END:
-            return 4 * KiB;
-
-        // A compaction's commit: up to 16,384 page numbers and as many attachment ids to let go of.
-        case MAGIC_SYNC_COMPACT_COMMIT:
-            return 1024 * KiB;
-
-        // One catch-up payload: 256 KiB, in base64, and its pair id.
-        case MAGIC_SYNC_PEER_MSG:
-            return 352 * KiB;
-
-        // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
-        case MAGIC_DM_MESSAGE_SEND:
-        case MAGIC_DM_MESSAGE_EDIT:
-            return 160 * KiB;
-
-        // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
-        case MAGIC_THREAD_CREATE:
-        case MAGIC_THREAD_LIST:
-        case MAGIC_THREAD_RENAME:
-        case MAGIC_THREAD_DELETE:
-        case MAGIC_THREAD_FOLLOW:
-        case MAGIC_THREAD_LOCK:
-        case MAGIC_THREAD_ARCHIVE:
-        case MAGIC_THREAD_TO_FORUM:
-            return 4 * KiB;
-
-        // A private thread's people: a hundred ids and five roles.
-        case MAGIC_THREAD_AUDIENCE:
-            return 8 * KiB;
-
-        // A card: its sealed words, a message's worth at most, beside its shape.
-        case MAGIC_CARD_CREATE:
-            return 128 * KiB;
-
-        // A message id and up to ten option places, or an offset.
-        case MAGIC_CARD_VOTE:
-        case MAGIC_CARD_CLOSE:
-        case MAGIC_CARD_MINE:
-        case MAGIC_CARD_ANSWERS:
-            return 4 * KiB;
-
-        // Answers to twenty questions: written ones sealed, up to a paragraph
-        // each, six bytes a character at worst once escaped.
-        case MAGIC_CARD_SUBMIT:
-            return 384 * KiB;
-
-        // The rules' sealed words, every rule at its longest.
-        case MAGIC_RULES_SAVE:
-            return 512 * KiB;
-
-        // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
-        case MAGIC_ROLEMENU_SAVE:
-            return 128 * KiB;
-
-        // A channel id, or that and a role; one word for a hand.
-        case MAGIC_ROLEMENU_GET:
-        case MAGIC_ROLEMENU_PICK:
-        case MAGIC_CALL_HAND:
-        case MAGIC_CALL_WATCH:
-            return 4 * KiB;
-
-        // Watch together: a channel, an item and a position or a word.
-        case MAGIC_WATCH_START:
-        case MAGIC_WATCH_CONTROL:
-        case MAGIC_WATCH_SETTINGS:
-        case MAGIC_WATCH_STATUS:
-        case MAGIC_WATCH_STOP:
-        case MAGIC_WATCH_GET:
-            return 4 * KiB;
-
-        // Nothing, a version, or a channel id.
-        case MAGIC_RULES_GET:
-        case MAGIC_RULES_AGREE:
-        case MAGIC_POST_ARCHIVE:
-            return 4 * KiB;
-
-        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags;
-        // a reply and a vote; a post and another; a forum and a title being typed.
-        case MAGIC_FORUM_LIST:
-        case MAGIC_FORUM_POST:
-        case MAGIC_FORUM_SOLVE:
-        case MAGIC_FORUM_TAGS:
-        case MAGIC_FORUM_SETTINGS_GET:
-        case MAGIC_FORUM_VOTE:
-        case MAGIC_FORUM_LOCK:
-        case MAGIC_FORUM_DUPLICATE:
-        case MAGIC_FORUM_MERGE:
-        case MAGIC_FORUM_SIMILAR:
-            return 4 * KiB;
-
-        // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
-        case MAGIC_FORUM_SETTINGS_SAVE:
-            return 128 * KiB;
-
-        // A media channel, a kind and an item; an album.
-        case MAGIC_MEDIA_LIST:
-        case MAGIC_MEDIA_ALBUMS:
-        case MAGIC_MEDIA_ALBUM:
-            return 4 * KiB;
-
-        // An album's sealed name and up to its whole list of items.
-        case MAGIC_MEDIA_ALBUM_EDIT:
-            return 16 * KiB;
-
-        // A channel, an account, an action and two flags at most.
-        case MAGIC_CALL_TICKET:
-        case MAGIC_CALL_JOINED:
-        case MAGIC_CALL_LEAVE:
-        case MAGIC_CALL_SELF:
-        case MAGIC_CALL_MODERATE:
-        case MAGIC_CALL_LIST:
-        case MAGIC_CALL_ROOMS:
-        case MAGIC_CALL_ROOM_DELETE:
-        case MAGIC_CALL_MOVE:
-        case MAGIC_CALL_VOICE_SETTINGS:
-        case MAGIC_CALL_VOICE:
-        case MAGIC_CALL_STREAM:
-        case MAGIC_CALL_DM_TICKET:
-            return 1 * KiB;
-
-        // A room's name and roles; whisper targets, five of each kind.
-        case MAGIC_CALL_ROOM_SAVE:
-        case MAGIC_CALL_TALK:
-            return 4 * KiB;
-
-        // A calendar and a stretch of time; an event and an occurrence; a page.
-        case MAGIC_EVENT_LIST:
-        case MAGIC_EVENT_GET:
-        case MAGIC_EVENT_DELETE:
-        case MAGIC_EVENT_ANSWERS:
-        case MAGIC_EVENT_THREAD:
-            return 4 * KiB;
-
-        // An event's sealed title and words at their longest, and its questions' shape.
-        case MAGIC_EVENT_CREATE:
-        case MAGIC_EVENT_EDIT:
-            return 192 * KiB;
-
-        // An answer and what was said to an event's questions, written ones sealed.
-        case MAGIC_EVENT_RSVP:
-            return 160 * KiB;
-
-        // A channel or a poll; a poll's sealed title and its days; an answer's bitmap.
-        case MAGIC_SCHED_GET:
-        case MAGIC_SCHED_CLOSE:
-        case MAGIC_SCHED_REMIND:
-        case MAGIC_SCHED_ANSWER:
-            return 4 * KiB;
-
-        case MAGIC_SCHED_CREATE:
-            return 8 * KiB;
-
-        // A template's roles, categories and channels with every overwrite on
-        // them, at the most a plan may hold.
-        case MAGIC_TEMPLATE_IMPORT:
-            return 1024 * KiB;
-
-        // A reflex: forty steps, each text at its longest escaped, and a picture beside them.
-        case MAGIC_REFLEX_SAVE:
-            return 1024 * KiB;
-
-        // Nothing, an id, a flag.
-        case MAGIC_REFLEX_LIST:
-        case MAGIC_REFLEX_GET:
-        case MAGIC_REFLEX_DELETE:
-        case MAGIC_REFLEX_ENABLE:
-        case MAGIC_REFLEX_PAUSE_ALL:
-        case MAGIC_REFLEX_COMMANDS:
-        case MAGIC_REFLEX_ACTIONS:
-        case MAGIC_REFLEX_ACTION:
-            return 4 * KiB;
-
-        // A command and its options: ten at most, a text at its longest escaped.
-        case MAGIC_REFLEX_COMMAND:
-            return 64 * KiB;
-
-        // A reflex to test, as large as one to save but without a picture; a saved value's range.
-        case MAGIC_REFLEX_TEST:
-            return 512 * KiB;
-        case MAGIC_REFLEX_HISTORY:
-        case MAGIC_REFLEX_STOP_RUN:
-        case MAGIC_REFLEX_RUN_AGAIN:
-        case MAGIC_REFLEX_RUN_NOW:
-        case MAGIC_REFLEX_VERSIONS:
-        case MAGIC_REFLEX_VERSION:
-        case MAGIC_REFLEX_RESTORE:
-        case MAGIC_REFLEX_VALUES:
-        case MAGIC_REFLEX_EVENTS:
-        case MAGIC_REFLEX_VALUE_ENTRIES:
-        case MAGIC_REFLEX_VALUE_SAVE:
-        case MAGIC_REFLEX_VALUE_DELETE:
-        case MAGIC_REFLEX_VALUE_SET:
-        case MAGIC_REFLEX_BUTTON:
-        case MAGIC_REFLEX_PICK:
-        case MAGIC_REFLEX_CHANNEL_TAKEOVER:
-        case MAGIC_REFLEX_FORM_CANCEL:
-            return 4 * KiB;
-
-        // A form's answers: twenty paragraphs at their longest, escaped.
-        case MAGIC_REFLEX_FORM_ANSWER:
-            return 256 * KiB;
-
-        // Ids, a version, an index, a flag.
-        case MAGIC_DOCS_LIST:
-        case MAGIC_DOCS_PAGE:
-        case MAGIC_DOCS_LOCK:
-        case MAGIC_DOCS_MOVE:
-        case MAGIC_DOCS_HISTORY:
-        case MAGIC_DOCS_VERSION:
-        case MAGIC_DOCS_RESTORE:
-        case MAGIC_DOCS_DELETE:
-        case MAGIC_DOCS_TEMPLATES:
-        case MAGIC_DOCS_TEMPLATE_DELETE:
-        case MAGIC_DOCS_COMMENTS:
-        case MAGIC_POST_SCHEDULED:
-        case MAGIC_POST_SCHEDULE_CANCEL:
-        case MAGIC_POST_ACK:
-        case MAGIC_POST_ACKS:
-        case MAGIC_POST_REMIND:
-        case MAGIC_DOCS_COMMENT_RESOLVE:
-        case MAGIC_DOCS_COMMENT_DELETE:
-        case MAGIC_DOCS_SUGGESTION_SETTLE:
-            return 4 * KiB;
-
-        // A post's copies, each sealed as a message at its longest, with their covers and roles.
-        case MAGIC_POST_SCHEDULE:
-            return 320 * KiB;
-
-        // A comment: its sealed words, quote and new text, and its place.
-        case MAGIC_DOCS_COMMENT_ADD:
-            return 32 * KiB;
-
-        // A page's rows: twenty-five roles, each an id and two numbers.
-        case MAGIC_DOCS_ACCESS:
-            return 8 * KiB;
-
-        // A page's sealed title and words at their longest, four bytes a character at
-        // worst, and the ids of its new files.
-        case MAGIC_DOCS_CREATE:
-        case MAGIC_DOCS_SAVE:
-        case MAGIC_DOCS_TEMPLATE_SAVE:
-            return 1536 * KiB;
-
-        // Ids, a column, an index, a flag, a thread's name.
-        case MAGIC_LIST_GET:
-        case MAGIC_LIST_ITEM:
-        case MAGIC_LIST_MOVE:
-        case MAGIC_LIST_CHECK:
-        case MAGIC_LIST_VOTE:
-        case MAGIC_LIST_DELETE:
-        case MAGIC_LIST_THREAD:
-        case MAGIC_LIST_TEMPLATES:
-        case MAGIC_LIST_TEMPLATE_DELETE:
-            return 4 * KiB;
-
-        // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
-        case MAGIC_LIST_TEMPLATE_SAVE:
-            return 80 * KiB;
-
-        // A list's sealed settings and the sample items of a template, each sealed.
-        case MAGIC_LIST_TEMPLATE_APPLY:
-            return 1024 * KiB;
-
-        // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
-        case MAGIC_LIST_CREATE:
-        case MAGIC_LIST_EDIT:
-            return 320 * KiB;
-
-        // A list's sealed columns and labels, and their ids.
-        case MAGIC_LIST_SETTINGS_SAVE:
-            return 96 * KiB;
-
-        // One kAttachmentChunkBytes chunk, in base64, and its id and index.
-        case MAGIC_ATTACH_CHUNK:
-            return 512 * KiB;
-
-        // An animated avatar of up to 1 MiB or banner of up to 2 MiB, as
-        // base64, beside a bio, a status and the password fields. A client
-        // with both to send sends them one update at a time.
-        case MAGIC_UPDATE:
-            return kLargestRequestBody;
-
-        // The server's picture: a GIF of up to 1 MiB and its still first frame, as base64, beside a name and a line.
-        case MAGIC_SERVER_PROFILE_UPDATE:
-            return kLargestRequestBody;
-
-        // Up to 200 operations, among them a layout of thousands of channels
-        // and overwrites for every role on each.
-        case MAGIC_CHANNEL_UPDATE:
-            return kLargestRequestBody;
-
-        // Everything else is ids, keys and short text. The largest are DM
-        // ciphertexts of up to 96 KiB and control messages of up to 128 KiB,
-        // which are kept for an offline peer.
-        default:
-            return 256 * KiB;
-    }
 }
 
 bool ClientConnection::admitHeader(quint32 bodySize) {
@@ -994,7 +333,7 @@ bool ClientConnection::admitHeader(quint32 bodySize) {
 
 bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
     // A link carries the link's frames and nothing else.
-    if (isLink() && !isLinkMagic(magic)) {
+    if (isLink() && !isPlexusLinkMagic(magic)) {
         if (mayWarn())
             qWarning().nospace() << "Dropping link socket " << socket << " - magic 0x" << Qt::hex << magic
                                  << Qt::dec << " is not a link frame";
@@ -1004,21 +343,23 @@ bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
     // Before login only the requests that lead to one. Anything else is not
     // refused with an answer, because every answer is a frame to write to a
     // peer that may not be reading it; the connection simply ends.
-    if (!established() && !allowedBeforeLogin(magic)) {
+    const FrameSpec* row = specFor(magic);
+    if (!established() && !(row && row->access == Access::PreLogin)) {
         if (mayWarn())
             qWarning().nospace() << "Dropping socket " << socket << " - magic 0x" << Qt::hex << magic
                                  << Qt::dec << " before logging in";
         return false;
     }
 
-    // In the terms maxBodyFor() is written in: the body, its sequence
+    // In the terms a row's cap is written in: the body, its sequence
     // number and the tag, as the ciphertext was before frames were padded.
     const qint64 asSealed = static_cast<qint64>(bodySize) + 8 + crypto_aead_xchacha20poly1305_ietf_ABYTES;
-    if (asSealed > maxBodyFor(magic)) {
+    const quint32 cap = row ? row->maxBody : kAnyBody;
+    if (asSealed > cap) {
         if (mayWarn())
             qWarning().nospace() << "Dropping socket " << socket << " - a frame with magic 0x" << Qt::hex
                                  << magic << Qt::dec << " holds " << bodySize << " bytes, more than "
-                                 << maxBodyFor(magic) << " that request can need";
+                                 << cap << " that request can need";
         return false;
     }
     return true;
@@ -1095,7 +436,7 @@ bool ClientConnection::consumeFrames() {
         if (!admitFrame(req.header.magic, decrypted.size())) return false;
 
         // The link layer's, whether this is a link or a connection that claims to be one.
-        if (plexus_ || isLinkMagic(req.header.magic)) {
+        if (plexus_ || isPlexusLinkMagic(req.header.magic)) {
             if (!handlePlexusFrame(req.header.magic, decrypted)) return false;
             continue;
         }
@@ -1157,20 +498,10 @@ bool ClientConnection::consumeFrames() {
     return true;
 }
 
-bool ClientConnection::isLinkMagic(quint32 magic) {
-    switch (magic) {
-        case MAGIC_PLEXUS_LINK_HELLO:
-        case MAGIC_PLEXUS_LINK_HELLO_RESPONSE:
-        case MAGIC_PLEXUS_LINK_CONFIRM:
-        case MAGIC_PLEXUS_LINK_FRAME:
-        case MAGIC_PLEXUS_LINK_ACK:
-        case MAGIC_PLEXUS_LINK_PING:
-        case MAGIC_PLEXUS_LINK_PONG:
-        case MAGIC_PLEXUS_LINK_LIVE:
-            return true;
-        default:
-            return false;
-    }
+bool ClientConnection::isPlexusLinkMagic(quint32 magic) {
+    for (const FrameSpec& link : kLinkFrames)
+        if (link.magic == magic) return true;
+    return false;
 }
 
 bool ClientConnection::handlePlexusFrame(quint32 magic, const QByteArray& body) {
@@ -1251,9 +582,8 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
 
     // A bootstrapped account works only until it has chosen its own password.
     // Changing it, logging out and minting backup codes are the whole surface.
-    if (client.user.mustChangePassword()
-        && magic != MAGIC_UPDATE && magic != MAGIC_LOGOUT && magic != MAGIC_BACKUP_REGENERATE) {
-        const quint32 responseMagic = responseMagicFor(magic);
+    if (const FrameSpec* row = specFor(magic); client.user.mustChangePassword() && !(row && row->access == Access::DuringPasswordChange)) {
+        const quint32 responseMagic = responseFor(magic);
         QJsonObject refusal{{"error", "PASSWORD_CHANGE_REQUIRED"}};
         nameDmSend(magic, QByteArray::fromStdString(messageStr), refusal);
         secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, refusal);
@@ -1263,7 +593,7 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
     // Direct messages are per device: a connection names its device first,
     // and one the account's list does not hold only links or starts over.
     if (const char* refusal = devices::gateRefusal(magic, client.deviceState); refusal && loggedIn()) {
-        const quint32 responseMagic = responseMagicFor(magic);
+        const quint32 responseMagic = responseFor(magic);
         QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(magic, 16)}};
         nameDmSend(magic, QByteArray::fromStdString(messageStr), answer);
         secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, answer);

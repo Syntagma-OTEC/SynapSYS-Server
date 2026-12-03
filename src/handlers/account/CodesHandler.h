@@ -14,7 +14,7 @@
 #pragma once
 
 #include "src/rules/CodeRules.h"
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <QString>
 #include <QVector>
@@ -26,9 +26,17 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_BACKUP_CODE_OPEN, MAGIC_CODE_WRAPS_SET and MAGIC_KEYRING_SET. */
-    class CodesHandler {
+    class CodesHandler : public FramesOf<CodesHandler> {
     public:
-        explicit CodesHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A backup-code verifier.
+            { MAGIC_BACKUP_CODE_OPEN, MAGIC_BACKUP_CODE_OPEN_RESPONSE, 4 * KiB,  Access::LoggedIn },
+            // Eight verifiers with their code and keyring wraps (48 KiB of base64), a recovery key, the password.
+            { MAGIC_CODE_WRAPS_SET,   MAGIC_CODE_WRAPS_SET_RESPONSE,   96 * KiB, Access::LoggedIn },
+            { MAGIC_KEYRING_SET,      MAGIC_KEYRING_SET_RESPONSE,      96 * KiB, Access::LoggedIn },
+        };
 
         /**
          * @brief Spends one backup code to open its wrap, for a device signed in with the password.
@@ -57,9 +65,6 @@ namespace synapsys::controller {
          * @param message {version, blob}.
          */
         void handleKeyringSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
     /** @brief Where a connection stands with its account's device list. */

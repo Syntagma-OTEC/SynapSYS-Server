@@ -605,9 +605,6 @@ namespace {
     }
 }
 
-ChatHandler::ChatHandler(ServerContext& context)
-    : ctx(context) {}
-
 void ChatHandler::handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 

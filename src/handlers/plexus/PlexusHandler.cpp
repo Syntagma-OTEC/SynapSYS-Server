@@ -56,8 +56,6 @@ namespace {
     }
 }
 
-PlexusHandler::PlexusHandler(ServerContext& context) : ctx(context) {}
-
 uint64_t PlexusHandler::admit(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic,
                               const QJsonObject& naming) {
     // Every refusal names what was asked about, so the page knows which of its buttons to give back.

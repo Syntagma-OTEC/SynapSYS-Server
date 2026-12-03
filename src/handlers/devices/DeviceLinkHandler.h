@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <QStringList>
 #include <string>
@@ -29,9 +29,18 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_LINK_WAIT, _JOIN, _MSG and _END. */
-    class DeviceLinkHandler {
+    class DeviceLinkHandler : public FramesOf<DeviceLinkHandler> {
     public:
-        explicit DeviceLinkHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A device id; an account id; nothing; a reason; a link's id and platform.
+            { MAGIC_LINK_WAIT, MAGIC_LINK_WAIT_RESPONSE, 4 * KiB,   Access::LoggedIn },
+            { MAGIC_LINK_JOIN, MAGIC_LINK_JOIN_RESPONSE, 4 * KiB,   Access::LoggedIn },
+            { MAGIC_LINK_END,  0,                        4 * KiB,   Access::LoggedIn },
+            // One payload of a device link: 192 KiB, in base64.
+            { MAGIC_LINK_MSG,  0,                        260 * KiB, Access::LoggedIn },
+        };
 
         /**
          * @brief Opens the account's pending link from a device its list does not hold; ends an older one.
@@ -62,9 +71,6 @@ namespace synapsys::controller {
          * @param message {reason?}.
          */
         void handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
     /** @brief Ends whatever link a connection that is ending was part of; the other side is told. */

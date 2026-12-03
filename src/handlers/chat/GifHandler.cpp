@@ -49,9 +49,6 @@ namespace {
     }
 }
 
-GifHandler::GifHandler(ServerContext& context)
-    : ctx(context) {}
-
 void GifHandler::handleSearch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_GIF_SEARCH_RESPONSE)) return;
 

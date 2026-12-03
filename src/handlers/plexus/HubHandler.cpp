@@ -58,39 +58,9 @@ namespace {
     }
 
     quint32 responseOf(quint32 magic) {
-        switch (magic) {
-            case MAGIC_HUB_LIST:          return MAGIC_HUB_LIST_RESPONSE;
-            case MAGIC_HUB_JOIN:          return MAGIC_HUB_JOIN_RESPONSE;
-            case MAGIC_HUB_LEAVE:         return MAGIC_HUB_LEAVE_RESPONSE;
-            case MAGIC_HUB_HISTORY:       return MAGIC_HUB_HISTORY_RESPONSE;
-            case MAGIC_HUB_MEMBERS:       return MAGIC_HUB_MEMBERS_RESPONSE;
-            case MAGIC_HUB_OP:            return MAGIC_HUB_OP_RESPONSE;
-            case MAGIC_HUB_UNSEND:        return MAGIC_HUB_UNSEND_RESPONSE;
-            case MAGIC_HUB_AVATAR:        return MAGIC_HUB_AVATAR_RESPONSE;
-            case MAGIC_HUB_PINS:          return MAGIC_HUB_PINS_RESPONSE;
-            case MAGIC_HUB_THREADS:       return MAGIC_HUB_THREADS_RESPONSE;
-            case MAGIC_HUB_ROLES:         return MAGIC_HUB_ROLES_RESPONSE;
-            case MAGIC_HUB_SEARCH:        return MAGIC_HUB_SEARCH_RESPONSE;
-            case MAGIC_HUB_CALL_TICKET:   return MAGIC_HUB_CALL_TICKET_RESPONSE;
-            case MAGIC_HUB_CALL_JOINED:   return MAGIC_HUB_CALL_JOINED_RESPONSE;
-            case MAGIC_HUB_CALL_LEAVE:    return MAGIC_HUB_CALL_LEAVE_RESPONSE;
-            case MAGIC_HUB_CALL_SET:      return MAGIC_HUB_CALL_SET_RESPONSE;
-            case MAGIC_HUB_CALL_MODERATE: return MAGIC_HUB_CALL_MODERATE_RESPONSE;
-            case MAGIC_HUB_CALL_LIST:     return MAGIC_HUB_CALL_LIST_RESPONSE;
-            case MAGIC_HUB_ADMIN_ROLE:    return MAGIC_HUB_ADMIN_ROLE_RESPONSE;
-            case MAGIC_HUB_ADMIN_FETCH:   return MAGIC_HUB_ADMIN_FETCH_RESPONSE;
-            case MAGIC_HUB_NEW:           return MAGIC_HUB_NEW_RESPONSE;
-            case MAGIC_HUB_INVITE:        return MAGIC_HUB_INVITE_RESPONSE;
-            case MAGIC_HUB_ANSWER:        return MAGIC_HUB_ANSWER_RESPONSE;
-            case MAGIC_HUB_WITHDRAW:      return MAGIC_HUB_WITHDRAW_RESPONSE;
-            case MAGIC_HUB_REMOVE_SERVER: return MAGIC_HUB_REMOVE_SERVER_RESPONSE;
-            case MAGIC_HUB_CLOSE:         return MAGIC_HUB_CLOSE_RESPONSE;
-            case MAGIC_HUB_MAY_JOIN:      return MAGIC_HUB_MAY_JOIN_RESPONSE;
-            case MAGIC_HUB_CHANNEL:       return MAGIC_HUB_CHANNEL_RESPONSE;
-            case MAGIC_HUB_ADMIN_MOVE:    return MAGIC_HUB_ADMIN_MOVE_RESPONSE;
-            case MAGIC_HUB_ADMIN_MOVE_ANSWER: return MAGIC_HUB_ADMIN_MOVE_ANSWER_RESPONSE;
-            default:                      return 0;
-        }
+        for (const FrameSpec& row : HubHandler::kFrames)
+            if (row.magic == magic) return row.response;
+        return 0;
     }
 
     /** @brief Everyone online who may see Server Settings › Plexus, and every connection signed in. */
@@ -108,11 +78,7 @@ namespace {
     }
 }
 
-HubHandler::HubHandler(ServerContext& context) : ctx(context) {}
-
 bool HubHandler::handles(quint32 magic) { return responseOf(magic) != 0; }
-
-quint32 HubHandler::responseFor(quint32 magic) { return responseOf(magic); }
 
 services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, quint32 magic) {
     std::weak_ptr<model::ClientChannel> weak;

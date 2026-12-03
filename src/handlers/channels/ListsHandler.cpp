@@ -86,14 +86,14 @@ namespace {
     }
 
     /** @brief An item as one account finds it: what it is, what they may do in its list, and whether it is theirs to change. */
-    struct Access {
+    struct ItemAccess {
         std::optional<services::MessageDatabase::ListItemRecord> item;
         quint64 perms = 0;
         bool mayChange = false;
     };
 
-    Access accessTo(ServerContext& ctx, uint64_t itemId, uint64_t userId) {
-        Access a;
+    ItemAccess accessTo(ServerContext& ctx, uint64_t itemId, uint64_t userId) {
+        ItemAccess a;
         a.item = ctx.messageController.listItem(itemId, false, userId);
         if (!a.item || !isList(ctx, a.item->channelId)) {
             a.item.reset();
@@ -110,8 +110,6 @@ namespace {
         return a;
     }
 }
-
-ListsHandler::ListsHandler(ServerContext& context) : ctx(context) {}
 
 void ListsHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_GET_RESPONSE)) return;
@@ -277,7 +275,7 @@ void ListsHandler::handleEdit(const std::string& message, SocketType clientSocke
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_EDIT_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
@@ -310,7 +308,7 @@ void ListsHandler::handleMove(const std::string& message, SocketType clientSocke
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_MOVE_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
@@ -343,7 +341,7 @@ void ListsHandler::handleCheck(const std::string& message, SocketType clientSock
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CHECK_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
@@ -367,7 +365,7 @@ void ListsHandler::handleVote(const std::string& message, SocketType clientSocke
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_VOTE_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
@@ -395,7 +393,7 @@ void ListsHandler::handleDelete(const std::string& message, SocketType clientSoc
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_DELETE_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
 
@@ -446,7 +444,7 @@ void ListsHandler::handleThread(const std::string& message, SocketType clientSoc
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_THREAD_RESPONSE)) return;
 
-    const Access access = accessTo(ctx, itemId, userId);
+    const ItemAccess access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
 
     // One that has comments is read by everyone; the first is written by whoever may write in it.
@@ -500,7 +498,6 @@ void ListsHandler::handleSettingsSave(const std::string& message, SocketType cli
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
 }
-
 
 // --- Templates --------------------------------------------------------------------------
 

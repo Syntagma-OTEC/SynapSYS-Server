@@ -138,14 +138,14 @@ namespace {
     }
 
     /** @brief An event as one account finds it: what it is, what they may do in its calendar, and whether it is theirs to change. */
-    struct Access {
+    struct EventAccess {
         std::optional<EventRecord> event;
         quint64 perms = 0;
         bool mayChange = false;
     };
 
-    Access accessTo(ServerContext& ctx, uint64_t eventId, uint64_t userId) {
-        Access a;
+    EventAccess accessTo(ServerContext& ctx, uint64_t eventId, uint64_t userId) {
+        EventAccess a;
         a.event = ctx.messageController.event(eventId);
         if (!a.event || !isCalendar(ctx, a.event->info.channelId)) {
             a.event.reset();
@@ -173,8 +173,6 @@ namespace {
         return none;
     }
 }
-
-EventsHandler::EventsHandler(ServerContext& context) : ctx(context) {}
 
 void EventsHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_LIST_RESPONSE)) return;
@@ -238,7 +236,7 @@ void EventsHandler::handleGet(const std::string& message, SocketType clientSocke
     if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_GET_RESPONSE)) return;
 
     // One answer for an event that is not there and one this account may not see.
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail("EVENT_NOT_FOUND"); return; }
 
     // Who said what, the first so many of each named.
@@ -312,7 +310,7 @@ void EventsHandler::handleEdit(const std::string& message, SocketType clientSock
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_EDIT_RESPONSE)) return;
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
     if (!access.mayChange) { fail(QStringLiteral("FORBIDDEN")); return; }
 
@@ -345,7 +343,7 @@ void EventsHandler::handleDelete(const std::string& message, SocketType clientSo
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_DELETE_RESPONSE)) return;
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
     if (!ctx.messageController.removeEvent(eventId)) { fail("EVENT_NOT_FOUND"); return; }
@@ -378,7 +376,7 @@ void EventsHandler::handleRsvp(const std::string& message, SocketType clientSock
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_RSVP_RESPONSE)) return;
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail(QStringLiteral("FORBIDDEN")); return; }
 
@@ -439,7 +437,7 @@ void EventsHandler::handleAnswers(const std::string& message, SocketType clientS
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_ANSWERS_RESPONSE)) return;
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail("EVENT_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
 
@@ -469,7 +467,7 @@ void EventsHandler::handleThread(const std::string& message, SocketType clientSo
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
-    const Access access = accessTo(ctx, eventId, userId);
+    const EventAccess access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
 
     // One that has started is read by everyone who sees the calendar; the first is started by whoever may write in it.

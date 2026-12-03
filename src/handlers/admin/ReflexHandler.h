@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -20,9 +20,46 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief The reflex requests: MAGIC_REFLEX_*. */
-    class ReflexHandler {
+    class ReflexHandler : public FramesOf<ReflexHandler> {
     public:
-        explicit ReflexHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // Nothing, an id, a flag.
+            { MAGIC_REFLEX_LIST,             MAGIC_REFLEX_LIST_RESPONSE,             4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_GET,              MAGIC_REFLEX_GET_RESPONSE,              4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_DELETE,           MAGIC_REFLEX_DELETE_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_ENABLE,           MAGIC_REFLEX_ENABLE_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_PAUSE_ALL,        MAGIC_REFLEX_PAUSE_ALL_RESPONSE,        4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_COMMANDS,         MAGIC_REFLEX_COMMANDS_RESPONSE,         4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_ACTIONS,          MAGIC_REFLEX_ACTIONS_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_ACTION,           MAGIC_REFLEX_ACTION_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            // A reflex: forty steps, each text at its longest escaped, and a picture beside them.
+            { MAGIC_REFLEX_SAVE,             MAGIC_REFLEX_SAVE_RESPONSE,             1024 * KiB, Access::LoggedIn },
+            // A command and its options: ten at most, a text at its longest escaped.
+            { MAGIC_REFLEX_COMMAND,          MAGIC_REFLEX_COMMAND_RESPONSE,          64 * KiB,   Access::LoggedIn },
+            // A reflex to test, as large as one to save but without a picture; a saved value's range.
+            { MAGIC_REFLEX_TEST,             MAGIC_REFLEX_TEST_RESPONSE,             512 * KiB,  Access::LoggedIn },
+            { MAGIC_REFLEX_HISTORY,          MAGIC_REFLEX_HISTORY_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_STOP_RUN,         MAGIC_REFLEX_STOP_RUN_RESPONSE,         4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_RUN_AGAIN,        MAGIC_REFLEX_RUN_AGAIN_RESPONSE,        4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_RUN_NOW,          MAGIC_REFLEX_RUN_NOW_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VERSIONS,         MAGIC_REFLEX_VERSIONS_RESPONSE,         4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VERSION,          MAGIC_REFLEX_VERSION_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_RESTORE,          MAGIC_REFLEX_RESTORE_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VALUES,           MAGIC_REFLEX_VALUES_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_EVENTS,           MAGIC_REFLEX_EVENTS_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VALUE_ENTRIES,    MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE,    4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VALUE_SAVE,       MAGIC_REFLEX_VALUE_SAVE_RESPONSE,       4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VALUE_DELETE,     MAGIC_REFLEX_VALUE_DELETE_RESPONSE,     4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_VALUE_SET,        MAGIC_REFLEX_VALUE_SET_RESPONSE,        4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_BUTTON,           MAGIC_REFLEX_BUTTON_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_PICK,             MAGIC_REFLEX_PICK_RESPONSE,             4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_CHANNEL_TAKEOVER, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE, 4 * KiB,    Access::LoggedIn },
+            { MAGIC_REFLEX_FORM_CANCEL,      MAGIC_REFLEX_FORM_CANCEL_RESPONSE,      4 * KiB,    Access::LoggedIn },
+            // A form's answers: twenty paragraphs at their longest, escaped.
+            { MAGIC_REFLEX_FORM_ANSWER,      MAGIC_REFLEX_FORM_ANSWER_RESPONSE,      kAnyBody,   Access::LoggedIn },
+        };
 
         /** @brief Every reflex, without its message texts. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -88,7 +125,5 @@ namespace synapsys::controller {
     private:
         /** @return Whether the asker may manage reflexes; says no to them when not. */
         bool allowed(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic, bool write);
-
-        ServerContext& ctx;
     };
 }

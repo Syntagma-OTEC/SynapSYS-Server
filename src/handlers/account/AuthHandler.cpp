@@ -273,9 +273,6 @@ int AuthHandler::sessionsOf(uint64_t userId) const {
     return n;
 }
 
-AuthHandler::AuthHandler(ServerContext& context)
-    : ctx(context) {}
-
 void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
                                   Client& client, SecureLayer* secureLayer) {
     // Asked before anyone has logged in, so budgeted by address.

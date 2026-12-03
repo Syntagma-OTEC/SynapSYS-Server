@@ -33,8 +33,6 @@ namespace {
     }
 }
 
-ReflexHandler::ReflexHandler(ServerContext& context) : ctx(context) {}
-
 bool ReflexHandler::allowed(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic, bool write) {
     if (!requireLogin(ctx, clientSocket, secureLayer, responseMagic)) return false;
 

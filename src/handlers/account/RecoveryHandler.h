@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <QHash>
 #include <QString>
@@ -25,13 +25,20 @@ using synapsys::model::ServerContext;
 namespace synapsys::controller {
 
     /** @brief Handles the two account-recovery flows. */
-    class RecoveryHandler {
+    class RecoveryHandler : public FramesOf<RecoveryHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit RecoveryHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
+            { MAGIC_RECOVERY_REQUEST, MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin },
+            { MAGIC_RECOVERY_VERIFY,  MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin },
+            { MAGIC_BACKUP_RECOVERY,  MAGIC_BACKUP_RECOVERY_RESPONSE, 16 * KiB, Access::PreLogin },
+        };
 
         /** @brief Issues a random challenge for an account ID holding a recovery key. */
         void handleRecoveryRequest(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
@@ -50,7 +57,6 @@ namespace synapsys::controller {
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
-        ServerContext& ctx;
 
         /**
          * @brief Outstanding challenges, keyed by account ID.

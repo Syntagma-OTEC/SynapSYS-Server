@@ -139,8 +139,6 @@ void scheduleWaitingPosts(ServerContext& ctx) {
     for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(0)) scheduleOne(ctx, post);
 }
 
-PostScheduleHandler::PostScheduleHandler(ServerContext& context) : ctx(context) {}
-
 void PostScheduleHandler::handleSchedule(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_SCHEDULE_RESPONSE)) return;
 

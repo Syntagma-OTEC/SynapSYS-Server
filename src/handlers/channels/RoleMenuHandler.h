@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/services/RateLimiter.h"
 
 #include <string>
@@ -18,9 +18,17 @@ namespace synapsys::controller {
      * may see the channel and has agreed to the rules, and the group's limit
      * holds. A modified client can take no other role this way.
      */
-    class RoleMenuHandler {
+    class RoleMenuHandler : public FramesOf<RoleMenuHandler> {
     public:
-        explicit RoleMenuHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A channel id, or that and a role; one word for a hand.
+            { MAGIC_ROLEMENU_GET,  MAGIC_ROLEMENU_GET_RESPONSE,  4 * KiB,   Access::LoggedIn },
+            { MAGIC_ROLEMENU_PICK, MAGIC_ROLEMENU_PICK_RESPONSE, 4 * KiB,   Access::LoggedIn },
+            // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
+            { MAGIC_ROLEMENU_SAVE, MAGIC_ROLEMENU_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn },
+        };
 
         /** @brief The page, how many hold each role, and what the asker may do there. */
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -30,9 +38,6 @@ namespace synapsys::controller {
 
         /** @brief Picks or drops a role for oneself. */
         void handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
     /**

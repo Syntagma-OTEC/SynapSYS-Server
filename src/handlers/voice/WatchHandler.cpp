@@ -190,8 +190,6 @@ void itemsGone(ServerContext& ctx, const std::vector<uint64_t>& itemIds) {
 
 }
 
-WatchHandler::WatchHandler(ServerContext& context) : ctx(context) {}
-
 void WatchHandler::handleStart(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_START_RESPONSE)) return;
 

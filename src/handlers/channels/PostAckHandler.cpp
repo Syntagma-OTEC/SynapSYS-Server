@@ -106,8 +106,6 @@ namespace {
     }
 }
 
-PostAckHandler::PostAckHandler(ServerContext& context) : ctx(context) {}
-
 void PostAckHandler::handleAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_ACK_RESPONSE)) return;
 

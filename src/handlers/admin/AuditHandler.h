@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/shared/SecureLayer.h"
 
 #include <string>
@@ -27,13 +27,17 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Answers MAGIC_AUDIT_LOG_REQUEST. */
-    class AuditHandler {
+    class AuditHandler : public FramesOf<AuditHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit AuditHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_AUDIT_LOG_REQUEST, MAGIC_AUDIT_LOG_RESPONSE, kAnyBody, Access::LoggedIn },
+        };
 
         /**
          * @brief Sends one page of entries, newest first, filtered as asked.
@@ -42,9 +46,6 @@ namespace synapsys::controller {
          * Audit Log, and INVALID_FORMAT for a filter that is not one there is.
          */
         void handleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
 }

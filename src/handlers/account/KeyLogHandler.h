@@ -12,7 +12,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/shared/SecureLayer.h"
 
 #include <string>
@@ -23,9 +23,15 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_KEYLOG_HEAD and MAGIC_KEYLOG_CONSISTENCY. */
-    class KeyLogHandler {
+    class KeyLogHandler : public FramesOf<KeyLogHandler> {
     public:
-        explicit KeyLogHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // Nothing; two sizes (and the server they are of).
+            { MAGIC_KEYLOG_HEAD,        MAGIC_KEYLOG_HEAD_RESPONSE,        4 * KiB, Access::LoggedIn },
+            { MAGIC_KEYLOG_CONSISTENCY, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 4 * KiB, Access::LoggedIn },
+        };
 
         /** @brief {} → {status, sth:{size, root, timestamp, signature}}; NO_HEAD while the log is empty. */
         void handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -37,9 +43,6 @@ namespace synapsys::controller {
          * INVALID_FORMAT otherwise, OUT_OF_RANGE past the latest head.
          */
         void handleConsistency(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
 } // namespace synapsys::controller

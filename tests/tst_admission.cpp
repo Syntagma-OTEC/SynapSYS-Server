@@ -1,13 +1,13 @@
-// Pins what a connection does with each request before any handler sees it, as today's code decides it: the response
-// it is answered with, whether it may come before login, the largest body it may have, whether only a link sends it,
-// and whether it passes while a password change is due. data/admission.txt holds one row per SecureProtocol.h magic.
+// Holds the frame rows to what a connection did with each request before the table: the response it is answered with,
+// whether it may come before login, the largest body it may have, whether only a link sends it, and whether it passes
+// while a password change is due. data/admission.txt holds one row per SecureProtocol.h magic.
 
 #include <QtTest>
 #include <QRegularExpression>
 
 #include "src/network/ClientConnection.h"
 
-using synapsys::controller::ClientConnection;
+using namespace synapsys::controller;
 
 namespace {
 
@@ -21,26 +21,38 @@ QString hex(quint32 v) { return QStringLiteral("0x%1").arg(v, 8, 16, QLatin1Char
 /** @brief One row per magic, in the order SecureProtocol.h defines them. */
 QStringList rows() {
     QList<QPair<QString, quint32>> magics;
-    QHash<QString, quint32> byName;
     for (const auto& m : QRegularExpression(QStringLiteral("^#define (MAGIC_\\w+)\\s+(0x[0-9A-Fa-f]+)u?\\b"),
                                             QRegularExpression::MultilineOption)
                              .globalMatch(source(QStringLiteral("../src/shared/SecureProtocol.h")))) {
         magics.append({ m.captured(1), m.captured(2).toUInt(nullptr, 16) });
-        byName.insert(m.captured(1), m.captured(2).toUInt(nullptr, 16));
     }
 
-    // The requests dispatch() lets through while a password change is due.
-    QSet<quint32> duringChange;
-    const QString connection = source(QStringLiteral("../src/network/ClientConnection.cpp"));
-    const auto gate = QRegularExpression(QStringLiteral("mustChangePassword\\(\\)([^{]*)\\{")).match(connection);
-    for (const auto& m : QRegularExpression(QStringLiteral("magic != (MAGIC_\\w+)")).globalMatch(gate.captured(1)))
-        duringChange.insert(byName.value(m.captured(1)));
+    // Every row a connection adds: its own, then each handler's; one a magic.
+    FrameTable table;
+    std::size_t count = 0;
+    const auto add = [&](const auto& frames) { table.add(frames); count += std::size(frames); };
+    add(ClientConnection::kOwnFrames);
+    add(AttachmentHandler::kFrames); add(AuditHandler::kFrames); add(AuthHandler::kFrames); add(ChatHandler::kFrames);
+    add(DMHandler::kFrames); add(DeviceHandler::kFrames); add(KeyLogHandler::kFrames);
+    add(DeviceLinkHandler::kFrames); add(SyncHandler::kFrames); add(GifHandler::kFrames);
+    add(ModerationHandler::kFrames); add(RecoveryHandler::kFrames); add(CodesHandler::kFrames);
+    add(RoleHandler::kFrames); add(ThreadHandler::kFrames); add(CardHandler::kFrames); add(RulesHandler::kFrames);
+    add(RoleMenuHandler::kFrames); add(WatchHandler::kFrames); add(ForumHandler::kFrames); add(DocsHandler::kFrames);
+    add(PostScheduleHandler::kFrames); add(PostAckHandler::kFrames); add(ListsHandler::kFrames);
+    add(MediaHandler::kFrames); add(CallHandler::kFrames); add(EventsHandler::kFrames);
+    add(SchedulingHandler::kFrames); add(TemplateHandler::kFrames); add(ReflexHandler::kFrames);
+    add(PlexusHandler::kFrames); add(PlexusDmHandler::kFrames); add(HubHandler::kFrames);
+    if (table.size() != count) return {};
 
     QStringList out;
-    for (const auto& [name, magic] : magics)
-        out << QStringLiteral("%1 %2 %3 %4 %5 %6 %7").arg(name, hex(magic), hex(ClientConnection::responseMagicFor(magic)))
-                   .arg(int(ClientConnection::allowedBeforeLogin(magic))).arg(ClientConnection::maxBodyFor(magic))
-                   .arg(int(ClientConnection::isLinkMagic(magic))).arg(int(duringChange.contains(magic)));
+    for (const auto& [name, magic] : magics) {
+        const FrameSpec* row = table.find(magic);
+        for (const FrameSpec& link : ClientConnection::kLinkFrames)
+            if (!row && link.magic == magic) row = &link;
+        out << QStringLiteral("%1 %2 %3 %4 %5 %6 %7").arg(name, hex(magic), hex(row ? row->response : 0))
+                   .arg(int(row && row->access == Access::PreLogin)).arg(row ? row->maxBody : kAnyBody)
+                   .arg(int(ClientConnection::isPlexusLinkMagic(magic))).arg(int(row && row->access == Access::DuringPasswordChange));
+    }
     return out;
 }
 
@@ -51,6 +63,7 @@ class TestAdmission : public QObject {
 
 private slots:
     void everyMagicAsToday();
+    void theRowsAreTheConnectionsHandlers();
 };
 
 void TestAdmission::everyMagicAsToday() {
@@ -65,6 +78,22 @@ void TestAdmission::everyMagicAsToday() {
     QCOMPARE(pinned.size(), 606);
     QCOMPARE(now.size(), pinned.size());
     for (qsizetype i = 0; i < now.size(); ++i) QCOMPARE(now[i], pinned[i]);
+}
+
+void TestAdmission::theRowsAreTheConnectionsHandlers() {
+    // The handlers rows() adds are those a connection's constructor routes, by type.
+    const QString header = source(QStringLiteral("../src/network/ClientConnection.h"));
+    const QString cpp = source(QStringLiteral("../src/network/ClientConnection.cpp"));
+    const QString list = QRegularExpression(QStringLiteral("initializer_list<const FrameHandler\\*>\\{([^}]*)\\}")).match(cpp).captured(1);
+    QSet<QString> routed;
+    for (const auto& m : QRegularExpression(QStringLiteral("&(\\w+_)")).globalMatch(list))
+        routed.insert(QRegularExpression(QStringLiteral("(\\w+) %1;").arg(m.captured(1))).match(header).captured(1));
+
+    QSet<QString> added;
+    for (const auto& m : QRegularExpression(QStringLiteral("add\\((\\w+)::kFrames\\)")).globalMatch(source(QStringLiteral("tst_admission.cpp"))))
+        added.insert(m.captured(1));
+    QCOMPARE(routed.size(), 33);
+    QCOMPARE(added, routed);
 }
 
 QTEST_GUILESS_MAIN(TestAdmission)

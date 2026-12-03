@@ -59,9 +59,6 @@ namespace {
     using synapsys::json::accountIn;
 }
 
-DeviceHandler::DeviceHandler(ServerContext& context)
-    : ctx(context) {}
-
 bool DeviceHandler::handleHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DEVICE_HELLO_RESPONSE)) return false;
 

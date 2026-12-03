@@ -105,8 +105,6 @@ namespace {
     }
 }
 
-MediaHandler::MediaHandler(ServerContext& context) : ctx(context) {}
-
 void MediaHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_MEDIA_LIST_RESPONSE)) return;
 

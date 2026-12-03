@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include "src/model/Docs.h"
 
@@ -26,9 +26,35 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief A docs channel's tree and pages: MAGIC_DOCS_*. */
-    class DocsHandler {
+    class DocsHandler : public FramesOf<DocsHandler> {
     public:
-        explicit DocsHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // Ids, a version, an index, a flag.
+            { MAGIC_DOCS_LIST,              MAGIC_DOCS_LIST_RESPONSE,              4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_PAGE,              MAGIC_DOCS_PAGE_RESPONSE,              4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_LOCK,              MAGIC_DOCS_LOCK_RESPONSE,              4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_MOVE,              MAGIC_DOCS_MOVE_RESPONSE,              4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_HISTORY,           MAGIC_DOCS_HISTORY_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_VERSION,           MAGIC_DOCS_VERSION_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_RESTORE,           MAGIC_DOCS_RESTORE_RESPONSE,           4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_DELETE,            MAGIC_DOCS_DELETE_RESPONSE,            4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_TEMPLATES,         MAGIC_DOCS_TEMPLATES_RESPONSE,         4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_TEMPLATE_DELETE,   MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE,   4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_COMMENTS,          MAGIC_DOCS_COMMENTS_RESPONSE,          4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_COMMENT_RESOLVE,   MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE,   4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_COMMENT_DELETE,    MAGIC_DOCS_COMMENT_DELETE_RESPONSE,    4 * KiB,    Access::LoggedIn },
+            { MAGIC_DOCS_SUGGESTION_SETTLE, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 4 * KiB,    Access::LoggedIn },
+            // A page's sealed title and words at their longest, four bytes a character, and its new files' ids.
+            { MAGIC_DOCS_CREATE,            MAGIC_DOCS_CREATE_RESPONSE,            1536 * KiB, Access::LoggedIn },
+            { MAGIC_DOCS_SAVE,              MAGIC_DOCS_SAVE_RESPONSE,              1536 * KiB, Access::LoggedIn },
+            { MAGIC_DOCS_TEMPLATE_SAVE,     MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE,     1536 * KiB, Access::LoggedIn },
+            // A page's rows: twenty-five roles, each an id and two numbers.
+            { MAGIC_DOCS_ACCESS,            MAGIC_DOCS_ACCESS_RESPONSE,            8 * KiB,    Access::LoggedIn },
+            // A comment: its sealed words, quote and new text, and its place.
+            { MAGIC_DOCS_COMMENT_ADD,       MAGIC_DOCS_COMMENT_ADD_RESPONSE,       32 * KiB,   Access::LoggedIn },
+        };
 
         /** @brief A channel's pages, without their words, and the roles that write there. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -94,7 +120,5 @@ namespace synapsys::controller {
          */
         model::docs::Rights rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
                                      std::vector<model::docs::PageInfo>* pagesOut = nullptr);
-
-        ServerContext& ctx;
     };
 }

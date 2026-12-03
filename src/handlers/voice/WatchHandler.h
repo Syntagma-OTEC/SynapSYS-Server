@@ -12,7 +12,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 #include <vector>
@@ -23,9 +23,19 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Starts, steers and ends a streaming channel's Watch together session. */
-    class WatchHandler {
+    class WatchHandler : public FramesOf<WatchHandler> {
     public:
-        explicit WatchHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // Watch together: a channel, an item and a position or a word.
+            { MAGIC_WATCH_START,    MAGIC_WATCH_START_RESPONSE,    4 * KiB, Access::LoggedIn },
+            { MAGIC_WATCH_CONTROL,  MAGIC_WATCH_CONTROL_RESPONSE,  4 * KiB, Access::LoggedIn },
+            { MAGIC_WATCH_SETTINGS, MAGIC_WATCH_SETTINGS_RESPONSE, 4 * KiB, Access::LoggedIn },
+            { MAGIC_WATCH_STATUS,   MAGIC_WATCH_STATUS_RESPONSE,   4 * KiB, Access::LoggedIn },
+            { MAGIC_WATCH_STOP,     MAGIC_WATCH_STOP_RESPONSE,     4 * KiB, Access::LoggedIn },
+            { MAGIC_WATCH_GET,      MAGIC_WATCH_GET_RESPONSE,      4 * KiB, Access::LoggedIn },
+        };
 
         void handleStart(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleControl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -33,9 +43,6 @@ namespace synapsys::controller {
         void handleStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleStop(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
     namespace watch {

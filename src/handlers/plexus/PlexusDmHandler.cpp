@@ -66,8 +66,6 @@ namespace {
     }
 }
 
-PlexusDmHandler::PlexusDmHandler(ServerContext& context) : ctx(context) {}
-
 bool PlexusDmHandler::takesRemote(quint32 magic) {
     switch (magic) {
         case MAGIC_PREKEY_BUNDLE_REQUEST:

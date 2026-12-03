@@ -435,7 +435,7 @@ namespace {
 }
 
 SyncHandler::SyncHandler(ServerContext& context)
-    : ctx(context), store_(context.userDatabase) {}
+    : FramesOf(context), store_(context.userDatabase) {}
 
 bool SyncHandler::stillListed(uint64_t userId, const QString& deviceId) {
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(userId);

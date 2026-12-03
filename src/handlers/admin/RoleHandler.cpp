@@ -83,9 +83,6 @@ namespace {
     }
 }
 
-RoleHandler::RoleHandler(ServerContext& context)
-    : ctx(context) {}
-
 void RoleHandler::announceRoleChange(ServerContext& ctx) {
     ctx.messageController.broadcastToChannel(QJsonObject{ {"roles", ctx.roles.rolesJson()} }, MAGIC_ROLE_LIST, 0);
     // Visibility may have changed for anyone, so everyone's tree goes again.

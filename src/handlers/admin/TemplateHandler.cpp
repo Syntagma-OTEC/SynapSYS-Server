@@ -174,9 +174,6 @@ namespace {
     }
 }
 
-TemplateHandler::TemplateHandler(ServerContext& context)
-    : ctx(context) {}
-
 void TemplateHandler::handleState(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_TEMPLATE_STATE_RESPONSE)) return;
 

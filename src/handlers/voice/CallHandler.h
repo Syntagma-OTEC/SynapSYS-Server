@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -18,9 +18,34 @@ namespace synapsys::controller {
      * LiveKit::kTimeoutMs, as a database request may. See "Calls (0x19)" in
      * docs/PROTOCOL.md for the requests and answers.
      */
-    class CallHandler {
+    class CallHandler : public FramesOf<CallHandler> {
     public:
-        explicit CallHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A channel, an account, an action and two flags at most.
+            { MAGIC_CALL_TICKET,         MAGIC_CALL_TICKET_RESPONSE,         1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_JOINED,         MAGIC_CALL_JOINED_RESPONSE,         1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_LEAVE,          MAGIC_CALL_LEAVE_RESPONSE,          1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_SELF,           MAGIC_CALL_SELF_RESPONSE,           1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_MODERATE,       MAGIC_CALL_MODERATE_RESPONSE,       1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_LIST,           MAGIC_CALL_LIST_RESPONSE,           1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_ROOMS,          MAGIC_CALL_ROOMS_RESPONSE,          1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_ROOM_DELETE,    MAGIC_CALL_ROOM_DELETE_RESPONSE,    1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_MOVE,           MAGIC_CALL_MOVE_RESPONSE,           1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_VOICE_SETTINGS, MAGIC_CALL_VOICE_SETTINGS_RESPONSE, 1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_VOICE,          MAGIC_CALL_VOICE_RESPONSE,          1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_STREAM,         MAGIC_CALL_STREAM_RESPONSE,         1 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_DM_TICKET,      MAGIC_CALL_DM_TICKET_RESPONSE,      1 * KiB,  Access::LoggedIn },
+            // A room's name and roles; whisper targets, five of each kind.
+            { MAGIC_CALL_ROOM_SAVE,      MAGIC_CALL_ROOM_SAVE_RESPONSE,      4 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_TALK,           MAGIC_CALL_TALK_RESPONSE,           4 * KiB,  Access::LoggedIn },
+            // The same from a member's device, for a call hosted on a linked server.
+            { MAGIC_PLEXUS_CALL_TUNNEL,  0,                                  96 * KiB, Access::LoggedIn },
+            // A channel id, or that and a role; one word for a hand.
+            { MAGIC_CALL_HAND,           MAGIC_CALL_HAND_RESPONSE,           4 * KiB,  Access::LoggedIn },
+            { MAGIC_CALL_WATCH,          MAGIC_CALL_WATCH_RESPONSE,          4 * KiB,  Access::LoggedIn },
+        };
 
         void handleTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleJoined(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -68,8 +93,6 @@ namespace synapsys::controller {
          * @return Empty when done, UNCHANGED when it already was so, or why not.
          */
         QString moderateStage(uint64_t channel, uint64_t target, const QString& action);
-
-        ServerContext& ctx;
     };
 
 }

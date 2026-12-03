@@ -329,9 +329,6 @@ namespace {
     }
 }
 
-DMHandler::DMHandler(ServerContext& context)
-    : ctx(context) {}
-
 DMHandler::~DMHandler() = default;
 
 void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

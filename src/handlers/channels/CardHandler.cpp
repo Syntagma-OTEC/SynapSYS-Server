@@ -26,8 +26,6 @@ namespace {
     constexpr int kResponsePage = 100;
 }
 
-CardHandler::CardHandler(ServerContext& context) : ctx(context) {}
-
 void CardHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_CREATE_RESPONSE)) return;
 

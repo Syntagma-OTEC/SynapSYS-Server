@@ -31,9 +31,6 @@ namespace {
     }
 }
 
-KeyLogHandler::KeyLogHandler(ServerContext& context)
-    : ctx(context) {}
-
 void KeyLogHandler::handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
     if (!requestBudget(ctx.services.limiters[app::Limit::Query], budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;

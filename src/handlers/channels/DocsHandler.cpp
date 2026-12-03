@@ -145,8 +145,6 @@ namespace {
     }
 }
 
-DocsHandler::DocsHandler(ServerContext& context) : ctx(context) {}
-
 model::docs::Rights DocsHandler::rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
                                           std::vector<model::docs::PageInfo>* pagesOut) {
     // Rights come from the tree alone: no title is opened for them.

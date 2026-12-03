@@ -64,9 +64,6 @@ namespace {
     }
 }
 
-RecoveryHandler::RecoveryHandler(ServerContext& context)
-    : ctx(context) {}
-
 void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketType clientSocket,
                                             const QString& peerIp, SecureLayer *secureLayer) {
     if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;

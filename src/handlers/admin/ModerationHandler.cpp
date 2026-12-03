@@ -18,9 +18,6 @@
 
 namespace synapsys::controller {
 
-ModerationHandler::ModerationHandler(ServerContext& context)
-    : ctx(context) {}
-
 bool ModerationHandler::handleUserManagementAction(
     const std::string& message,
     SocketType clientSocket,

@@ -149,8 +149,6 @@ services::RateLimiter& rolePickLimiter() {
     return limiter;
 }
 
-RoleMenuHandler::RoleMenuHandler(ServerContext& context) : ctx(context) {}
-
 void RoleMenuHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLEMENU_GET_RESPONSE)) return;
 

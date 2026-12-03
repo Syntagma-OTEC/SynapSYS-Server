@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/shared/SecureLayer.h"
 
 #include <string>
@@ -22,13 +22,32 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE. */
-    class RoleHandler {
+    class RoleHandler : public FramesOf<RoleHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit RoleHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_ROLE_MANAGE,            MAGIC_ROLE_MANAGE_RESPONSE,           kAnyBody,            Access::LoggedIn },
+            { MAGIC_INVITE_CREATE,          MAGIC_INVITE_CREATE_RESPONSE,         kAnyBody,            Access::LoggedIn },
+            { MAGIC_SETTINGS_REQUEST,       MAGIC_SETTINGS_RESPONSE,              kAnyBody,            Access::LoggedIn },
+            { MAGIC_SETTINGS_UPDATE,        MAGIC_SETTINGS_UPDATE_RESPONSE,       kAnyBody,            Access::LoggedIn },
+            { MAGIC_SERVER_PICTURE_REQUEST, MAGIC_SERVER_PICTURE_RESPONSE,        kAnyBody,            Access::LoggedIn },
+            { MAGIC_EXPRESSION_RENAME,      MAGIC_EXPRESSION_RENAME_RESPONSE,     kAnyBody,            Access::LoggedIn },
+            { MAGIC_EXPRESSION_DELETE,      MAGIC_EXPRESSION_DELETE_RESPONSE,     kAnyBody,            Access::LoggedIn },
+            // A resume token; a channel id; a presence; an invite pause.
+            { MAGIC_INVITE_PAUSE,           MAGIC_INVITE_PAUSE_RESPONSE,          4 * KiB,             Access::LoggedIn },
+            { MAGIC_INVITE_PAUSE_GET,       MAGIC_INVITE_PAUSE_GET_RESPONSE,      4 * KiB,             Access::LoggedIn },
+            { MAGIC_INVITE_LIST,            MAGIC_INVITE_LIST_RESPONSE,           4 * KiB,             Access::LoggedIn },
+            { MAGIC_INVITE_REVOKE,          MAGIC_INVITE_REVOKE_RESPONSE,         4 * KiB,             Access::LoggedIn },
+            // The server's picture: a GIF of up to 1 MiB and its first frame, as base64, with a name and a line.
+            { MAGIC_SERVER_PROFILE_UPDATE,  MAGIC_SERVER_PROFILE_UPDATE_RESPONSE, kLargestRequestBody, Access::LoggedIn },
+            // A sticker of up to 512 KiB, in base64, and its name.
+            { MAGIC_EXPRESSION_ADD,         MAGIC_EXPRESSION_ADD_RESPONSE,        1024 * KiB,          Access::LoggedIn },
+        };
 
         /**
          * @brief Applies one role change: create, update, delete or reorder.
@@ -112,9 +131,6 @@ namespace synapsys::controller {
          * @param ctx The server's shared state and services.
          */
         static void announceRoleChange(ServerContext& ctx);
-
-    private:
-        ServerContext& ctx;
     };
 
 }

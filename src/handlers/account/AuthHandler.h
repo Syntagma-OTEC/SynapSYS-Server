@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <QJsonObject>
 #include <QString>
@@ -29,13 +29,26 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Handles account entry and account self-service. */
-    class AuthHandler {
+    class AuthHandler : public FramesOf<AuthHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit AuthHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
+            { MAGIC_REGISTER,           MAGIC_REGISTER_RESPONSE,           16 * KiB, Access::PreLogin },
+            { MAGIC_LOGIN_SALT,         MAGIC_LOGIN_SALT_RESPONSE,         16 * KiB, Access::PreLogin },
+            // Eight verifiers with their code and keyring wraps (48 KiB of base64), a recovery key, the password.
+            { MAGIC_BACKUP_REGENERATE,  MAGIC_BACKUP_REGENERATE_RESPONSE,  96 * KiB, Access::DuringPasswordChange },
+            { MAGIC_RECOVERY_PROVISION, MAGIC_RECOVERY_PROVISION_RESPONSE, 96 * KiB, Access::LoggedIn },
+            // Two credentials and a flag.
+            { MAGIC_APOPTOSIS_SET,      MAGIC_APOPTOSIS_SET_RESPONSE,      4 * KiB,  Access::LoggedIn },
+            { MAGIC_APOPTOSIS_REMOVE,   MAGIC_APOPTOSIS_REMOVE_RESPONSE,   4 * KiB,  Access::LoggedIn },
+            { MAGIC_AVATAR_REQUEST,     0,                                 kAnyBody, Access::LoggedIn },
+        };
 
         /**
          * @brief Tells a client what to derive a login credential with.
@@ -232,7 +245,6 @@ namespace synapsys::controller {
         int sessionsOf(uint64_t userId) const;
 
         /** @brief Shared server context: state, user DB, message handler, services. */
-        ServerContext& ctx;
 
         /** @brief Hashes accepted in one MAGIC_AVATAR_REQUEST. */
         static constexpr int kMaxAvatarRequest = 64;

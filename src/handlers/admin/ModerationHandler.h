@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -24,13 +24,17 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Applies promote / demote / kick / ban / unban / delete. */
-    class ModerationHandler {
+    class ModerationHandler : public FramesOf<ModerationHandler> {
     public:
         /**
          * @brief Constructs the handler.
          * @param context Shared server state, databases and services.
          */
-        explicit ModerationHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_USER_MGMT_ACTION, MAGIC_USER_MGMT_ACTION_RESPONSE, kAnyBody, Access::LoggedIn },
+        };
 
         /**
          * @brief Validates and applies a user-management action.
@@ -45,7 +49,6 @@ namespace synapsys::controller {
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
-        ServerContext& ctx;
     };
 
 }

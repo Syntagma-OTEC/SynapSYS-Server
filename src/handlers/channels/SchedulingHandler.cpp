@@ -50,13 +50,13 @@ namespace {
     }
 
     /** @brief A poll as one account finds it: the poll, and what it may do in its channel. */
-    struct Access {
+    struct PollAccess {
         std::optional<sc::PollInfo> poll;
         quint64 perms = 0;
     };
 
-    Access accessTo(ServerContext& ctx, uint64_t pollId, uint64_t userId) {
-        Access a;
+    PollAccess accessTo(ServerContext& ctx, uint64_t pollId, uint64_t userId) {
+        PollAccess a;
         a.poll = ctx.messageController.poll(pollId);
         if (!a.poll || !isScheduling(ctx, a.poll->channelId)) {
             a.poll.reset();
@@ -67,8 +67,6 @@ namespace {
         return a;
     }
 }
-
-SchedulingHandler::SchedulingHandler(ServerContext& context) : ctx(context) {}
 
 void SchedulingHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_GET_RESPONSE)) return;
@@ -225,7 +223,7 @@ void SchedulingHandler::handleAnswer(const std::string& message, SocketType clie
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_ANSWER_RESPONSE)) return;
-    const Access access = accessTo(ctx, pollId, userId);
+    const PollAccess access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
 
@@ -255,7 +253,7 @@ void SchedulingHandler::handleClose(const std::string& message, SocketType clien
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
-    const Access access = accessTo(ctx, pollId, userId);
+    const PollAccess access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
 
@@ -288,7 +286,7 @@ void SchedulingHandler::handleRemind(const std::string& message, SocketType clie
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
-    const Access access = accessTo(ctx, pollId, userId);
+    const PollAccess access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
 

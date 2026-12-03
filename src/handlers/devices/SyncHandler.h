@@ -25,7 +25,7 @@
 #pragma once
 
 #include "src/store/sql/SyncStore.h"
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <QStringList>
 
@@ -38,9 +38,24 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_SYNC_APPEND, _READ, _COMPACT_BEGIN, _COMPACT_COMMIT, _SET_ENABLED, _PEER_OFFER, _PEER_MSG and _PEER_END. */
-    class SyncHandler {
+    class SyncHandler : public FramesOf<SyncHandler> {
     public:
         explicit SyncHandler(ServerContext& context);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Sync log entries: up to 2.75 MiB sealed, in base64 beside their tags and pins.
+            { MAGIC_SYNC_APPEND,         MAGIC_SYNC_APPEND_RESPONSE,         kLargestRequestBody, Access::LoggedIn },
+            // A sequence number and a count; nothing; a flag; a device id; a pair id and a reason.
+            { MAGIC_SYNC_READ,           MAGIC_SYNC_READ_RESPONSE,           4 * KiB,             Access::LoggedIn },
+            { MAGIC_SYNC_COMPACT_BEGIN,  MAGIC_SYNC_COMPACT_BEGIN_RESPONSE,  4 * KiB,             Access::LoggedIn },
+            { MAGIC_SYNC_SET_ENABLED,    MAGIC_SYNC_SET_ENABLED_RESPONSE,    4 * KiB,             Access::LoggedIn },
+            { MAGIC_SYNC_PEER_OFFER,     MAGIC_SYNC_PEER_OFFER_RESPONSE,     4 * KiB,             Access::LoggedIn },
+            { MAGIC_SYNC_PEER_END,       0,                                  4 * KiB,             Access::LoggedIn },
+            // A compaction's commit: up to 16,384 page numbers and as many attachment ids to let go of.
+            { MAGIC_SYNC_COMPACT_COMMIT, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE, 1024 * KiB,          Access::LoggedIn },
+            // One catch-up payload: 256 KiB, in base64, and its pair id.
+            { MAGIC_SYNC_PEER_MSG,       0,                                  352 * KiB,           Access::LoggedIn },
+        };
 
         /**
          * @brief Appends entries to the account's log; the account's other devices are told within a second.
@@ -116,7 +131,6 @@ namespace synapsys::controller {
         /** @brief Whether the connection's device is in the account's list now, not only when it said hello. */
         bool stillListed(uint64_t userId, const QString& deviceId);
 
-        ServerContext& ctx;
         sync::SyncStore store_;
     };
 

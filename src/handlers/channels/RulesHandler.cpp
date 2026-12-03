@@ -20,8 +20,6 @@ namespace {
     using synapsys::json::idFrom;
 }
 
-RulesHandler::RulesHandler(ServerContext& context) : ctx(context) {}
-
 void RulesHandler::handleGet(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
 

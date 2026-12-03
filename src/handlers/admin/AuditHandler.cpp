@@ -145,9 +145,6 @@ namespace {
     }
 }
 
-AuditHandler::AuditHandler(ServerContext& context)
-    : ctx(context) {}
-
 void AuditHandler::handleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
 

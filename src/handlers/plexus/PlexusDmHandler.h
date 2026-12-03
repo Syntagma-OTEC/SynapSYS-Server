@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 #include "src/plexus/dm/PlexusDm.h"
 
 #include <QJsonObject>
@@ -34,9 +34,18 @@ namespace synapsys::controller {
     inline constexpr quint32 kPlexusTestDmTtlResponse = 0x101C00F2;
 
     /** @brief One connection's cross-server DM frames. */
-    class PlexusDmHandler {
+    class PlexusDmHandler : public FramesOf<PlexusDmHandler> {
     public:
-        explicit PlexusDmHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A server and up to 100 ids; a server, a person and a flag.
+            { MAGIC_PLEXUS_PROFILES_FETCH, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 8 * KiB, Access::LoggedIn },
+            // Nothing; a server, a name and a size; a word (cross-server DMs).
+            { MAGIC_PLEXUS_PEERS_FETCH,    MAGIC_PLEXUS_PEERS_FETCH_RESPONSE,    4 * KiB, Access::LoggedIn },
+            { MAGIC_PLEXUS_DM_LOOKUP,      MAGIC_PLEXUS_DM_LOOKUP_RESPONSE,      4 * KiB, Access::LoggedIn },
+            { MAGIC_PLEXUS_REQUESTS_SET,   MAGIC_PLEXUS_REQUESTS_SET_RESPONSE,   4 * KiB, Access::LoggedIn },
+        };
 
         /** @return Whether @p magic is one of the DM frames that take a remote form. */
         static bool takesRemote(quint32 magic);
@@ -82,8 +91,6 @@ namespace synapsys::controller {
         void end(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void send(const QJsonObject& request, bool edit, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-        ServerContext& ctx;
     };
 
     /** @brief What plexus/dm/PlexusDm needs of the connections and the audit log: the server's wiring passes it in. */

@@ -72,8 +72,6 @@ namespace {
     }
 }
 
-CallHandler::CallHandler(ServerContext& context) : ctx(context) {}
-
 void CallHandler::handleTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_TICKET_RESPONSE)) return;
 

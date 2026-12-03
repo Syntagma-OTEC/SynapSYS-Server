@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "src/app/ServerContext.h"
+#include "src/handlers/base/FrameHandler.h"
 
 #include <string>
 
@@ -26,9 +26,17 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_POST_SCHEDULE, MAGIC_POST_SCHEDULED and MAGIC_POST_SCHEDULE_CANCEL. */
-    class PostScheduleHandler {
+    class PostScheduleHandler : public FramesOf<PostScheduleHandler> {
     public:
-        explicit PostScheduleHandler(ServerContext& context);
+        using FramesOf::FramesOf;
+
+        static constexpr FrameSpec kFrames[] = {
+            // A post's copies, each sealed as a message at its longest, with their covers and roles.
+            { MAGIC_POST_SCHEDULE,        MAGIC_POST_SCHEDULE_RESPONSE,        320 * KiB, Access::LoggedIn },
+            // Ids, a version, an index, a flag.
+            { MAGIC_POST_SCHEDULED,       MAGIC_POST_SCHEDULED_RESPONSE,       4 * KiB,   Access::LoggedIn },
+            { MAGIC_POST_SCHEDULE_CANCEL, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 4 * KiB,   Access::LoggedIn },
+        };
 
         /** @brief A post set for later, in one channel or several; or one waiting, changed. */
         void handleSchedule(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -38,9 +46,6 @@ namespace synapsys::controller {
 
         /** @brief A waiting post cancelled, every copy of it. */
         void handleCancel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-    private:
-        ServerContext& ctx;
     };
 
     /** @brief Sets up every waiting post to go out at its time. Call once the server is ready. */

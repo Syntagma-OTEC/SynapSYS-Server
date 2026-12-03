@@ -259,9 +259,6 @@ namespace {
     }
 }
 
-DeviceLinkHandler::DeviceLinkHandler(ServerContext& context)
-    : ctx(context) {}
-
 void DeviceLinkHandler::handleWait(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_WAIT_RESPONSE)) return;
 

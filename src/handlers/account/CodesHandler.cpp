@@ -14,9 +14,6 @@ namespace synapsys::controller {
 using model::DeviceState;
 using services::UserDatabase;
 
-CodesHandler::CodesHandler(ServerContext& context)
-    : ctx(context) {}
-
 ListStanding listStanding(ServerContext& ctx, const Client& client) {
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(static_cast<uint64_t>(client.user.userId()));
 
