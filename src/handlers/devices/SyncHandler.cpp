@@ -9,7 +9,6 @@
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
@@ -240,7 +239,7 @@ namespace {
                 const auto it = ctx.state.channels.find(side.socket);
                 return it != ctx.state.channels.end() && it->second == channel;
             };
-            if (!alive(asker) || !alive(giver)) return QStringLiteral("OFFLINE");
+            if (!alive(asker) || !alive(giver)) return text(ErrorCode::Offline);
 
             // One per two devices, whichever asked.
             for (auto it = pairs_.begin(); it != pairs_.end();) {
@@ -258,7 +257,7 @@ namespace {
                 if (p.userId == userId) ++ofAccount;
             if (ofAccount >= sync::kMaxPairsPerAccount || countOf(asker.socket) >= sync::kMaxPairsPerConnection
                 || countOf(giver.socket) >= sync::kMaxPairsPerConnection)
-                return QStringLiteral("TOO_MANY_PAIRS");
+                return text(ErrorCode::TooManyPairs);
 
             QByteArray bytes(16, '\0');
             randombytes_buf(bytes.data(), static_cast<size_t>(bytes.size()));
@@ -303,7 +302,7 @@ namespace {
             // An acknowledgement frees what the other side sent: never more than it has waiting.
             if (ack > 0) {
                 if (ack > pair.inFlight[1 - mine]) {
-                    endLocked(it, QStringLiteral("FLOW_CONTROL"), out);
+                    endLocked(it, text(ErrorCode::FlowControl), out);
                     return out;
                 }
                 pair.inFlight[1 - mine] -= ack;
@@ -313,11 +312,11 @@ namespace {
             if (!payload.isEmpty()) {
                 // Only so much on the way at once, and only so much in all.
                 if (pair.inFlight[mine] >= sync::kPeerWindow) {
-                    endLocked(it, QStringLiteral("FLOW_CONTROL"), out);
+                    endLocked(it, text(ErrorCode::FlowControl), out);
                     return out;
                 }
                 if (pair.bytes + static_cast<quint64>(decoded) > sync::kPeerMaxBytes) {
-                    endLocked(it, QStringLiteral("TOO_LARGE"), out);
+                    endLocked(it, text(ErrorCode::TooLarge), out);
                     return out;
                 }
 
@@ -425,12 +424,12 @@ namespace {
     QJsonObject resultJson(const EntryResult& r) {
         switch (r.code) {
             case EntryResult::Code::Stored:       return { {"seq", r.seq} };
-            case EntryResult::Code::Exists:       return { {"error", "EXISTS"} };
-            case EntryResult::Code::LogFull:      return { {"error", "LOG_FULL"} };
-            case EntryResult::Code::Disabled:     return { {"error", "DISABLED"} };
-            case EntryResult::Code::NoCompaction: return { {"error", "NO_COMPACTION"} };
+            case EntryResult::Code::Exists:       return { {"error", text(ErrorCode::Exists)} };
+            case EntryResult::Code::LogFull:      return { {"error", text(ErrorCode::LogFull)} };
+            case EntryResult::Code::Disabled:     return { {"error", text(ErrorCode::Disabled)} };
+            case EntryResult::Code::NoCompaction: return { {"error", text(ErrorCode::NoCompaction)} };
         }
-        return { {"error", "INVALID_FORMAT"} };
+        return { {"error", text(ErrorCode::InvalidFormat)} };
     }
 }
 
@@ -442,39 +441,32 @@ bool SyncHandler::stillListed(uint64_t userId, const QString& deviceId) {
     return list.found && list.devices.contains(deviceId);
 }
 
-void SyncHandler::handleAppend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_APPEND_RESPONSE)) return;
+void SyncHandler::handleAppend(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const QString deviceId = client.deviceId;
-    const auto refuse = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_APPEND_RESPONSE, 1, {{"error", error}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+    const QString deviceId = r.client.deviceId;
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     // Per device: so many frames, as a file's chunks, and so many bytes.
-    const QString budgetKey = QStringLiteral("syncw:%1:%2").arg(userId).arg(deviceId);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Transfer], budgetKey, clientSocket, secureLayer, MAGIC_SYNC_APPEND_RESPONSE)) return;
+    const QString budgetKey = QStringLiteral("syncw:%1:%2").arg(QString::number(r.userId), deviceId);
+    if (!r.budget(ctx.services.limiters[app::Limit::Transfer], budgetKey)) return;
 
     // Read whole first: a frame that does not read is refused whole, an entry that does not on its own.
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     QVector<sync::EntryIn> entries;
-    if (!sync::parseAppend(obj, &entries).isEmpty()) return refuse(QStringLiteral("INVALID_FORMAT"));
+    if (!sync::parseAppend(r.body, &entries).isEmpty()) return r.fail(ErrorCode::InvalidFormat);
 
     qint64 bytes = 0;
     for (const sync::EntryIn& e : entries) bytes += e.blob.size();
-    if (const int wait = AppendBudgets::instance().take(budgetKey, bytes, nowMs()); wait > 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_APPEND_RESPONSE, 1, {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", wait}});
-        return;
-    }
+    if (const int wait = AppendBudgets::instance().take(budgetKey, bytes, nowMs()); wait > 0)
+        return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", wait}});
 
     // From here to the release, the account's pins are this append's alone: MongoDB and SQL stay in step.
-    auto pinLock = lockSyncPins(userId);
+    auto pinLock = lockSyncPins(r.userId);
 
     // A device removed since its hello writes nothing.
-    if (!stillListed(userId, deviceId)) {
+    if (!stillListed(r.userId, deviceId)) {
         pinLock.unlock();
-        return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+        return r.fail(ErrorCode::DeviceNotLinked);
     }
 
     // The files a message entry asks to keep: only DM files the account sent or received, kept
@@ -494,8 +486,8 @@ void SyncHandler::handleAppend(const std::string& message, SocketType clientSock
             const auto record = files.find(id);
             const sync::AttachmentFacts facts{ record.has_value(), record && record->dm, record ? record->owner : 0,
                                                record ? record->recipient : 0 };
-            if (sync::mayPin(facts, userId)) {
-                const services::PinResult result = files.pinForAccount(id, userId);
+            if (sync::mayPin(facts, r.userId)) {
+                const services::PinResult result = files.pinForAccount(id, r.userId);
                 state.ok = result != services::PinResult::Gone;
                 state.added = result == services::PinResult::Added;
                 state.size = record->size;
@@ -524,74 +516,67 @@ void SyncHandler::handleAppend(const std::string& message, SocketType clientSock
         toStore << s;
     }
 
-    const sync::AppendResult result = store_.append(userId, deviceId, toStore, maxSyncLogBytes(), nowMs());
+    const sync::AppendResult result = store_.append(r.userId, deviceId, toStore, maxSyncLogBytes(), nowMs());
 
     // What the log did not take is let go of again, unless it holds it after all; what it took and MongoDB
     // did not hold yet is held.
     QSet<QString> taken;
-    for (const EntryResult& r : result.results) {
-        for (const QString& id : r.pinned) taken.insert(id);
-        for (const QString& id : r.kept) taken.insert(id);
+    for (const EntryResult& one : result.results) {
+        for (const QString& id : one.pinned) taken.insert(id);
+        for (const QString& id : one.kept) taken.insert(id);
     }
     QStringList release;
     for (auto it = pins.constBegin(); it != pins.constEnd(); ++it)
         if (it->added && !taken.contains(it.key())) release << it.key();
     if (result.ok) {
-        for (const EntryResult& r : result.results)
-            for (const QString& id : r.pinned)
-                if (!pins.value(id).added) files.pinForAccount(id, userId);
+        for (const EntryResult& one : result.results)
+            for (const QString& id : one.pinned)
+                if (!pins.value(id).added) files.pinForAccount(id, r.userId);
         release << result.unpinned;
     }
-    releaseSyncPins(ctx, userId, release);
+    releaseSyncPins(ctx, r.userId, release);
     pinLock.unlock();
 
-    if (!result.ok) return refuse(QStringLiteral("SERVER_ERROR"));
+    if (!result.ok) return r.fail(ErrorCode::ServerError);
 
     QJsonArray results;
     qint64 lastSeq = 0;
     for (qsizetype i = 0; i < entries.size(); ++i) {
         if (stored[i] < 0) {
-            results.append(QJsonObject{ {"error", "INVALID_FORMAT"} });
+            results.append(QJsonObject{ {"error", text(ErrorCode::InvalidFormat)} });
             continue;
         }
-        const EntryResult& r = result.results[stored[i]];
-        QJsonObject one = resultJson(r);
-        if (r.code == EntryResult::Code::Stored) {
+        const EntryResult& entry = result.results[stored[i]];
+        QJsonObject one = resultJson(entry);
+        if (entry.code == EntryResult::Code::Stored) {
             // A compaction's page is nobody's to read before its commit, which tells the others then.
-            if (entries[i].kind != Kind::Snapshot) lastSeq = std::max(lastSeq, r.seq);
+            if (entries[i].kind != Kind::Snapshot) lastSeq = std::max(lastSeq, entry.seq);
             if (const auto m = missing.constFind(static_cast<int>(i)); m != missing.constEnd())
                 one["missing"] = QJsonArray::fromStringList(*m);
         }
         results.append(one);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_APPEND_RESPONSE, 0,
-                            {{"status", "success"}, {"results", results}, {"used", result.used}, {"cap", maxSyncLogBytes()},
-                             {"enabled", result.enabled}});
+    r.ok({{"status", "success"}, {"results", results}, {"used", result.used}, {"cap", maxSyncLogBytes()},
+          {"enabled", result.enabled}});
 
-    if (lastSeq > 0) AppendedPush::instance().note(ctx, userId, deviceId, lastSeq);
+    if (lastSeq > 0) AppendedPush::instance().note(ctx, r.userId, deviceId, lastSeq);
 }
 
-void SyncHandler::handleRead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_READ_RESPONSE)) return;
+void SyncHandler::handleRead(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const auto refuse = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_READ_RESPONSE, 1, {{"error", error}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
+    const QString budgetKey = QStringLiteral("syncr:%1:%2").arg(QString::number(r.userId), r.client.deviceId);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query], budgetKey)) return;
 
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("syncr:%1:%2").arg(userId).arg(client.deviceId), clientSocket,
-                       secureLayer, MAGIC_SYNC_READ_RESPONSE)) return;
+    const auto after = r.body.contains("after") ? sync::seqIn(r.body.value("after")) : std::optional<qint64>(0);
+    const auto max = r.body.contains("max") ? devices::unsignedInCastFirst(r.body.value("max"), sync::kMaxReadEntries)
+                                            : std::optional<quint32>(sync::kMaxReadEntries);
+    if (!after || !max || *max == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const auto after = obj.contains("after") ? sync::seqIn(obj.value("after")) : std::optional<qint64>(0);
-    const auto max = obj.contains("max") ? devices::unsignedInCastFirst(obj.value("max"), sync::kMaxReadEntries)
-                                         : std::optional<quint32>(sync::kMaxReadEntries);
-    if (!after || !max || *max == 0) return refuse("INVALID_FORMAT");
-
-    const sync::ReadResult page = store_.read(userId, *after, static_cast<int>(*max));
-    if (!page.ok) return refuse("SERVER_ERROR");
+    const sync::ReadResult page = store_.read(r.userId, *after, static_cast<int>(*max));
+    if (!page.ok) return r.fail(ErrorCode::ServerError);
 
     QJsonArray entries;
     for (const sync::ReadEntry& e : page.entries)
@@ -599,175 +584,137 @@ void SyncHandler::handleRead(const std::string& message, SocketType clientSocket
                                     {"tag", QString::fromLatin1(e.tag.toBase64())}, {"kind", e.kind},
                                     {"blob", QString::fromLatin1(e.sealed.toBase64())}, {"device", e.device} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_READ_RESPONSE, 0,
-                            {{"status", "success"}, {"entries", entries}, {"more", page.more}, {"upto", page.upto},
-                             {"used", page.used}, {"cap", maxSyncLogBytes()}, {"enabled", page.enabled}});
+    r.ok({{"status", "success"}, {"entries", entries}, {"more", page.more}, {"upto", page.upto},
+          {"used", page.used}, {"cap", maxSyncLogBytes()}, {"enabled", page.enabled}});
 }
 
-void SyncHandler::handleCompactBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    Q_UNUSED(message);
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_COMPACT_BEGIN_RESPONSE)) return;
+void SyncHandler::handleCompactBegin(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const auto refuse = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_COMPACT_BEGIN_RESPONSE, 1, {{"error", error}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(r.userId))) return;
+    if (!stillListed(r.userId, r.client.deviceId)) return r.fail(ErrorCode::DeviceNotLinked);
 
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
-                       MAGIC_SYNC_COMPACT_BEGIN_RESPONSE)) return;
-    if (!stillListed(userId, client.deviceId)) return refuse("DEVICE_NOT_LINKED");
+    const sync::BeginResult begun = store_.begin(r.userId, r.client.deviceId, nowMs());
+    if (!begun.ok) return r.fail(ErrorCode::ServerError);
+    if (!begun.error.isEmpty()) return r.fail(begun.error, {{"retryAfterSeconds", begun.retryAfterSeconds}});
 
-    const sync::BeginResult begun = store_.begin(userId, client.deviceId, nowMs());
-    if (!begun.ok) return refuse("SERVER_ERROR");
-    if (!begun.error.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_COMPACT_BEGIN_RESPONSE, 1,
-                                {{"error", begun.error}, {"retryAfterSeconds", begun.retryAfterSeconds}});
-        return;
-    }
-
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_COMPACT_BEGIN_RESPONSE, 0,
-                            {{"status", "success"}, {"compactionId", begun.compactionId},
-                             {"leaseSeconds", static_cast<int>(sync::kLeaseMs / 1000)}});
+    r.ok({{"status", "success"}, {"compactionId", begun.compactionId},
+          {"leaseSeconds", static_cast<int>(sync::kLeaseMs / 1000)}});
 }
 
-void SyncHandler::handleCompactCommit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE)) return;
+void SyncHandler::handleCompactCommit(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const auto refuse = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE, 1, {{"error", error}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(r.userId))) return;
 
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
-                       MAGIC_SYNC_COMPACT_COMMIT_RESPONSE)) return;
-
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     sync::Commit commit;
-    if (const QString error = sync::parseCommit(obj, &commit); !error.isEmpty()) return refuse(error);
-    if (!stillListed(userId, client.deviceId)) return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+    if (const QString error = sync::parseCommit(r.body, &commit); !error.isEmpty()) return r.fail(error);
+    if (!stillListed(r.userId, r.client.deviceId)) return r.fail(ErrorCode::DeviceNotLinked);
 
     // The files the fold dropped are the log's no more: let go of in the same turn of the account's pins.
     sync::CommitResult done;
     {
-        const auto pinLock = lockSyncPins(userId);
-        done = store_.commit(userId, client.deviceId, commit, nowMs());
-        if (done.ok && done.error.isEmpty()) releaseSyncPins(ctx, userId, done.unpinned);
+        const auto pinLock = lockSyncPins(r.userId);
+        done = store_.commit(r.userId, r.client.deviceId, commit, nowMs());
+        if (done.ok && done.error.isEmpty()) releaseSyncPins(ctx, r.userId, done.unpinned);
     }
-    if (!done.ok) return refuse(QStringLiteral("SERVER_ERROR"));
-    if (!done.error.isEmpty()) return refuse(done.error);
+    if (!done.ok) return r.fail(ErrorCode::ServerError);
+    if (!done.error.isEmpty()) return r.fail(done.error);
 
     QJsonArray pageSeqs;
     for (const qint64 seq : done.pageSeqs) pageSeqs.append(seq);
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE, 0,
-                            {{"status", "success"}, {"used", done.used}, {"cap", maxSyncLogBytes()}, {"deleted", done.deleted},
-                             {"unpinned", static_cast<int>(done.unpinned.size())}, {"pageSeqs", pageSeqs}});
+    r.ok({{"status", "success"}, {"used", done.used}, {"cap", maxSyncLogBytes()}, {"deleted", done.deleted},
+          {"unpinned", static_cast<int>(done.unpinned.size())}, {"pageSeqs", pageSeqs}});
 
     // The pages are readable from now on, under their new numbers: the others are told as of an append.
-    if (!done.pageSeqs.isEmpty()) AppendedPush::instance().note(ctx, userId, client.deviceId, done.pageSeqs.back());
+    if (!done.pageSeqs.isEmpty()) AppendedPush::instance().note(ctx, r.userId, r.client.deviceId, done.pageSeqs.back());
 }
 
-void SyncHandler::handleSetEnabled(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_SET_ENABLED_RESPONSE)) return;
+void SyncHandler::handleSetEnabled(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const auto refuse = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_SET_ENABLED_RESPONSE, 1, {{"error", error}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("syncswitch:%1").arg(r.userId))) return;
 
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("syncswitch:%1").arg(userId), clientSocket, secureLayer,
-                       MAGIC_SYNC_SET_ENABLED_RESPONSE)) return;
-
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    if (!obj.value("enabled").isBool()) return refuse("INVALID_FORMAT");
-    const bool enabled = obj.value("enabled").toBool();
-    if (!stillListed(userId, client.deviceId)) return refuse("DEVICE_NOT_LINKED");
+    if (!r.body.value("enabled").isBool()) return r.fail(ErrorCode::InvalidFormat);
+    const bool enabled = r.body.value("enabled").toBool();
+    if (!stillListed(r.userId, r.client.deviceId)) return r.fail(ErrorCode::DeviceNotLinked);
 
     // Off: the files the log kept are let go of, as the messages are, in the same turn of the account's pins.
     sync::SwitchResult set;
     {
-        const auto pinLock = lockSyncPins(userId);
-        set = store_.setEnabled(userId, enabled, nowMs());
-        if (set.ok) releaseSyncPins(ctx, userId, set.unpinned);
+        const auto pinLock = lockSyncPins(r.userId);
+        set = store_.setEnabled(r.userId, enabled, nowMs());
+        if (set.ok) releaseSyncPins(ctx, r.userId, set.unpinned);
     }
-    if (!set.ok) return refuse("SERVER_ERROR");
+    if (!set.ok) return r.fail(ErrorCode::ServerError);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_SET_ENABLED_RESPONSE, 0,
-                            {{"status", "success"}, {"enabled", set.enabled}, {"used", set.used}, {"cap", maxSyncLogBytes()}});
+    r.ok({{"status", "success"}, {"enabled", set.enabled}, {"used", set.used}, {"cap", maxSyncLogBytes()}});
 
     if (set.changed)
-        recordAudit(ctx, userId, set.enabled ? model::audit::SyncEnabled : model::audit::SyncDisabled, model::AuditTarget::User, userId);
+        recordAudit(ctx, r.userId, set.enabled ? model::audit::SyncEnabled : model::audit::SyncDisabled, model::AuditTarget::User, r.userId);
 }
 
-void SyncHandler::handlePeerOffer(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SYNC_PEER_OFFER_RESPONSE)) return;
+void SyncHandler::handlePeerOffer(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString to = obj.value("toDeviceId").toString();
+    const QString to = r.body.value("toDeviceId").toString();
 
     // Every answer names the device asked for, so the asker knows which of its offers it is.
     const QString named = sync::isHexId(to) ? to : QString();
-    const auto refuse = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_OFFER_RESPONSE, 1, {{"error", error}, {"toDeviceId", named}});
-    };
-    if (client.deviceState != DeviceState::Linked) return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
+    r.echo("toDeviceId", named);
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     // Thirty a minute per device.
-    const QString key = QStringLiteral("syncoffer:%1:%2").arg(userId).arg(client.deviceId);
+    const QString key = QStringLiteral("syncoffer:%1:%2").arg(QString::number(r.userId), r.client.deviceId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Prekey];
-    if (!limiter.take(key)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_OFFER_RESPONSE, 1,
-                                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, limiter.secondsUntilUnlocked(key))},
-                                 {"toDeviceId", named}});
-        return;
-    }
+    if (!limiter.take(key))
+        return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", std::max(1, limiter.secondsUntilUnlocked(key))}});
 
-    if (named.isEmpty()) return refuse(QStringLiteral("INVALID_FORMAT"));
+    if (named.isEmpty()) return r.fail(ErrorCode::InvalidFormat);
 
     // Both devices in the account's list now; the other one connected and linked.
-    const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(userId);
-    if (const QString error = sync::mayOffer(list.found ? list.devices : QStringList(), client.deviceId, to); !error.isEmpty())
-        return refuse(error);
+    const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(r.userId);
+    if (const QString error = sync::mayOffer(list.found ? list.devices : QStringList(), r.client.deviceId, to); !error.isEmpty())
+        return r.fail(error);
 
-    const auto [giverSocket, giverChannel] = linkedConnection(ctx, userId, to);
-    if (!giverChannel) return refuse(QStringLiteral("OFFLINE"));
+    const auto [giverSocket, giverChannel] = linkedConnection(ctx, r.userId, to);
+    if (!giverChannel) return r.fail(ErrorCode::Offline);
 
-    const Side asker{ clientSocket, channelFor(ctx, clientSocket), client.deviceId };
+    const Side asker{ r.socket, channelFor(ctx, r.socket), r.client.deviceId };
     const Side giver{ giverSocket, giverChannel, to };
     QString pairId;
     std::vector<Outgoing> out;
-    if (const QString error = PeerRelay::instance().offer(ctx, userId, asker, giver, &pairId, out); !error.isEmpty()) {
-        refuse(error);
+    if (const QString error = PeerRelay::instance().offer(ctx, r.userId, asker, giver, &pairId, out); !error.isEmpty()) {
+        r.fail(error);
         sendAll(out);
         return;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_OFFER_RESPONSE, 0,
-                            {{"status", "success"}, {"pairId", pairId}, {"toDeviceId", to}});
+    r.ok({{"status", "success"}, {"pairId", pairId}, {"toDeviceId", to}});
     sendAll(out);
 }
 
-void SyncHandler::handlePeerMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void SyncHandler::handlePeerMessage(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString pairId = sync::isHexId(obj.value("pairId").toString()) ? obj.value("pairId").toString() : QString();
-    const QString payload = obj.value("payload").toString();
-    const auto self = channelFor(ctx, clientSocket);
+    const QString pairId = sync::isHexId(r.body.value("pairId").toString()) ? r.body.value("pairId").toString() : QString();
+    const QString payload = r.body.value("payload").toString();
+    const auto self = channelFor(ctx, r.socket);
 
     // Anything malformed ends the pair it names, on both sides.
+    const QString invalid = text(ErrorCode::InvalidFormat);
     const auto malformed = [&] {
-        if (!pairId.isEmpty()) sendAll(PeerRelay::instance().endPair(pairId, clientSocket, self.get(), QStringLiteral("INVALID_FORMAT")));
-        secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", "INVALID_FORMAT"}});
+        if (!pairId.isEmpty()) sendAll(PeerRelay::instance().endPair(pairId, r.socket, self.get(), invalid));
+        r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", invalid}});
     };
     if (pairId.isEmpty()) return malformed();
 
     int ack = 0;
-    if (obj.contains("ack")) {
-        const auto n = devices::unsignedInCastFirst(obj.value("ack"), sync::kPeerWindow);
+    if (r.body.contains("ack")) {
+        const auto n = devices::unsignedInCastFirst(r.body.value("ack"), sync::kPeerWindow);
         if (!n || *n == 0) return malformed();
         ack = static_cast<int>(*n);
     }
@@ -778,13 +725,13 @@ void SyncHandler::handlePeerMessage(const std::string& message, SocketType clien
         decoded = decodedSize(payload);
 
         // The transfer's budget, as a link's: a refused payload is sent again later; its acknowledgement goes on.
-        const QString key = QStringLiteral("syncpeer:") + QString::number(client.user.userId());
+        const QString key = QStringLiteral("syncpeer:") + QString::number(r.userId);
         if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_MSG, 1,
-                {{"pairId", pairId}, {"error", "RATE_LIMITED"},
+            r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_MSG, 1,
+                {{"pairId", pairId}, {"error", text(ErrorCode::RateLimited)},
                  {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
-            if (ack > 0) sendAll(PeerRelay::instance().relay(pairId, clientSocket, self.get(), ack, QString(), 0, &notPaired));
+            if (ack > 0) sendAll(PeerRelay::instance().relay(pairId, r.socket, self.get(), ack, QString(), 0, &notPaired));
             return;
         }
     }
@@ -792,22 +739,21 @@ void SyncHandler::handlePeerMessage(const std::string& message, SocketType clien
     if (ack == 0 && payload.isEmpty()) return;
 
     bool notPaired = false;
-    const std::vector<Outgoing> out = PeerRelay::instance().relay(pairId, clientSocket, self.get(), ack, payload, decoded, &notPaired);
-    if (notPaired) secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", "NOT_PAIRED"}});
+    const std::vector<Outgoing> out = PeerRelay::instance().relay(pairId, r.socket, self.get(), ack, payload, decoded, &notPaired);
+    if (notPaired) r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", text(ErrorCode::NotPaired)}});
     sendAll(out);
 }
 
-void SyncHandler::handlePeerEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void SyncHandler::handlePeerEnd(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Quietly over budget: an ending nobody answers, which the next one repeats.
-    const QString key = QStringLiteral("syncpeerend:") + QString::number(client.user.userId());
+    const QString key = QStringLiteral("syncpeerend:") + QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Chat].take(key)) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString pairId = obj.value("pairId").toString();
+    const QString pairId = r.body.value("pairId").toString();
     if (!sync::isHexId(pairId)) return;
-    sendAll(PeerRelay::instance().endPair(pairId, clientSocket, channelFor(ctx, clientSocket).get(), sync::reasonIn(obj.value("reason"))));
+    sendAll(PeerRelay::instance().endPair(pairId, r.socket, channelFor(ctx, r.socket).get(), sync::reasonIn(r.body.value("reason"))));
 }
 
 void syncConnectionClosed(SocketType socket) {

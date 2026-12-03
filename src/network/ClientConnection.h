@@ -32,6 +32,7 @@
 #include "src/shared/SecureLayer.h"
 #include "src/handlers/chat/AttachmentHandler.h"
 #include "src/handlers/admin/AuditHandler.h"
+#include "src/handlers/account/AccountHandler.h"
 #include "src/handlers/account/AuthHandler.h"
 #include "src/handlers/chat/ChatHandler.h"
 #include "src/handlers/dm/DMHandler.h"
@@ -299,10 +300,10 @@ private:
      * @param messageStr Decrypted request body.
      * @param resume true for MAGIC_LOGIN_RESUME, false for MAGIC_LOGIN.
      */
-    void handleLoginCommand(const std::string& messageStr, bool resume);
+    void handleLoginCommand(ClientRequest& r, bool resume);
 
     /** @brief Applies a profile update, then rebroadcasts the roster so everyone else's copy of this user catches up. */
-    void handleUpdateCommand(const std::string& messageStr);
+    void handleUpdateCommand(ClientRequest& r);
 
     /**
      * @brief Takes the presence this account chose, or whether this session is away.
@@ -326,7 +327,7 @@ private:
      * @return false once the account is gone: the connection is then ended,
      *         after the answer has had a moment to leave.
      */
-    bool handleAccountDeleteCommand(const std::string& messageStr);
+    bool handleAccountDeleteCommand(ClientRequest& r);
 
     /**
      * @brief Logs the session out: ends the chain of resume tokens it logged in on.
@@ -339,7 +340,7 @@ private:
     bool handleLogoutCommand();
 
     /** @brief A device names itself (hello) or publishes the account's list; its mailbox goes out once it is known. */
-    void handleDeviceNamed(const std::string& messageStr, bool publish);
+    void handleDeviceNamed(ClientRequest& r, bool publish);
 
     /** @brief The most any frame may declare once logged in: the largest request, padded. */
     static constexpr quint32 kLargestFrame = kLargestRequestBody + network::frame::kPadQuantum;
@@ -382,6 +383,7 @@ private:
     // on another.
     AttachmentHandler attachments_;
     AuditHandler audit_;
+    AccountHandler account_;
     AuthHandler auth_;
     ChatHandler chat_;
     DMHandler dm_;

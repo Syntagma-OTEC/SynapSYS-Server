@@ -30,33 +30,14 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Spends one backup code to open its wrap, for a device signed in with the password.
-         *
-         * From a device that is not linked (a linked one is refused before
-         * anything is counted). Counted like a recovery, per address and per
-         * account, whatever comes of it.
-         *
-         * @param message {verifier}.
-         */
-        void handleOpen(const std::string& message, SocketType clientSocket, Client& client, const QString& peerIp,
-                        SecureLayer* secureLayer);
+        /** @brief Spends one backup code ({verifier}) to open its wrap; only from a device not linked, counted like a recovery per address and account. */
+        void handleOpen(ClientRequest& r);
 
-        /**
-         * @brief Gives the current set of codes its wraps, once; from a linked device.
-         *
-         * Only to the set the device made: the set id it names (setIdOf()
-         * over its own verifiers' digests) must be the one on file.
-         *
-         * @param message {setId, wraps: [{salt, blob}] x8, keyring: {version, blob}}.
-         */
-        void handleWrapsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Gives the current code set its wraps once ({setId, wraps x8, keyring}); from a linked device, only to the set it made (setIdOf()). */
+        void handleWrapsSet(ClientRequest& r);
 
-        /**
-         * @brief Replaces the keyring wrap with a newer version; from a linked device.
-         * @param message {version, blob}.
-         */
-        void handleKeyringSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Replaces the keyring wrap ({version, blob}) with a newer version; from a linked device. */
+        void handleKeyringSet(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A backup-code verifier.

@@ -5,7 +5,6 @@
 #include "src/security/integrity/KeyLog.h"
 
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 
 #include <cmath>
@@ -26,65 +25,42 @@ namespace {
     }
 
     /** @brief The account's one budget for both frames: the queries' refilling one, under a key of its own. */
-    QString budgetKey(Client& client) {
-        return QStringLiteral("keylog:") + QString::number(client.user.userId());
+    bool spendBudget(ClientRequest& r) {
+        return r.budget(r.ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(r.userId));
     }
 }
 
-void KeyLogHandler::handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
+void KeyLogHandler::handleHead(ClientRequest& r) {
+    if (!r.loggedIn() || !spendBudget(r)) return;
 
     // Nothing to ask: an empty object, and nothing else.
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (!doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidFormat);
 
     const services::KeyLog::Head head = ctx.keyLog ? ctx.keyLog->latestHead() : services::KeyLog::Head{};
-    if (head.size == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 1, {{"error", "NO_HEAD"}});
-        return;
-    }
+    if (head.size == 0) return r.fail(ErrorCode::NoHead);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 0, {{"status", "success"}, {"sth", head.toJson()}});
+    r.ok({{"status", "success"}, {"sth", head.toJson()}});
 }
 
-void KeyLogHandler::handleConsistency(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
+void KeyLogHandler::handleConsistency(ClientRequest& r) {
+    if (!r.loggedIn() || !spendBudget(r)) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const auto from = sizeIn(obj.value("from"));
-    const auto to = sizeIn(obj.value("to"));
-    if (!from || !to || *from >= *to) {
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    const auto from = sizeIn(r.body.value("from"));
+    const auto to = sizeIn(r.body.value("to"));
+    if (!from || !to || *from >= *to) return r.fail(ErrorCode::InvalidFormat);
 
     // Only between heads the server signed: up to the latest.
-    QJsonObject sizes{ {"from", static_cast<qint64>(*from)}, {"to", static_cast<qint64>(*to)} };
+    r.echo("from", static_cast<qint64>(*from));
+    r.echo("to", static_cast<qint64>(*to));
     const uint64_t latest = ctx.keyLog ? ctx.keyLog->latestHead().size : 0;
-    if (*to > latest) {
-        sizes["error"] = "OUT_OF_RANGE";
-        sizes["size"] = static_cast<qint64>(latest);
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 1, sizes);
-        return;
-    }
+    if (*to > latest) return r.fail(ErrorCode::OutOfRange, { {"size", static_cast<qint64>(latest)} });
 
     const auto proof = ctx.keyLog->consistency(*from, *to);
-    if (!proof) {
-        sizes["error"] = "SERVER_ERROR";
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 1, sizes);
-        return;
-    }
+    if (!proof) return r.fail(ErrorCode::ServerError);
 
     QJsonArray hashes;
     for (const QByteArray& h : *proof) hashes.append(QString::fromLatin1(h.toBase64()));
-    sizes["status"] = "success";
-    sizes["proof"] = hashes;
-    secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 0, sizes);
+    r.ok({ {"status", "success"}, {"from", static_cast<qint64>(*from)}, {"to", static_cast<qint64>(*to)}, {"proof", hashes} });
 }
 
 } // namespace synapsys::controller

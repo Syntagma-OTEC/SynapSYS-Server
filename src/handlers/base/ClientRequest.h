@@ -5,6 +5,7 @@
 #include "src/handlers/base/FrameTable.h"
 #include "src/services/RateLimiter.h"
 
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
@@ -20,8 +21,10 @@ namespace synapsys::controller {
         model::Client& client;
         SecureLayer* layer;
         quint32 response;
-        uint64_t userId;   ///< The signed-in account; 0 before login.
+        const QString& peerIp;
+        uint64_t userId;   ///< The signed-in account when the request came; 0 before login.
         const QJsonObject body;  ///< Parsed once; empty for a body that is not an object.
+        const bool wellFormed;   ///< Whether the body was a JSON object.
 
         /** @brief Refuses a request from a connection not signed in (NOT_CONNECTED). @return Whether it is signed in. */
         bool loggedIn();
@@ -35,6 +38,8 @@ namespace synapsys::controller {
         /** @brief Refuses with @p code (or a code a service gave, as given), the echo fields and any @p extra; the echo wins a clash. */
         void fail(ErrorCode code, QJsonObject extra = {}) { fail(text(code), std::move(extra)); }
         void fail(const QString& code, QJsonObject extra = {});
+        /** @brief Refuses a request that cannot be read, on status 3 as login and registration answer one. */
+        void malformed(ErrorCode code);
 
         void ok(const QJsonObject& payload);
 
@@ -43,6 +48,7 @@ namespace synapsys::controller {
         bool budget(services::RateLimiter& limiter, const QString& key);
 
     private:
+        ClientRequest(const Request& request, const QJsonDocument& parsed);
         QJsonObject echo_;
     };
 

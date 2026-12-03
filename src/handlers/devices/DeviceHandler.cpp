@@ -12,7 +12,6 @@
 
 #include <QDateTime>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
@@ -43,8 +42,8 @@ namespace {
     /** @brief BLOCKED_BY_YOU, BLOCKED, or empty: as for a prekey bundle. */
     QString blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
         switch (ctx.services.blocks.between(from, to)) {
-            case services::BlockList::Between::First:  return QStringLiteral("BLOCKED_BY_YOU");
-            case services::BlockList::Between::Second: return QStringLiteral("BLOCKED");
+            case services::BlockList::Between::First:  return text(ErrorCode::BlockedByYou);
+            case services::BlockList::Between::Second: return text(ErrorCode::Blocked);
             case services::BlockList::Between::None:   break;
         }
         return {};
@@ -59,61 +58,58 @@ namespace {
     using synapsys::json::accountIn;
 }
 
-bool DeviceHandler::handleHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DEVICE_HELLO_RESPONSE)) return false;
+bool DeviceHandler::handleHello(ClientRequest& r) {
+    if (!r.loggedIn()) return false;
 
     // Past the budget nothing is spent: the answer hands back the nonce still
     // held, which the hello sent again later signs.
-    const QString budgetKey = QStringLiteral("hello:") + QString::number(client.user.userId());
+    const QString budgetKey = QStringLiteral("hello:") + QString::number(r.userId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Query];
     if (!limiter.take(budgetKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
-                                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)},
-                                 {"deviceNonce", QString::fromLatin1(client.deviceNonce.toBase64())}});
+        r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)},
+                                        {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
         return false;
     }
 
     // The nonce this hello signs is spent whatever comes of it, and every
     // answer hands out the next: a second hello signs that one.
-    const QByteArray nonce = client.deviceNonce;
-    const QString nextNonce = issueDeviceNonce(client);
+    const QByteArray nonce = r.client.deviceNonce;
+    const QString nextNonce = issueDeviceNonce(r.client);
+    r.echo("deviceNonce", nextNonce);
 
     // A failure on the way is answered here, with the next nonce, which the
     // dispatcher's own refusal would not carry. Bound to nothing then: what
     // was half done is not to be trusted, and the device asks again.
-    const auto fail = [&](const char* error, const char* what) {
-        qWarning() << "Device hello on socket" << clientSocket << "failed:" << what;
-        bindDevice(ctx, client, QString(), DeviceState::None);
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1, {{"error", error}, {"deviceNonce", nextNonce}});
+    const auto fail = [&](ErrorCode error, const char* what) {
+        qWarning() << "Device hello on socket" << r.socket << "failed:" << what;
+        bindDevice(ctx, r.client, QString(), DeviceState::None);
+        r.fail(error);
         return false;
     };
     try {
-        return bindHello(message, clientSocket, client, secureLayer, nonce, nextNonce);
+        return bindHello(r, nonce, nextNonce);
     } catch (const services::PoolTimeout& e) {
-        return fail("SERVER_BUSY", e.what());
+        return fail(ErrorCode::ServerBusy, e.what());
     } catch (const std::exception& e) {
-        return fail("SERVER_ERROR", e.what());
+        return fail(ErrorCode::ServerError, e.what());
     } catch (...) {
-        return fail("SERVER_ERROR", "a non-standard exception");
+        return fail(ErrorCode::ServerError, "a non-standard exception");
     }
 }
 
-bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer,
-                              const QByteArray& nonce, const QString& nextNonce) {
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+bool DeviceHandler::bindHello(ClientRequest& r, const QByteArray& nonce, const QString& nextNonce) {
+    const uint64_t userId = r.userId;
     const QString userIdStr = QString::number(userId);
-
-    const auto refuse = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1, {{"error", error}, {"deviceNonce", nextNonce}});
-        return false;
-    };
+    Client& client = r.client;
 
     // An id is the hash of the device's own key, and naming it is proving
     // that key: a signature over this connection's nonce. The password alone
     // names no device, so it cannot take a device's place or its mailbox.
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     devices::Hello hello;
-    if (!devices::parseHello(obj, &hello).isEmpty()) return refuse("INVALID_FORMAT");
+    if (!devices::parseHello(r.body, &hello).isEmpty()) {
+        r.fail(ErrorCode::InvalidFormat);
+        return false;
+    }
     const QString& deviceId = hello.deviceId;
 
     // Named once. Only a device that is not linked yet asks again, with the
@@ -121,10 +117,15 @@ bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocke
     const bool again = client.deviceState != DeviceState::None;
     const bool mayAskAgain = client.deviceId == deviceId
                           && (client.deviceState == DeviceState::First || client.deviceState == DeviceState::Unlinked);
-    if (again && !mayAskAgain) return refuse("INVALID_FORMAT");
+    if (again && !mayAskAgain) {
+        r.fail(ErrorCode::InvalidFormat);
+        return false;
+    }
 
-    if (!devices::helloSignatureValid(hello, ctx.services.identity.publicKeyBytes(), userIdStr.toLatin1(), nonce))
-        return refuse("BAD_SIGNATURE");
+    if (!devices::helloSignatureValid(hello, ctx.services.identity.publicKeyBytes(), userIdStr.toLatin1(), nonce)) {
+        r.fail(ErrorCode::BadSignature);
+        return false;
+    }
 
     // Read before the list is, as a login reads it before the password.
     uint64_t epoch = 0;
@@ -161,7 +162,7 @@ bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocke
                                     : last.devices.contains(deviceId) ? DeviceState::Linked : DeviceState::Unlinked;
         if (lastState != state || last.version != list.version) {
             bindDevice(ctx, client, QString(), DeviceState::None);
-            secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1, {{"error", "SERVER_BUSY"}, {"deviceNonce", nextNonce}});
+            r.fail(ErrorCode::ServerBusy);
             return false;
         }
     }
@@ -182,42 +183,40 @@ bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocke
     // Whether the account's backup codes recover it on any device: those made before cannot.
     if (state == DeviceState::Linked) out["codeWraps"] = ctx.userDatabase.hasCodeWraps(userId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 0, out);
+    r.ok(out);
     return state == DeviceState::Linked;
 }
 
-bool DeviceHandler::handlePublish(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE)) return false;
+bool DeviceHandler::handlePublish(ClientRequest& r) {
+    if (!r.loggedIn()) return false;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t userId = r.userId;
     const QString userIdStr = QString::number(userId);
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("devlist:") + userIdStr, clientSocket, secureLayer,
-                       MAGIC_DEVICE_LIST_PUBLISH_RESPONSE)) return false;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("devlist:") + userIdStr)) return false;
 
-    const auto fail = [&](const QString& error, quint32 current = 0, bool withVersion = false) {
-        QJsonObject refusal{ {"error", error} };
-        if (withVersion) refusal["version"] = static_cast<qint64>(current);
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 1, refusal);
-        return false;
-    };
+    Client& client = r.client;
 
     // A device the list does not hold publishes only with a backup code's
     // admit token; without one it is refused as the gate refused it before,
     // whatever else the request holds.
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    if (client.deviceState == DeviceState::Unlinked && !codes::admitPresent(obj)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 1,
-                                {{"error", "DEVICE_NOT_LINKED"}, {"refused", QString::number(MAGIC_DEVICE_LIST_PUBLISH, 16)}});
+    if (client.deviceState == DeviceState::Unlinked && !codes::admitPresent(r.body)) {
+        r.fail(ErrorCode::DeviceNotLinked, {{"refused", QString::number(MAGIC_DEVICE_LIST_PUBLISH, 16)}});
         return false;
     }
 
     // Read whole first: a request with one bad part changes nothing. A token sent malformed is that.
     bool admitted = false;
     QByteArray admit;
-    if (const QString error = codes::parseAdmit(obj, &admitted, &admit); !error.isEmpty()) return fail(error);
+    if (const QString error = codes::parseAdmit(r.body, &admitted, &admit); !error.isEmpty()) {
+        r.fail(error);
+        return false;
+    }
 
     devices::ListPublish publish;
-    if (const QString error = devices::parseListPublish(obj, maxDevices(), &publish); !error.isEmpty()) return fail(error);
+    if (const QString error = devices::parseListPublish(r.body, maxDevices(), &publish); !error.isEmpty()) {
+        r.fail(error);
+        return false;
+    }
 
     const UserDatabase::DeviceList stored = ctx.userDatabase.deviceList(userId);
     const devices::StoredList on{ stored.found, stored.version, stored.devices };
@@ -228,14 +227,20 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
     const QString ruling = admitted
         ? codes::checkAdmittedPublish(publish, on, client.deviceState, client.deviceId, maxDevices(), &removed)
         : devices::checkListPublish(publish, on, client.deviceState, client.deviceId, &removed);
-    if (!ruling.isEmpty()) return fail(ruling, stored.version, ruling == QLatin1String("STALE_VERSION"));
+    if (!ruling.isEmpty()) {
+        r.fail(ruling, ruling == text(ErrorCode::StaleVersion) ? QJsonObject{{"version", static_cast<qint64>(stored.version)}}
+                                                                : QJsonObject{});
+        return false;
+    }
 
     // Only the account's identity key makes a list: the server adds no device to one.
     const auto identity = ctx.userDatabase.getDmIdentityKeys(userId);
     if (!identity.found
         || !devices::listSignatureValid(identity.signPublicKey, ctx.services.identity.publicKeyBytes(), userIdStr.toLatin1(),
-                                        publish.version, publish.devices, publish.signature))
-        return fail(QStringLiteral("BAD_SIGNATURE"));
+                                        publish.version, publish.devices, publish.signature)) {
+        r.fail(ErrorCode::BadSignature);
+        return false;
+    }
 
     // The token is spent in the list's own transaction: only by a list that is stored.
     // A removed device that wrote the backup codes takes them with it, in the same transaction.
@@ -247,11 +252,14 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
         case UserDatabase::ListWrite::Stored:
             break;
         case UserDatabase::ListWrite::Stale:
-            return fail(QStringLiteral("STALE_VERSION"), ctx.userDatabase.deviceList(userId).version, true);
+            r.fail(ErrorCode::StaleVersion, {{"version", static_cast<qint64>(ctx.userDatabase.deviceList(userId).version)}});
+            return false;
         case UserDatabase::ListWrite::NotAdmitted:
-            return fail(QStringLiteral("INVALID_ADMIT"));
+            r.fail(ErrorCode::InvalidAdmit);
+            return false;
         case UserDatabase::ListWrite::Failed:
-            return fail(QStringLiteral("SERVER_ERROR"));
+            r.fail(ErrorCode::ServerError);
+            return false;
     }
 
     // A removed device is gone at once: its connections end, as its chains did with the list. It is
@@ -279,7 +287,7 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
     // Told only when it happened: the publisher makes new codes.
     QJsonObject answer{ {"status", "success"}, {"version", static_cast<qint64>(publish.version)} };
     if (codesCleared) answer["codesCleared"] = true;
-    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 0, answer);
+    r.ok(answer);
 
     announceDeviceList(ctx, userId, publish.version);
 
@@ -308,49 +316,32 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
     return promoted;
 }
 
-void DeviceHandler::handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DEVICE_LIST_FETCH_RESPONSE)) return;
+void DeviceHandler::handleFetch(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t target = accountIn(obj.value("userId"));
+    const uint64_t userId = r.userId;
+    const uint64_t target = accountIn(r.body.value("userId"));
 
     // Every refusal names the account asked about (empty when that did not
     // parse), so the asker knows which of its fetches came to nothing.
     const QString targetStr = target != 0 ? QString::number(target) : QString();
+    r.echo("userId", targetStr);
 
     // Its own key: the bare account id is the prekey bundle's, and the control budget's.
     const QString budgetKey = QStringLiteral("devfetch:") + QString::number(userId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Prekey];
-    if (!limiter.take(budgetKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1,
-                                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)},
-                                 {"userId", targetStr}});
-        return;
-    }
+    if (!limiter.take(budgetKey)) return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)}});
 
-    if (target == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1, {{"error", "INVALID_USER_ID"}, {"userId", targetStr}});
-        return;
-    }
+    if (target == 0) return r.fail(ErrorCode::InvalidUserId);
 
     // A device the list does not hold looks only at its own account's.
-    if (client.deviceState == DeviceState::Unlinked && target != userId) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}, {"userId", targetStr}});
-        return;
-    }
+    if (r.client.deviceState == DeviceState::Unlinked && target != userId) return r.fail(ErrorCode::DeviceNotLinked);
     if (target != userId) {
-        if (const QString refusal = blockRefusal(ctx, userId, target); !refusal.isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1, {{"error", refusal}, {"userId", targetStr}});
-            return;
-        }
+        if (const QString refusal = blockRefusal(ctx, userId, target); !refusal.isEmpty()) return r.fail(refusal);
     }
 
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(target);
-    if (!list.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1, {{"error", "NO_DEVICES"}, {"userId", targetStr}});
-        return;
-    }
+    if (!list.found) return r.fail(ErrorCode::NoDevices);
 
     // The identity key's signature says what the list is; the server's, that it was the one on file now.
     const qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
@@ -369,7 +360,7 @@ void DeviceHandler::handleFetch(const std::string& message, SocketType clientSoc
     if (target == userId) out["lastActive"] = lastActiveOf(ctx, userId);
     if (const QJsonObject log = listLog(ctx, target, list); !log.isEmpty()) out["log"] = log;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 0, out);
+    r.ok(out);
 }
 
 void announceDeviceList(ServerContext& ctx, uint64_t userId, quint32 version) {

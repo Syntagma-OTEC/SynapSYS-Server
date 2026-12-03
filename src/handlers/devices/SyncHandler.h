@@ -42,75 +42,29 @@ namespace synapsys::controller {
     public:
         explicit SyncHandler(ServerContext& context);
 
-        /**
-         * @brief Appends entries to the account's log; the account's other devices are told within a second.
-         *
-         * Each entry is answered on its own: its sequence number (and the
-         * pins it could not take), or EXISTS, LOG_FULL, DISABLED,
-         * NO_COMPACTION or INVALID_FORMAT. Past the cap the oldest pins go
-         * first.
-         *
-         * @param message {entries: [{skv, tag, once, kind, blob, pins?, compactionId?}]}.
-         */
-        void handleAppend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Appends {entries}, each answered on its own (its seq, or EXISTS, LOG_FULL, DISABLED, NO_COMPACTION, INVALID_FORMAT); past the cap the oldest pins go first. */
+        void handleAppend(ClientRequest& r);
 
-        /**
-         * @brief Hands back the entries after a sequence number, a page at a time.
-         *
-         * The answer's upto is the last sequence number the page looked at,
-         * entries left out for a broken seal included (after when there was
-         * none): the reader reads on from there, and what was left out is a gap.
-         *
-         * @param message {after, max?}.
-         */
-        void handleRead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief A page of entries after {after, max?}; upto is the last seq looked at, entries left out for a broken seal included. */
+        void handleRead(ClientRequest& r);
 
-        /**
-         * @brief Starts a compaction: one per account, its lease for ten minutes from the start or the last page.
-         * @param message {}.
-         */
-        void handleCompactBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Starts a compaction: one per account, its lease ten minutes from the start or the last page. */
+        void handleCompactBegin(ClientRequest& r);
 
-        /**
-         * @brief Replaces the entries up to a sequence number by the compaction's pages, at once.
-         *
-         * The pages are committed under fresh sequence numbers past the log's
-         * end, which the answer's pageSeqs lists in their order; the other
-         * devices are told then, as of an append.
-         *
-         * @param message {compactionId, uptoSeq, pageSeqs, unpin?}.
-         */
-        void handleCompactCommit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Replaces the entries up to {uptoSeq} by the compaction's pages at once, under fresh seqs past the log's end. */
+        void handleCompactCommit(ClientRequest& r);
 
-        /**
-         * @brief Sets the account's history switch; off deletes every message entry and every pin.
-         * @param message {enabled}.
-         */
-        void handleSetEnabled(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Sets the account's history switch {enabled}; off deletes every message entry and every pin. */
+        void handleSetEnabled(ClientRequest& r);
 
-        /**
-         * @brief Pairs this device with a sibling online for catch-up; both are sent MAGIC_SYNC_PEER_PAIRED.
-         *
-         * Thirty a minute per device.
-         *
-         * @param message {toDeviceId}.
-         */
-        void handlePeerOffer(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Pairs this device with a sibling online {toDeviceId} for catch-up; thirty a minute per device. */
+        void handlePeerOffer(ClientRequest& r);
 
-        /**
-         * @brief Relays one catch-up payload to the paired device, or passes on an acknowledgement.
-         *
-         * At most eight payloads unacknowledged each way; 256 KiB each, 4 GiB in all.
-         *
-         * @param message {pairId, payload} or {pairId, ack}, or both.
-         */
-        void handlePeerMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays {pairId, payload?, ack?} to the paired device: eight unacknowledged each way, 256 KiB each, 4 GiB in all. */
+        void handlePeerMessage(ClientRequest& r);
 
-        /**
-         * @brief Ends one catch-up of this connection's; the other side is told.
-         * @param message {pairId, reason?}.
-         */
-        void handlePeerEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Ends one catch-up {pairId, reason?} of this connection's; the other side is told. */
+        void handlePeerEnd(ClientRequest& r);
 
     private:
         /** @brief Whether the connection's device is in the account's list now, not only when it said hello. */

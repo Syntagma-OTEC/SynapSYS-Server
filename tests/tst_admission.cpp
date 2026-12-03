@@ -37,7 +37,7 @@ QStringList rows() {
         for (const FrameSpec& row : frames) runs = runs && row.run;
     };
     add(ClientConnection::kOwnFrames);
-    add(AttachmentHandler::kFrames); add(AuditHandler::kFrames); add(AuthHandler::kFrames); add(ChatHandler::kFrames);
+    add(AccountHandler::kFrames); add(AttachmentHandler::kFrames); add(AuditHandler::kFrames); add(AuthHandler::kFrames); add(ChatHandler::kFrames);
     add(DMHandler::kFrames); add(DeviceHandler::kFrames); add(KeyLogHandler::kFrames);
     add(DeviceLinkHandler::kFrames); add(SyncHandler::kFrames); add(GifHandler::kFrames);
     add(ModerationHandler::kFrames); add(RecoveryHandler::kFrames); add(CodesHandler::kFrames);
@@ -98,7 +98,7 @@ void TestAdmission::theRowsAreTheConnectionsHandlers() {
     QSet<QString> added;
     for (const auto& m : QRegularExpression(QStringLiteral("add\\((\\w+)::kFrames\\)")).globalMatch(source(QStringLiteral("tst_admission.cpp"))))
         added.insert(m.captured(1));
-    QCOMPARE(routed.size(), 33);
+    QCOMPARE(routed.size(), 34);
     QCOMPARE(added, routed);
 }
 

@@ -5,7 +5,6 @@
 #include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
-#include <QJsonDocument>
 #include <QJsonObject>
 
 #include <memory>
@@ -85,7 +84,7 @@ namespace {
             // One per account: an older one that waits is told it was replaced.
             // A paired one is a transfer under way, which no wait cuts short.
             if (auto it = links_.find(userId); it != links_.end()) {
-                if (it->second.paired) return QStringLiteral("LINK_BUSY");
+                if (it->second.paired) return text(ErrorCode::LinkBusy);
                 const bool same = it->second.fresh.socket == fresh.socket;
                 endLocked(it, QStringLiteral("REPLACED"), out, !same);
             }
@@ -108,7 +107,7 @@ namespace {
             auto it = links_.find(userId);
             if (it == links_.end() || it->second.paired || it->second.fresh.socket == old.socket
                 || bySocket_.count(old.socket) != 0)
-                return QStringLiteral("NO_PENDING_LINK");
+                return text(ErrorCode::NoPendingLink);
 
             Link& link = it->second;
             link.old = old;
@@ -148,7 +147,7 @@ namespace {
             // An acknowledgement frees what the other side sent: never more than it has waiting.
             if (ack > 0) {
                 if (ack > link.inFlight[1 - mine]) {
-                    endLocked(it, QStringLiteral("FLOW_CONTROL"), out, true);
+                    endLocked(it, text(ErrorCode::FlowControl), out, true);
                     return out;
                 }
                 link.inFlight[1 - mine] -= ack;
@@ -158,11 +157,11 @@ namespace {
             if (!payload.isEmpty()) {
                 // Only so much on the way at once, and only so much in all.
                 if (link.inFlight[mine] >= kWindow) {
-                    endLocked(it, QStringLiteral("FLOW_CONTROL"), out, true);
+                    endLocked(it, text(ErrorCode::FlowControl), out, true);
                     return out;
                 }
                 if (link.bytes + static_cast<quint64>(decoded) > kMaxLinkBytes) {
-                    endLocked(it, QStringLiteral("TOO_LARGE"), out, true);
+                    endLocked(it, text(ErrorCode::TooLarge), out, true);
                     return out;
                 }
 
@@ -259,80 +258,63 @@ namespace {
     }
 }
 
-void DeviceLinkHandler::handleWait(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_WAIT_RESPONSE)) return;
+void DeviceLinkHandler::handleWait(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("linkwait:") + QString::number(userId), clientSocket, secureLayer,
-                       MAGIC_LINK_WAIT_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("linkwait:") + QString::number(r.userId))) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString sid = obj.value("sid").toString();
-    const QString platform = obj.value("platform").toString();
+    const QString sid = r.body.value("sid").toString();
+    const QString platform = r.body.value("platform").toString();
     static const QStringList kPlatforms{ QStringLiteral("linux"), QStringLiteral("windows"), QStringLiteral("macos"),
                                          QStringLiteral("other") };
-    if (!devices::isDeviceId(sid) || !kPlatforms.contains(platform)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LINK_WAIT_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!devices::isDeviceId(sid) || !kPlatforms.contains(platform)) return r.fail(ErrorCode::InvalidFormat);
 
     // Only a device the list does not hold links; the gate let nothing else through, asked again here.
-    if (client.deviceState != model::DeviceState::Unlinked) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LINK_WAIT_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}});
-        return;
-    }
+    if (r.client.deviceState != model::DeviceState::Unlinked) return r.fail(ErrorCode::DeviceNotLinked);
 
-    const Side fresh{ clientSocket, channelFor(ctx, clientSocket), client.deviceId };
+    const Side fresh{ r.socket, channelFor(ctx, r.socket), r.client.deviceId };
     std::vector<Outgoing> out;
-    const QString busy = Relay::instance().wait(userId, fresh, sid, platform, out);
+    const QString busy = Relay::instance().wait(r.userId, fresh, sid, platform, out);
 
-    if (busy.isEmpty()) secureLayer->sendSecure(clientSocket, MAGIC_LINK_WAIT_RESPONSE, 0, {{"status", "success"}});
-    else secureLayer->sendSecure(clientSocket, MAGIC_LINK_WAIT_RESPONSE, 1, {{"error", busy}});
+    if (busy.isEmpty()) r.ok({{"status", "success"}});
+    else r.fail(busy);
     Relay::send(out);
 }
 
-void DeviceLinkHandler::handleJoin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    Q_UNUSED(message);
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_JOIN_RESPONSE)) return;
+void DeviceLinkHandler::handleJoin(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Each join is one guess at six words: five an hour, right or wrong.
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const QString key = QString::number(userId);
-    if (!ctx.services.limiters[app::Limit::LinkJoin].take(key)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::LinkJoin].secondsUntilUnlocked(key))}});
-        return;
-    }
+    const QString key = QString::number(r.userId);
+    if (!ctx.services.limiters[app::Limit::LinkJoin].take(key))
+        return r.fail(ErrorCode::RateLimited,
+                      {{"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::LinkJoin].secondsUntilUnlocked(key))}});
 
-    if (client.deviceState != model::DeviceState::Linked) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}});
-        return;
-    }
+    if (r.client.deviceState != model::DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     std::vector<Outgoing> out;
-    const Side old{ clientSocket, channelFor(ctx, clientSocket), client.deviceId };
-    if (const QString error = Relay::instance().join(userId, old, out); !error.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 1, {{"error", error}});
+    const Side old{ r.socket, channelFor(ctx, r.socket), r.client.deviceId };
+    if (const QString error = Relay::instance().join(r.userId, old, out); !error.isEmpty()) {
+        r.fail(error);
         Relay::send(out);
         return;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 0, {{"status", "success"}});
+    r.ok({{"status", "success"}});
     Relay::send(out);
 }
 
-void DeviceLinkHandler::handleMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void DeviceLinkHandler::handleMessage(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const QString payload = obj.value("payload").toString();
+    const QString payload = r.body.value("payload").toString();
 
     int ack = 0;
-    if (obj.contains("ack")) {
-        const auto n = devices::unsignedInCastFirst(obj.value("ack"), kWindow);
+    if (r.body.contains("ack")) {
+        const auto n = devices::unsignedInCastFirst(r.body.value("ack"), kWindow);
         if (!n || *n == 0) {
-            Relay::send(Relay::instance().endBySocket(clientSocket, QStringLiteral("INVALID_FORMAT")));
-            secureLayer->sendSecure(clientSocket, MAGIC_LINK_END, 0, {{"reason", "INVALID_FORMAT"}});
+            Relay::send(Relay::instance().endBySocket(r.socket, text(ErrorCode::InvalidFormat)));
+            r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
             return;
         }
         ack = static_cast<int>(*n);
@@ -341,19 +323,20 @@ void DeviceLinkHandler::handleMessage(const std::string& message, SocketType cli
     qint64 decoded = 0;
     if (!payload.isEmpty()) {
         if (!devices::isBase64UpTo(payload, static_cast<int>(kMaxPayloadBytes))) {
-            Relay::send(Relay::instance().endBySocket(clientSocket, QStringLiteral("INVALID_FORMAT")));
-            secureLayer->sendSecure(clientSocket, MAGIC_LINK_END, 0, {{"reason", "INVALID_FORMAT"}});
+            Relay::send(Relay::instance().endBySocket(r.socket, text(ErrorCode::InvalidFormat)));
+            r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
             return;
         }
         decoded = (payload.size() / 4) * 3 - (payload.endsWith(QLatin1String("==")) ? 2 : payload.endsWith(QLatin1Char('=')) ? 1 : 0);
 
         // The transfer's budget, as a file's chunks have theirs: a refused payload is sent again later.
-        const QString key = QStringLiteral("link:") + QString::number(client.user.userId());
+        const QString key = QStringLiteral("link:") + QString::number(r.userId);
         if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_LINK_MSG, 1,
-                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
+            r.layer->sendSecure(r.socket, MAGIC_LINK_MSG, 1,
+                {{"error", text(ErrorCode::RateLimited)},
+                 {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
-            if (ack > 0) Relay::send(Relay::instance().relay(clientSocket, ack, QString(), 0, &notPaired));
+            if (ack > 0) Relay::send(Relay::instance().relay(r.socket, ack, QString(), 0, &notPaired));
             return;
         }
     }
@@ -361,20 +344,19 @@ void DeviceLinkHandler::handleMessage(const std::string& message, SocketType cli
     if (ack == 0 && payload.isEmpty()) return;
 
     bool notPaired = false;
-    const std::vector<Outgoing> out = Relay::instance().relay(clientSocket, ack, payload, decoded, &notPaired);
-    if (notPaired) secureLayer->sendSecure(clientSocket, MAGIC_LINK_END, 0, {{"reason", "NOT_PAIRED"}});
+    const std::vector<Outgoing> out = Relay::instance().relay(r.socket, ack, payload, decoded, &notPaired);
+    if (notPaired) r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::NotPaired)}});
     Relay::send(out);
 }
 
-void DeviceLinkHandler::handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void DeviceLinkHandler::handleEnd(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Quietly over budget: an ending nobody answers, which the next one repeats.
-    const QString key = QStringLiteral("linkend:") + QString::number(client.user.userId());
+    const QString key = QStringLiteral("linkend:") + QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Chat].take(key)) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    Relay::send(Relay::instance().endBySocket(clientSocket, reasonIn(obj.value("reason"))));
+    Relay::send(Relay::instance().endBySocket(r.socket, reasonIn(r.body.value("reason"))));
 }
 
 void linkConnectionClosed(SocketType socket) {

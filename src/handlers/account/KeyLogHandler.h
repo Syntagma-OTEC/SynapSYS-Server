@@ -28,15 +28,10 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief {} → {status, sth:{size, root, timestamp, signature}}; NO_HEAD while the log is empty. */
-        void handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleHead(ClientRequest& r);
 
-        /**
-         * @brief {from, to} → {status, from, to, proof:[hash]}.
-         *
-         * 0 < from < to <= the latest head's size, both JSON integers;
-         * INVALID_FORMAT otherwise, OUT_OF_RANGE past the latest head.
-         */
-        void handleConsistency(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief {from, to} → {status, from, to, proof:[hash]}; 0 < from < to JSON integers else INVALID_FORMAT, OUT_OF_RANGE past the latest head. */
+        void handleConsistency(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Nothing; two sizes (and the server they are of).

@@ -21,7 +21,6 @@
 #include "src/handlers/base/FrameHandler.h"
 
 #include <QStringList>
-#include <string>
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -33,35 +32,17 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Opens the account's pending link from a device its list does not hold; ends an older one.
-         * @param message {sid: 32 hex digits, platform: linux|windows|macos|other}.
-         */
-        void handleWait(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Opens the account's pending link {sid, platform} from a device its list does not hold; ends an older one. */
+        void handleWait(ClientRequest& r);
 
-        /**
-         * @brief Pairs a linked device with its account's pending link; both are sent MAGIC_LINK_PAIRED.
-         *
-         * Five a hour per account, whether they pair or not.
-         *
-         * @param message {}.
-         */
-        void handleJoin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Pairs a linked device with its account's pending link, five tries an hour; both are sent MAGIC_LINK_PAIRED. */
+        void handleJoin(ClientRequest& r);
 
-        /**
-         * @brief Relays one payload to the paired device, or passes on an acknowledgement.
-         *
-         * At most eight payloads unacknowledged each way; 192 KiB each, 4 GiB in all.
-         *
-         * @param message {payload: base64} or {ack: n}.
-         */
-        void handleMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Relays one {payload} or {ack} to the paired device: eight unacknowledged each way, 192 KiB each, 4 GiB in all. */
+        void handleMessage(ClientRequest& r);
 
-        /**
-         * @brief Ends this connection's link; the other side is told.
-         * @param message {reason?}.
-         */
-        void handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Ends this connection's link {reason?}; the other side is told. */
+        void handleEnd(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A device id; an account id; nothing; a reason; a link's id and platform.

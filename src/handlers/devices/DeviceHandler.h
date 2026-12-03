@@ -17,7 +17,6 @@
 #include "src/handlers/base/FrameHandler.h"
 
 #include <QStringList>
-#include <string>
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -29,49 +28,18 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Binds the connection to the device it names: linked, first or unlinked.
-         *
-         * Once per connection, or again with the same id from a device not
-         * linked yet (once its list holds it, or after starting over). The id
-         * is the hash of the device's own key, which signs the connection's
-         * device nonce (Client::deviceNonce); each hello spends that nonce and
-         * its answer, refusal or not, carries the next as deviceNonce.
-         *
-         * @param message {deviceId, devicePub, signature}.
-         * @return true when the connection is now a linked device, whose mailbox is to be delivered.
-         */
-        bool handleHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Binds the connection to the device whose key signs its nonce; every answer hands out the next. @return Whether it is now linked. */
+        bool handleHello(ClientRequest& r);
 
-        /**
-         * @brief Stores the account's next device list, signed by its identity key.
-         *
-         * A removed device's prekeys, mailbox, resume chains and connections go.
-         * A device the list does not hold publishes only with a backup code's
-         * admit token: the list on file and itself, once, with exactly
-         * one device removed to make room when the list is full; it says
-         * hello again to be linked.
-         *
-         * @param message {version, devices, signature, removed?, admit?}.
-         * @return true when this made the connection a linked device: the first list, published by the first device.
-         */
-        bool handlePublish(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Stores the next list the identity key signs; an unlisted device only with a backup code's admit token. @return Whether it linked the first device. */
+        bool handlePublish(ClientRequest& r);
 
-        /**
-         * @brief Serves an account's device list, signed by the server too.
-         * @param message {userId}.
-         */
-        void handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Serves an account's device list, signed by the server too. */
+        void handleFetch(ClientRequest& r);
 
     private:
-        /**
-         * @brief The hello itself, once its nonce is spent: checks it and binds the connection.
-         * @param nonce The nonce the hello signs.
-         * @param nextNonce The one every answer hands out, base64.
-         * @return As handleHello(). Throws what the database throws; handleHello() answers that.
-         */
-        bool bindHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer,
-                       const QByteArray& nonce, const QString& nextNonce);
+        /** @brief The hello once its nonce is spent: checks it and binds the connection. @return As handleHello(); throws what the database throws. */
+        bool bindHello(ClientRequest& r, const QByteArray& nonce, const QString& nextNonce);
 
     public:
         static constexpr FrameSpec kFrames[] = {

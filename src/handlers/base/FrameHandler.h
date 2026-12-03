@@ -28,12 +28,6 @@ namespace synapsys::controller {
                 return (h.*Method)(r.body, r.socket, r.client, r.layer, Bound...);
             else if constexpr (takes<Method, const std::string&, SocketType, SecureLayer*, decltype(Bound)...>)
                 return (h.*Method)(r.body, r.socket, r.layer, Bound...);
-            else if constexpr (takes<Method, const std::string&, SocketType, const QString&, SecureLayer*, decltype(Bound)...>)
-                return (h.*Method)(r.body, r.socket, r.peerIp, r.layer, Bound...);
-            else if constexpr (takes<Method, const std::string&, SocketType, const QString&, model::Client&, SecureLayer*, decltype(Bound)...>)
-                return (h.*Method)(r.body, r.socket, r.peerIp, r.client, r.layer, Bound...);
-            else if constexpr (takes<Method, const std::string&, SocketType, model::Client&, const QString&, SecureLayer*, decltype(Bound)...>)
-                return (h.*Method)(r.body, r.socket, r.client, r.peerIp, r.layer, Bound...);
             else if constexpr (takes<Method, quint32, quint32, const std::string&, SocketType, model::Client&, SecureLayer*, decltype(Bound)...>)
                 return (h.*Method)(r.magic, r.response, r.body, r.socket, r.client, r.layer, Bound...);
             else if constexpr (takes<Method, const std::string&, decltype(Bound)...>)

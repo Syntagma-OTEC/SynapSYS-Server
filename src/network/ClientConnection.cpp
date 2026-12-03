@@ -108,6 +108,7 @@ ClientConnection::ClientConnection(
     presenceController(presenceController),
     attachments_(context),
     audit_(context),
+    account_(context),
     auth_(context),
     chat_(context),
     dm_(context),
@@ -145,7 +146,7 @@ ClientConnection::ClientConnection(
 {
     frames_.add(kOwnFrames, this);
     for (FrameHandler* handler : std::initializer_list<FrameHandler*>{
-             &attachments_, &audit_, &auth_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
+             &account_, &attachments_, &audit_, &auth_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
              &recovery_, &codes_, &roleHandler_, &threads_, &cards_, &rules_, &roleMenus_, &watch_, &forum_, &docs_,
              &postSchedule_, &postAcks_, &lists_, &media_, &calls_, &events_, &scheduling_, &templates_, &reflexes_,
              &plexusAdmin_, &plexusDm_, &hubs_ })
@@ -644,7 +645,7 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
     return true;
 }
 
-void ClientConnection::handleLoginCommand(const std::string& messageStr, bool resume) {
+void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
     // The answer to a login that succeeds carries the account, the channel
     // tree and what follows it from the same handler, which is more than the
     // pre-login cap allows. So the attempt runs under the logged-in one, and
@@ -658,8 +659,7 @@ void ClientConnection::handleLoginCommand(const std::string& messageStr, bool re
     } putBack{ *this };
 
     outbound_->setLoggedIn(true);
-    const bool loggedIn = resume ? auth_.handleResume(messageStr, socket, peerIp, client, secureLayer.get())
-                                 : auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
+    const bool loggedIn = resume ? auth_.handleResume(r) : auth_.handleLogin(r);
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
 
@@ -667,8 +667,8 @@ void ClientConnection::handleLoginCommand(const std::string& messageStr, bool re
     if (loggedIn && presenceController) presenceController->userConnected(client.user, socket);
 }
 
-void ClientConnection::handleUpdateCommand(const std::string& messageStr) {
-    const bool changed = auth_.handleUpdate(messageStr, socket, client, secureLayer.get());
+void ClientConnection::handleUpdateCommand(ClientRequest& r) {
+    const bool changed = account_.handleUpdate(r);
 
     // Only when something changed: a rebuild reads every account, and a
     // refused request must not be a way to ask for one.
@@ -752,9 +752,9 @@ void ClientConnection::handleViewing(const std::string& messageStr) {
         if (c.socket == socket) c.viewing = ok ? viewing : 0;
 }
 
-bool ClientConnection::handleAccountDeleteCommand(const std::string& messageStr) {
+bool ClientConnection::handleAccountDeleteCommand(ClientRequest& r) {
     const bool hadAccount = client.user.userId() != 0;
-    auth_.handleAccountDelete(messageStr, socket, client, secureLayer.get());
+    account_.handleAccountDelete(r);
     const bool deleted = hadAccount && client.user.userId() == 0;
 
     // The account leaves everyone's member list.
@@ -781,10 +781,9 @@ bool ClientConnection::handleLogoutCommand() {
     return false;
 }
 
-void ClientConnection::handleDeviceNamed(const std::string& messageStr, bool publish) {
+void ClientConnection::handleDeviceNamed(ClientRequest& r, bool publish) {
     // A linked device's mailbox goes out once it is known which device it is.
-    const bool named = publish ? devices_.handlePublish(messageStr, socket, client, secureLayer.get())
-                               : devices_.handleHello(messageStr, socket, client, secureLayer.get());
+    const bool named = publish ? devices_.handlePublish(r) : devices_.handleHello(r);
     if (named) dm_.sendDmPostLoginData(socket, client, secureLayer.get());
 }
 

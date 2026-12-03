@@ -8,20 +8,16 @@
 #include "src/security/CredentialVerifier.h"
 
 #include <sodium.h>
-#include <QJsonDocument>
 #include <QJsonObject>
 
 namespace synapsys::controller {
 
 namespace {
-    // Every recovery request costs the budget, not only failures: these run
-    // before any login, and each guess makes the server do an Argon2.
-    bool withinRecoveryBudget(ServerContext& ctx, const QString& peerIp, SocketType clientSocket,
-                              SecureLayer* secureLayer, quint32 responseMagic) {
-        if (ctx.services.limiters[app::Limit::Recovery].isAllowed(peerIp)) return true;
-        const int wait = ctx.services.limiters[app::Limit::Recovery].secondsUntilUnlocked(peerIp);
-        secureLayer->sendSecure(clientSocket, responseMagic, 1,
-                                {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+    // Every recovery request costs the budget, not only failures: these run before any login, each guess an Argon2.
+    bool withinRecoveryBudget(ClientRequest& r) {
+        RateLimiter& limiter = r.ctx.services.limiters[app::Limit::Recovery];
+        if (limiter.isAllowed(r.peerIp)) return true;
+        r.fail(ErrorCode::TooManyAttempts, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(r.peerIp)}});
         return false;
     }
 
@@ -64,24 +60,15 @@ namespace {
     }
 }
 
-void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketType clientSocket,
-                                            const QString& peerIp, SecureLayer *secureLayer) {
-    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;
-    ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
+void RecoveryHandler::handleRecoveryRequest(ClientRequest& r) {
+    if (!withinRecoveryBudget(r)) return;
+    ctx.services.limiters[app::Limit::Recovery].recordFailure(r.peerIp);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QString accountId = doc.object()["accountId"].toString().trimmed().toUpper();
-    // The shape every account id has; anything else is nobody's, and says so
-    // without a lookup.
-    if (!isAccountId(accountId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "MISSING_ACCOUNT_ID"}});
-        return;
-    }
+    QString accountId = r.body["accountId"].toString().trimmed().toUpper();
+    // The shape every account id has; anything else is nobody's, and says so without a lookup.
+    if (!isAccountId(accountId)) return r.fail(ErrorCode::MissingAccountId);
 
     // Issued whether or not the account exists. Answering differently would
     // make this endpoint an oracle for which account ids are real; an unknown
@@ -104,20 +91,15 @@ void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketTy
     QJsonObject payload;
     payload["challenge"] = challengeHex;
     payload["salt"]      = salt;
-    secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_CHALLENGE, 0, payload);
+    r.layer->sendSecure(r.socket, MAGIC_RECOVERY_CHALLENGE, 0, payload);
 }
 
-void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketType clientSocket,
-                                           const QString& peerIp, SecureLayer *secureLayer) {
-    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;
+void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
+    if (!withinRecoveryBudget(r)) return;
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QJsonObject obj = doc.object();
+    const QJsonObject& obj = r.body;
     QString accountId = obj["accountId"].toString().trimmed().toUpper();
     QString signatureHex = obj["signature"].toString().trimmed();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
@@ -125,15 +107,9 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     const QString newSalt = obj["newSalt"].toString().trimmed().toLower();
 
     if (!isAccountId(accountId) || signatureHex.isEmpty() || !isTransportHash(newPasswordHash)
-        || !synapsys::auth::isLoginSalt(newSalt)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
-        return;
-    }
+        || !synapsys::auth::isLoginSalt(newSalt)) return r.fail(ErrorCode::MissingFields);
 
-    if (!pendingChallenges.contains(accountId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "NO_PENDING_CHALLENGE"}});
-        return;
-    }
+    if (!pendingChallenges.contains(accountId)) return r.fail(ErrorCode::NoPendingChallenge);
 
     QString challengeHex = pendingChallenges.take(accountId);
 
@@ -157,9 +133,8 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         ) == 0;
 
     if (!verified) {
-        ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_SIGNATURE"}});
-        return;
+        ctx.services.limiters[app::Limit::Recovery].recordFailure(r.peerIp);
+        return r.fail(ErrorCode::InvalidSignature);
     }
 
     std::string argon2Hash;
@@ -167,22 +142,16 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         argon2Hash = synapsys::auth::keyedVerifier(accountId, newPasswordHash).toStdString();
     } catch (const std::exception& e) {
         qWarning() << "A recovered credential could not be kept:" << e.what();
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
+        return r.fail(ErrorCode::ServerError);
     }
 
     // By account id only. getUser() also matches usernames, and a username can
     // be registered that looks exactly like someone else's account id.
     User user = ctx.userDatabase.getUserByAccountId(accountId);
-    if (user.userId() == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
-        return;
-    }
+    if (user.userId() == 0) return r.fail(ErrorCode::AccountNotFound);
 
-    if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "UPDATE_FAILED"}});
-        return;
-    }
+    if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt))
+        return r.fail(ErrorCode::UpdateFailed);
 
     // The address's budget is not given back: recovering one's own account
     // must not buy guesses at everybody else's.
@@ -194,7 +163,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     // holder out: the new password works at once.
     clearLoginLockouts(ctx, user);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+    r.ok({{"status", "success"}});
 
     // A recovery is a new password nobody logged in to choose: if it was not
     // the account's holder, this is where an administrator can see it.
@@ -202,20 +171,15 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
                 synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "seed"} });
 }
 
-void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, SocketType clientSocket,
-                                               const QString& peerIp, SecureLayer* secureLayer) {
+void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
     // Counted as it comes in, as a recovery request is: each one makes the
     // server hash, or wait for a slot to, whatever comes of it.
-    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_BACKUP_RECOVERY_RESPONSE)) return;
-    ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
+    if (!withinRecoveryBudget(r)) return;
+    ctx.services.limiters[app::Limit::Recovery].recordFailure(r.peerIp);
 
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QJsonObject obj = doc.object();
+    const QJsonObject& obj = r.body;
     QString accountId       = obj["accountId"].toString().trimmed().toUpper();
     // The code itself stays on the device; this is its verifier.
     const QString verifier  = obj["verifier"].toString().trimmed().toLower();
@@ -223,10 +187,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     const QString newSalt   = obj["newSalt"].toString().trimmed().toLower();
 
     if (!isAccountId(accountId) || UserDatabase::backupCodeDigest(verifier).isEmpty() || !isTransportHash(newPasswordHash)
-        || !synapsys::auth::isLoginSalt(newSalt)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
-        return;
-    }
+        || !synapsys::auth::isLoginSalt(newSalt)) return r.fail(ErrorCode::MissingFields);
 
     // Before the code is spent, so a server too busy to hash cannot cost
     // the user one of their codes for nothing.
@@ -235,8 +196,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         argon2Hash = synapsys::auth::keyedVerifier(accountId, newPasswordHash).toStdString();
     } catch (const std::exception& e) {
         qWarning() << "A recovered credential could not be kept:" << e.what();
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
+        return r.fail(ErrorCode::ServerError);
     }
 
     // The check and the reset are one transaction: whatever fails on the way,
@@ -250,11 +210,9 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     case UserDatabase::BackupReset::Done:
         break;
     case UserDatabase::BackupReset::InvalidCode:
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
-        return;
+        return r.fail(ErrorCode::InvalidCode);
     case UserDatabase::BackupReset::Failed:
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "UPDATE_FAILED"}});
-        return;
+        return r.fail(ErrorCode::UpdateFailed);
     }
 
     // The password is changed by now: nothing below may keep the old sessions
@@ -271,7 +229,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
 
     QJsonObject answer{ {"status", "success"} };
     if (opening.opened) addOpening(answer, opening);
-    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, answer);
+    r.ok(answer);
 
     recordAudit(ctx, userId, synapsys::model::audit::MemberRecover,
                 synapsys::model::AuditTarget::User, userId, { {"by", "backupCode"} });

@@ -30,19 +30,13 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief Issues a random challenge for an account ID holding a recovery key. */
-        void handleRecoveryRequest(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
+        void handleRecoveryRequest(ClientRequest& r);
 
-        /**
-         * @brief Verifies a signed challenge and, if valid, sets a new password.
-         *
-         * What is signed is synapsys::auth::recoveryMessage(): the challenge
-         * under a domain of its own, with this server's identity key, the
-         * account and the new credential and salt.
-         */
-        void handleRecoveryVerify(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
+        /** @brief Verifies a signed challenge (auth::recoveryMessage(): its own domain, this server's key, the account, new credential and salt) and sets the password. */
+        void handleRecoveryVerify(ClientRequest& r);
 
         /** @brief Consumes a single-use backup code, by its verifier, and sets a new password. */
-        void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
+        void handleBackupCodeRecovery(ClientRequest& r);
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
