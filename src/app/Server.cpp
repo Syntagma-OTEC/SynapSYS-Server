@@ -209,89 +209,7 @@ int Server::run(QCoreApplication& app) {
 
     inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
 
-    // Guessing is counted in failures and locked out: a password, an invite
-    // code, a recovery. Everything else is a budget that refills, which slows
-    // a busy member down to its rate instead of shutting them out for a while.
-    // Keyed by address and name (AuthHandler): a stranger guessing at a name
-    // locks out only themselves, never the name's holder.
-    loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
-    // Doubling each time up to an hour: an address kept guessing at a name
-    // yields a few guesses an hour instead of a guess a minute for ever.
-    loginLimiter_->escalateUpTo(60 * 60);
-    // The same name from every address: past 10 wrong passwords in 5 minutes,
-    // devices the account does not know are turned away for 5 minutes. Its
-    // known devices and remembered logins still get in.
-    loginNameLimiter_ = std::make_unique<RateLimiter>(10, 300, 300);
-    inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
-
-    // Per address, alongside the per-username one: on its own, a limiter keyed
-    // by username lets anyone lock any account by guessing at it.
-    loginIpLimiter_ = std::make_unique<RateLimiter>(20, 300, 300);   // 20 fails / 5 min -> 5 min lockout
-
-    // Recovery runs before any login and costs an Argon2 per guess, so it is
-    // budgeted per address and counts every request, not only failures.
-    // Configurable like the chat limit, because a test makes more recovery
-    // requests in a few minutes than anyone recovering an account would.
-    const int recoveriesPerTenMinutes = std::clamp(dotenv::config.get<int>("RECOVERY_RATE_LIMIT", 10), 1, 1000);
-    recoveryLimiter_ = std::make_unique<RateLimiter>(recoveriesPerTenMinutes, 600, 600);  // requests / 10 min -> 10 min lockout
-
-    // Each budget: so many at once, then the same again over its window, a
-    // little at a time. Every one can be set in the .env, per its window.
-    const auto budget = [](const char* key, int fallback, int windowSeconds) {
-        return std::make_unique<RateLimiter>(
-            RateLimiter::refilling(std::clamp(dotenv::config.get<int>(key, fallback), 1, 1000000), windowSeconds));
-    };
-
-    // Prekey bundles, which hand out one-time keys: thirty a minute.
-    prekeyLimiter_ = budget("PREKEY_RATE_LIMIT", 30, 60);
-
-    // Sixty uploads in ten minutes is a busy afternoon of screenshots.
-    uploadLimiter_ = budget("UPLOAD_RATE_LIMIT", 60, 600);
-
-    // A picker page is one search and one batch of previews; typing a query
-    // is a search per pause. Generous for a person, short work for a script.
-    gifLimiter_ = budget("GIF_RATE_LIMIT", 120, 60);
-
-    // Messages count whether or not they were stored: what is being bounded
-    // is how often one account makes the server broadcast.
-    chatLimiter_ = budget("CHAT_RATE_LIMIT", 30, 10);
-    typingLimiter_ = budget("TYPING_RATE_LIMIT", 20, 10);
-
-    // Reads that cost the database and the line: a history page, an unread
-    // query, a lookup, a batch of avatars, and what each kind of channel asks
-    // for as it opens. Opening one is several of them, so a person going
-    // through channels quickly makes a few a second; a script, a great many.
-    queryLimiter_ = budget("QUERY_RATE_LIMIT", 360, 60);
-
-    // Searches apart from those, as they are typed: one per pause in the
-    // typing. The index answers in microseconds; this bounds a script.
-    searchLimiter_ = budget("SEARCH_RATE_LIMIT", 180, 60);
-
-    // Attachment chunks of 256 KiB: 1,200 a minute is some 300 MB, far past
-    // anyone viewing or sending files, and a bound on anyone scripting it.
-    transferLimiter_ = budget("TRANSFER_RATE_LIMIT", 1200, 60);
-
-    // Sixty connections in ten seconds from one address is many households
-    // behind one router reconnecting at once; a churning script needs more.
-    acceptLimiter_ = budget("ACCEPT_RATE_LIMIT", 60, 10);
-
-    // Thirty password logins in five minutes from one address, passed or
-    // failed: a household's devices, not a loop holding the hash slots.
-    loginAttemptLimiter_ = budget("LOGIN_RATE_LIMIT", 30, 300);
-
-    // The same one tier up, an IPv4 /24 or an IPv6 /48: room for a few hosts
-    // side by side, not for hundreds of addresses taking turns.
-    loginNetLimiter_ = std::make_unique<RateLimiter>(80, 300, 300);   // 80 fails / 5 min -> 5 min lockout
-    loginAttemptNetLimiter_ = budget("LOGIN_NET_RATE_LIMIT", 120, 300);
-
-    // Password changes and the checks before destructive actions, per account:
-    // six in ten minutes is a person changing their mind, not a loop keeping
-    // the hash slots busy with passwords that happen to be right.
-    passwordOpLimiter_ = budget("PASSWORD_OP_RATE_LIMIT", 6, 600);
-
-    // Joining a device link is a guess at the words the new device shows:
-    // five an hour per account, right or wrong, then a quarter of an hour.
-    linkJoinLimiter_ = std::make_unique<RateLimiter>(5, 3600, 900);
+    limiters_ = std::make_unique<synapsys::app::RateLimiters>();
 
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
@@ -311,41 +229,19 @@ int Server::run(QCoreApplication& app) {
     serverProfile_ = std::make_unique<synapsys::services::ServerProfile>(userDatabase_);
     if (!serverProfile_->current()->icon.isEmpty()) std::cout << "[INFO] Server icon loaded.\n";
 
-    // Each save goes to everyone online, the picture with it: ten an hour.
-    profileLimiter_ = budget("SERVER_PROFILE_RATE_LIMIT", 10, 3600);
-
     // All five long-lived services now exist - bundle them once instead of
     // reconstructing a ServerServices temporary on every accept() like before.
     services_.emplace(ServerServices{
         *serverIdentity_,
         *inviteCodeService_,
-        *loginLimiter_,
-        *inviteLimiter_,
-        *prekeyLimiter_,
+        *limiters_,
         *serverProfile_,
-        *loginIpLimiter_,
-        *recoveryLimiter_,
-        *uploadLimiter_,
         *gifSearch_,
-        *gifLimiter_,
-        *chatLimiter_,
-        *typingLimiter_,
-        *queryLimiter_,
-        *transferLimiter_,
-        *searchLimiter_,
         *serverSettings_,
-        *loginAttemptLimiter_,
         *scheduler_,
         *invitePause_,
         *slowMode_,
-        *blocks_,
-        *passwordOpLimiter_,
-        *acceptLimiter_,
-        *loginNameLimiter_,
-        *profileLimiter_,
-        *loginNetLimiter_,
-        *loginAttemptNetLimiter_,
-        *linkJoinLimiter_
+        *blocks_
     });
 
     if (!SocketUtils::listenSocket(serverSocket_)) return -3;
@@ -438,7 +334,7 @@ int Server::run(QCoreApplication& app) {
 
         // Cross-server DMs ride on the links: their item kinds and hooks are in place before any link comes up.
         plexusDm_ = std::make_unique<synapsys::services::PlexusDm>(userDatabase_, *plexus_, keyLog_.get(), *serverIdentity_,
-                                                                   services_->chatLimiter, synapsys::controller::plexusDmHost(*ctx));
+                                                                   (*limiters_)[synapsys::app::Limit::Chat], synapsys::controller::plexusDmHost(*ctx));
         plexusDm_->setFiles(&messageController_->attachments());
         plexusDm_->setServerProfile(&services_->profile);
         plexusDm_->start();
@@ -796,11 +692,10 @@ void Server::acceptClients() {
 
         // Opening connections as fast as it can is not something a client does.
         const QString acceptKey = QString::fromStdString(peerAddress);
-        if (!acceptLimiter_->isAllowed(acceptKey)) {
+        if (!(*limiters_)[synapsys::app::Limit::Accept].take(acceptKey)) {
             rejectAtCapacity(clientSocket);
             continue;
         }
-        acceptLimiter_->recordFailure(acceptKey);
 
         bool overAddressCap = false;
         {

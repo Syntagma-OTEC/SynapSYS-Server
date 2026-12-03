@@ -194,7 +194,7 @@ void EventsHandler::handleList(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_LIST_RESPONSE)) return;
     if (!isCalendar(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;
@@ -235,7 +235,7 @@ void EventsHandler::handleGet(const std::string& message, SocketType clientSocke
     if (eventId == 0 || !occurrence) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_GET_RESPONSE)) return;
 
     // One answer for an event that is not there and one this account may not see.
     const Access access = accessTo(ctx, eventId, userId);
@@ -276,7 +276,7 @@ void EventsHandler::handleCreate(const std::string& message, SocketType clientSo
     if (channel == 0) { fail(QStringLiteral("INVALID_FORMAT")); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_CREATE_RESPONSE)) return;
     const quint64 perms = isCalendar(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail(QStringLiteral("CHANNEL_NOT_FOUND")); return; }
     if (!hasPermission(perms, CreateEvents)) { fail(QStringLiteral("FORBIDDEN")); return; }
@@ -311,7 +311,7 @@ void EventsHandler::handleEdit(const std::string& message, SocketType clientSock
     if (eventId == 0) { fail(QStringLiteral("INVALID_FORMAT")); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_EDIT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_EDIT_RESPONSE)) return;
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
     if (!access.mayChange) { fail(QStringLiteral("FORBIDDEN")); return; }
@@ -344,7 +344,7 @@ void EventsHandler::handleDelete(const std::string& message, SocketType clientSo
     if (eventId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_DELETE_RESPONSE)) return;
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
@@ -377,7 +377,7 @@ void EventsHandler::handleRsvp(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_RSVP_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_RSVP_RESPONSE)) return;
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail(QStringLiteral("FORBIDDEN")); return; }
@@ -438,7 +438,7 @@ void EventsHandler::handleAnswers(const std::string& message, SocketType clientS
     if (eventId == 0 || !occurrence || offset < 0 || offset > kMaxOffset) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_ANSWERS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_ANSWERS_RESPONSE)) return;
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail("EVENT_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
@@ -468,7 +468,7 @@ void EventsHandler::handleThread(const std::string& message, SocketType clientSo
     if (eventId == 0 || name.isEmpty() || name.size() > kThreadNameMax) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
 

@@ -18,8 +18,8 @@ namespace {
     // before any login, and each guess makes the server do an Argon2.
     bool withinRecoveryBudget(ServerContext& ctx, const QString& peerIp, SocketType clientSocket,
                               SecureLayer* secureLayer, quint32 responseMagic) {
-        if (ctx.services.recoveryLimiter.isAllowed(peerIp)) return true;
-        const int wait = ctx.services.recoveryLimiter.secondsUntilUnlocked(peerIp);
+        if (ctx.services.limiters[app::Limit::Recovery].isAllowed(peerIp)) return true;
+        const int wait = ctx.services.limiters[app::Limit::Recovery].secondsUntilUnlocked(peerIp);
         secureLayer->sendSecure(clientSocket, responseMagic, 1,
                                 {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return false;
@@ -44,8 +44,8 @@ namespace {
         if (key.isEmpty()) return;
 
         const QString suffix = QLatin1Char('|') + key;
-        ctx.services.loginLimiter.recordSuccessWhere([&suffix](const QString& k) { return k.endsWith(suffix); });
-        ctx.services.loginNameLimiter.recordSuccess(key);
+        ctx.services.limiters[app::Limit::Login].recordSuccessWhere([&suffix](const QString& k) { return k.endsWith(suffix); });
+        ctx.services.limiters[app::Limit::LoginName].recordSuccess(key);
     }
 
     /** @brief The same, under each name a login may give for the account: its name and its id. */
@@ -70,7 +70,7 @@ RecoveryHandler::RecoveryHandler(ServerContext& context)
 void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketType clientSocket,
                                             const QString& peerIp, SecureLayer *secureLayer) {
     if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;
-    ctx.services.recoveryLimiter.recordFailure(peerIp);
+    ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -160,7 +160,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         ) == 0;
 
     if (!verified) {
-        ctx.services.recoveryLimiter.recordFailure(peerIp);
+        ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_SIGNATURE"}});
         return;
     }
@@ -210,7 +210,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     // Counted as it comes in, as a recovery request is: each one makes the
     // server hash, or wait for a slot to, whatever comes of it.
     if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_BACKUP_RECOVERY_RESPONSE)) return;
-    ctx.services.recoveryLimiter.recordFailure(peerIp);
+    ctx.services.limiters[app::Limit::Recovery].recordFailure(peerIp);
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {

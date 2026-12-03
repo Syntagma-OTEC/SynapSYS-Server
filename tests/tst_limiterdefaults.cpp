@@ -1,11 +1,12 @@
-// Pins every server limiter's numbers under an empty .env, as data/limiter-defaults.txt holds them, and what each
-// row means to RateLimiter: a failures row locks out after its number for its lockout, a budget row only refills.
+// Holds RateLimiters under an empty .env to data/limiter-defaults.txt, which the limiters as the server built them before
+// the table wrote: every row the same, and each built limiter behaving as its row says.
 
 #include <QtTest>
 
-#include "src/services/RateLimiter.h"
+#include "src/app/RateLimiters.h"
 
 using synapsys::services::RateLimiter;
+namespace app = synapsys::app;
 
 namespace {
 
@@ -35,6 +36,7 @@ class TestLimiterDefaults : public QObject {
 
 private slots:
     void everyLimiterOnce();
+    void theTableIsTheSnapshot();
     void eachRowMeansWhatItSays();
 };
 
@@ -46,33 +48,47 @@ void TestLimiterDefaults::everyLimiterOnce() {
     QCOMPARE(names.size(), all.size());
 }
 
+void TestLimiterDefaults::theTableIsTheSnapshot() {
+    const QList<Row> all = rows();
+    const auto table = app::RateLimiters::rows();
+    QCOMPARE(qsizetype(table.size()), all.size());
+    for (qsizetype i = 0; i < all.size(); ++i) {
+        const Row& r = all[i];
+        const app::LimiterRow& t = table[size_t(i)];
+        const bool budget = t.kind == app::LimiterKind::Budget;
+        QCOMPARE(QString::fromLatin1(t.name), r.name);
+        QCOMPARE(QString::fromLatin1(budget ? "budget" : "failures"), r.kind);
+        QCOMPARE(QString::fromLatin1(t.envKey ? t.envKey : "-"), r.envKey);
+        QCOMPARE(t.number, r.number);
+        QCOMPARE(t.window, r.window);
+        QCOMPARE(t.lockout, r.lockout);
+        QCOMPARE(t.longest, r.longest);
+        QCOMPARE(t.envMax, !t.envKey ? 0 : budget ? 1000000 : 1000);
+    }
+}
+
 void TestLimiterDefaults::eachRowMeansWhatItSays() {
+    app::RateLimiters built;
+    const auto limiters = built.all();
+    const QList<Row> all = rows();
+    QCOMPARE(qsizetype(limiters.size()), all.size());
+
     const QString key = QStringLiteral("someone");
-    for (const Row& r : rows()) {
+    for (qsizetype i = 0; i < all.size(); ++i) {
+        const Row& r = all[i];
+        QCOMPARE(QString::fromLatin1(limiters[size_t(i)].first), r.name);
+        RateLimiter& limiter = *limiters[size_t(i)].second;
         QVERIFY2(r.number > 0 && r.window > 0 && r.keys == 50000, qPrintable(r.name));
 
-        if (r.kind == QLatin1String("budget")) {
-            QVERIFY2(r.envKey != QLatin1String("-") && r.lockout == 0 && r.longest == 0, qPrintable(r.name));
-            RateLimiter budget = RateLimiter::refilling(r.number, r.window);
-            for (int i = 0; i < r.number; ++i) {
-                QVERIFY2(budget.isAllowed(key), qPrintable(r.name));
-                budget.recordFailure(key);
-            }
-            // Empty, it waits only for one request to come back: its window over its number, never a lockout.
-            const int wait = budget.secondsUntilUnlocked(key);
-            QVERIFY2(!budget.isAllowed(key) && wait >= 1 && wait <= (r.window + r.number - 1) / r.number, qPrintable(r.name));
-            continue;
-        }
+        for (int n = 0; n < r.number; ++n) QVERIFY2(limiter.take(key), qPrintable(r.name));
+        const int wait = limiter.secondsUntilUnlocked(key);
+        QVERIFY2(!limiter.isAllowed(key), qPrintable(r.name));
 
-        QVERIFY2(r.kind == QLatin1String("failures") && r.lockout > 0 && r.longest >= r.lockout, qPrintable(r.name));
-        RateLimiter failures(r.number, r.window, r.lockout);
-        if (r.longest > r.lockout) failures.escalateUpTo(r.longest);
-        for (int i = 0; i < r.number; ++i) {
-            QVERIFY2(failures.isAllowed(key), qPrintable(r.name));
-            failures.recordFailure(key);
-        }
-        const int wait = failures.secondsUntilUnlocked(key);
-        QVERIFY2(!failures.isAllowed(key) && wait > r.lockout - 5 && wait <= r.lockout, qPrintable(r.name));
+        // An empty budget waits only for one request to come back; a failures row is locked out for its lockout.
+        if (r.kind == QLatin1String("budget"))
+            QVERIFY2(r.lockout == 0 && wait >= 1 && wait <= (r.window + r.number - 1) / r.number, qPrintable(r.name));
+        else
+            QVERIFY2(r.kind == QLatin1String("failures") && wait > r.lockout - 5 && wait <= r.lockout, qPrintable(r.name));
     }
 }
 

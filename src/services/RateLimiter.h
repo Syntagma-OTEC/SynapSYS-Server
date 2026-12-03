@@ -102,6 +102,13 @@ namespace synapsys::services {
             return true;
         }
 
+        /** @brief isAllowed(), then recordFailure() when it is: spends one request. @return false when none is left. */
+        bool take(const QString& key) {
+            if (!isAllowed(key)) return false;
+            recordFailure(key);
+            return true;
+        }
+
         /** Records a failed attempt for `key`. Locks the key out if the threshold is now reached. */
         void recordFailure(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);

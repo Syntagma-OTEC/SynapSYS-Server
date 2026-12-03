@@ -92,7 +92,7 @@ void CallHandler::handleTicket(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_TICKET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_TICKET_RESPONSE)) return;
 
     // One answer for a channel that is not there and one this account may not see.
     const quint64 perms = isCallChannel(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -159,7 +159,7 @@ void CallHandler::handleJoined(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_JOINED_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_JOINED_RESPONSE)) return;
 
     CallService& calls = *ctx.calls;
     const std::optional<CallRegistry::Grant> grant =
@@ -246,7 +246,7 @@ void CallHandler::handleLeave(const std::string& message, SocketType clientSocke
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_LEAVE_RESPONSE)) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_LEAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_LEAVE_RESPONSE)) return;
 
     // Leaving a call they are not in is already done.
     if (ctx.calls) ctx.calls->takeOut(userId, -1, QString());
@@ -266,7 +266,7 @@ void CallHandler::handleSelf(const std::string& message, SocketType clientSocket
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_SELF_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_SELF_RESPONSE)) return;
 
     const uint64_t channel = ctx.calls ? ctx.calls->registry().setSelf(userId, obj["muted"].toBool(), obj["deafened"].toBool()) : 0;
     if (channel == 0) {
@@ -318,7 +318,7 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MODERATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MODERATE_RESPONSE)) return;
     // A moderator may take the stage themselves; nothing else here is done to oneself.
     const bool stageAction = action.startsWith(QLatin1String("stage_")) || action == QLatin1String("lower_hand");
     if (target == actorId && action != QLatin1String("stage_up")) {
@@ -473,7 +473,7 @@ void CallHandler::handleHand(const std::string& message, SocketType clientSocket
     // A raised hand reaches every moderator's screen: one a few seconds, whatever the button is pressed like.
     static services::RateLimiter hands = services::RateLimiter::refilling(1, 5);
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(action == QLatin1String("raise") ? hands : ctx.services.chatLimiter, QString::number(userId), clientSocket,
+    if (!requestBudget(action == QLatin1String("raise") ? hands : ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket,
                        secureLayer, MAGIC_CALL_HAND_RESPONSE))
         return;
 
@@ -522,7 +522,7 @@ void CallHandler::handleList(const std::string& message, SocketType clientSocket
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_LIST_RESPONSE)) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_LIST_RESPONSE)) return;
 
     // Only the calls of channels they see; with calls off, there are none.
     QJsonArray out;
@@ -542,7 +542,7 @@ void CallHandler::handleRooms(const std::string& message, SocketType clientSocke
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_ROOMS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_ROOMS_RESPONSE)) return;
 
     // Rooms are readable without calls on: they are the channel's, not a call's.
     if (!ctx.calls || !isCallChannel(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
@@ -584,7 +584,7 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_SAVE_RESPONSE)) return;
 
     const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) {
@@ -719,7 +719,7 @@ void CallHandler::handleRoomDelete(const std::string& message, SocketType client
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_DELETE_RESPONSE)) return;
 
     const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) {
@@ -769,7 +769,7 @@ void CallHandler::handleMove(const std::string& message, SocketType clientSocket
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MOVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MOVE_RESPONSE)) return;
 
     const quint64 perms = isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) {
@@ -927,7 +927,7 @@ void CallHandler::handleVoiceSettings(const std::string& message, SocketType cli
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_VOICE_SETTINGS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_VOICE_SETTINGS_RESPONSE)) return;
 
     const quint64 perms = ctx.calls && isCallChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) {
@@ -981,7 +981,7 @@ void CallHandler::handleVoice(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_VOICE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_VOICE_RESPONSE)) return;
 
     // Only a streaming channel's call can be watched without talking.
     const uint64_t channel = ctx.calls ? ctx.calls->registry().callOf(userId) : 0;
@@ -1020,7 +1020,7 @@ void CallHandler::handleStream(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_STREAM_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_STREAM_RESPONSE)) return;
 
     const uint64_t channel = ctx.calls ? ctx.calls->registry().callOf(userId) : 0;
     if (channel == 0) {
@@ -1054,7 +1054,7 @@ void CallHandler::handleWatch(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_WATCH_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_WATCH_RESPONSE)) return;
     if (!ctx.calls) {
         fail(QStringLiteral("NOT_IN_CALL"));
         return;
@@ -1091,7 +1091,7 @@ void CallHandler::handleDmTicket(const std::string& message, SocketType clientSo
         fail(QStringLiteral("VOICE_UNAVAILABLE"));
         return;
     }
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
 
     // As for the conversation's messages: two people who agreed to talk, neither blocking the other.
     switch (ctx.services.blocks.between(userId, peer)) {
@@ -1152,7 +1152,7 @@ void CallHandler::handleRemoteDmTicket(const QJsonObject& obj, SocketType client
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
 
     // Joined as the device, and the answer of a call hosted there comes later to this very device.
     if (client.deviceState != model::DeviceState::Linked) {

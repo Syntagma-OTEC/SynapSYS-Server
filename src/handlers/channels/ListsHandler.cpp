@@ -124,7 +124,7 @@ void ListsHandler::handleGet(const std::string& message, SocketType clientSocket
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_GET_RESPONSE)) return;
 
     if (!isList(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
@@ -155,7 +155,7 @@ void ListsHandler::handleItem(const std::string& message, SocketType clientSocke
     if (itemId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_ITEM_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_ITEM_RESPONSE)) return;
 
     // One answer for an item that is not there and one this account may not see.
     const auto item = ctx.messageController.listItem(itemId, true, userId);
@@ -201,7 +201,7 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     if (!assignee) { fail("ASSIGNEE_INVALID"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CREATE_RESPONSE)) return;
 
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -275,7 +275,7 @@ void ListsHandler::handleEdit(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_EDIT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_EDIT_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -308,7 +308,7 @@ void ListsHandler::handleMove(const std::string& message, SocketType clientSocke
     if (itemId == 0 || !lists::isId(column) || index < 0 || index > lists::kMaxItems) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_MOVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_MOVE_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -341,7 +341,7 @@ void ListsHandler::handleCheck(const std::string& message, SocketType clientSock
     if (itemId == 0 || index < 0 || index >= lists::kMaxChecklist || !obj["done"].isBool()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CHECK_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CHECK_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -365,7 +365,7 @@ void ListsHandler::handleVote(const std::string& message, SocketType clientSocke
     if (itemId == 0 || !obj["on"].isBool()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_VOTE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_VOTE_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -393,7 +393,7 @@ void ListsHandler::handleDelete(const std::string& message, SocketType clientSoc
     if (itemId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_DELETE_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -444,7 +444,7 @@ void ListsHandler::handleThread(const std::string& message, SocketType clientSoc
     if (itemId == 0 || name.isEmpty() || name.size() > kThreadNameMax) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_THREAD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_THREAD_RESPONSE)) return;
 
     const Access access = accessTo(ctx, itemId, userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
@@ -483,7 +483,7 @@ void ListsHandler::handleSettingsSave(const std::string& message, SocketType cli
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(actorId), clientSocket, secureLayer, MAGIC_LIST_SETTINGS_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(actorId), clientSocket, secureLayer, MAGIC_LIST_SETTINGS_SAVE_RESPONSE)) return;
 
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -515,7 +515,7 @@ void ListsHandler::handleTemplates(const std::string& message, SocketType client
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
 
     // For whoever may set a list up: they are what it is set up from.
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -548,7 +548,7 @@ void ListsHandler::handleTemplateSave(const std::string& message, SocketType cli
     if (channel == 0 || !content || written.size() > lists::kMaxTemplateChars) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
 
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -576,7 +576,7 @@ void ListsHandler::handleTemplateDelete(const std::string& message, SocketType c
     if (channel == 0 || templateId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
 
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
@@ -634,7 +634,7 @@ void ListsHandler::handleTemplateApply(const std::string& message, SocketType cl
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
 
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }

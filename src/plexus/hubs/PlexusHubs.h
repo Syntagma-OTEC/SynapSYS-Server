@@ -857,9 +857,6 @@ namespace synapsys::services {
         /** @brief Sends a live request and keeps it waiting; @p reply gets HOST_OFFLINE when it cannot go. */
         void ask(const Route& route, Pending pending, QJsonObject frame);
 
-        /** @brief Whether a refilling budget has room for @p key, spending one. */
-        static bool spend(RateLimiter& limiter, const QString& key);
-
         void audit(uint64_t actor, const QString& action, const QJsonObject& details);
         void hubsChanged();
         void adminChanged();

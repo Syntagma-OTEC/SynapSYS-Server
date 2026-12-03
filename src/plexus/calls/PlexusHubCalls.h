@@ -365,9 +365,6 @@ namespace synapsys::services {
         qint64 roomListMs() const { return config_.testHooks ? plexushubcall::kTestRoomListMs : plexushubcall::kRoomListMs; }
         qint64 linkDownMs() const { return config_.testHooks ? plexuscall::kTestLinkDownMs : plexuscall::kLinkDownMs; }
 
-        /** @brief Whether a refilling budget has room for @p key, spending one. */
-        static bool spend(RateLimiter& limiter, const QString& key);
-
         PlexusHubs& hubs_;
         PlexusLinks& links_;
         PlexusCalls& calls_;

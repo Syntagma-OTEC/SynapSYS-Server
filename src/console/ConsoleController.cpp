@@ -2266,37 +2266,9 @@ void ConsoleController::showFingerprint() {
         + network::identityFingerprint(ctx_.services.identity.publicKeyBytes()).toStdString());
 }
 
-namespace {
-    /** @brief Every rate limiter, by the name the console shows it under. */
-    std::vector<std::pair<const char*, services::RateLimiter*>> everyLimiter(model::ServerServices& s) {
-        return {
-            { "login",     &s.loginLimiter },
-            { "login-ip",  &s.loginIpLimiter },
-            { "invite-ip", &s.inviteLimiter },
-            { "prekey",    &s.prekeyLimiter },
-            { "recovery",  &s.recoveryLimiter },
-            { "upload",    &s.uploadLimiter },
-            { "gif",       &s.gifLimiter },
-            { "chat",      &s.chatLimiter },
-            { "typing",    &s.typingLimiter },
-            { "query",     &s.queryLimiter },
-            { "search",    &s.searchLimiter },
-            { "transfer",  &s.transferLimiter },
-            { "password",  &s.passwordOpLimiter },
-            { "login-attempt", &s.loginAttemptLimiter },
-            { "login-net", &s.loginNetLimiter },
-            { "login-attempt-net", &s.loginAttemptNetLimiter },
-            { "accept",    &s.acceptLimiter },
-            { "login-name", &s.loginNameLimiter },
-            { "profile",   &s.profileLimiter },
-            { "link-join", &s.linkJoinLimiter },
-        };
-    }
-}
-
 void ConsoleController::listLockouts() {
     int total = 0;
-    for (const auto& [name, limiter] : everyLimiter(ctx_.services)) {
+    for (const auto& [name, limiter] : ctx_.services.limiters.all()) {
         for (const auto& [key, secs] : limiter->lockouts()) {
             ++total;
             // Screen only: a key is an address or a name, and SECURITY.md
@@ -2327,13 +2299,13 @@ void ConsoleController::unlockKey(const QStringList& args) {
 
     // Every limiter: the operator knows who is locked out, not which limiter
     // did it, and clearing a key a limiter never held is a no-op.
-    for (const auto& [name, limiter] : everyLimiter(ctx_.services))
+    for (const auto& [name, limiter] : ctx_.services.limiters.all())
         for (const QString& k : std::as_const(keys)) limiter->recordSuccess(k);
 
     // The login lockout is keyed "<address>|<name>": cleared by either part.
     const QString prefix = key + QLatin1Char('|');
     const QString suffix = QLatin1Char('|') + key.toLower();
-    ctx_.services.loginLimiter.recordSuccessWhere([&](const QString& k) { return k.startsWith(prefix) || k.endsWith(suffix); });
+    ctx_.services.limiters[app::Limit::Login].recordSuccessWhere([&](const QString& k) { return k.startsWith(prefix) || k.endsWith(suffix); });
 
     logSensitive("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
 }

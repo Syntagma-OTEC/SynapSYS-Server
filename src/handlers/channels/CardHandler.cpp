@@ -39,7 +39,7 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
     const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
 
     // Counted like any message: a card is stored and sent to everyone like one.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(authorId), clientSocket, secureLayer, MAGIC_CARD_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(authorId), clientSocket, secureLayer, MAGIC_CARD_CREATE_RESPONSE)) return;
 
     const uint64_t channel = idFrom(obj["channelId"]);
     const QString kind = obj["kind"].toString();
@@ -109,7 +109,7 @@ void CardHandler::handleVote(const std::string& message, SocketType clientSocket
     if (id == 0 || !obj["picks"].isArray()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_VOTE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_VOTE_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     if (!card || card->kind != cards::kPoll) { fail("MESSAGE_NOT_FOUND"); return; }
@@ -150,7 +150,7 @@ void CardHandler::handleClose(const std::string& message, SocketType clientSocke
     if (id == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CARD_CLOSE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CARD_CLOSE_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     const quint64 perms = card ? channelPermissions(ctx, actorId, QString::number(card->channelId)) : 0;
@@ -186,7 +186,7 @@ void CardHandler::handleSubmit(const std::string& message, SocketType clientSock
     if (id == 0 || !obj["answers"].isArray()) { fail(QStringLiteral("INVALID_FORMAT")); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_SUBMIT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_SUBMIT_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     if (!card || card->kind != cards::kForm) { fail(QStringLiteral("MESSAGE_NOT_FOUND")); return; }
@@ -229,7 +229,7 @@ void CardHandler::handleMine(const std::string& message, SocketType clientSocket
     if (id == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_MINE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_MINE_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     if (!card || card->kind != cards::kForm
@@ -257,7 +257,7 @@ void CardHandler::handleAnswers(const std::string& message, SocketType clientSoc
     if (id == 0 || offset < 0 || offset > 1000000) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_ANSWERS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_ANSWERS_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     const quint64 perms = card ? channelPermissions(ctx, userId, QString::number(card->channelId)) : 0;

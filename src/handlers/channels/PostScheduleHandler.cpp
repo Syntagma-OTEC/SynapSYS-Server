@@ -166,7 +166,7 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
     if (at < nowMs() + posts::kMinScheduleAheadMs || at > nowMs() + posts::kMaxScheduleAheadMs) { fail("INVALID_TIME"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_RESPONSE)) return;
 
     for (const Copy& c : copies)
         if (const QString refused = postRefusal(ctx, userId, c.channel); !refused.isEmpty()) { fail(refused); return; }
@@ -256,7 +256,7 @@ void PostScheduleHandler::handleScheduled(const std::string& message, SocketType
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULED_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULED_RESPONSE)) return;
 
     const quint64 perms = isAnnouncements(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -304,7 +304,7 @@ void PostScheduleHandler::handleCancel(const std::string& message, SocketType cl
     if (groupId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE)) return;
 
     // Its author; or whoever manages posts in every channel it goes to, over an author they outrank.
     const auto group = ctx.messageController.scheduledGroup(groupId);

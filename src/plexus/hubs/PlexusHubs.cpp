@@ -233,12 +233,6 @@ std::vector<std::pair<QString, QByteArray>> PlexusHubs::takeSentAway(quint64 lin
     return out;
 }
 
-bool PlexusHubs::spend(RateLimiter& limiter, const QString& key) {
-    if (!limiter.isAllowed(key)) return false;
-    limiter.recordFailure(key);
-    return true;
-}
-
 void PlexusHubs::audit(uint64_t actor, const QString& action, const QJsonObject& details) {
     if (host_.audit) host_.audit(actor, action, details);
 }
@@ -1112,7 +1106,7 @@ void PlexusHubs::search(uint64_t userId, const QString& hostFp, const QString& h
 
     if (hostFp.isEmpty()) {
         if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        if (!spend(searchesPerMember_, ownFp_ + QLatin1Char(':') + QString::number(userId)) || !spend(searchesPerServer_, ownFp_))
+        if (!searchesPerMember_.take(ownFp_ + QLatin1Char(':') + QString::number(userId)) || !searchesPerServer_.take(ownFp_))
             return fail(QStringLiteral("RATE_LIMITED"));
         QString error;
         QJsonObject page = searchAnswer(hub, ownFp_, userId, query, &error);

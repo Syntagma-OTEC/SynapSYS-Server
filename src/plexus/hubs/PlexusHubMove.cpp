@@ -247,7 +247,7 @@ void PlexusHubs::startMove(const QString& hubId, const QString& target, const QS
         else servers << r.fp;
     }
     if (by == QLatin1String("owner") && !member) return done(QStringLiteral("NOT_ALLOWED"), {});
-    if (!spend(moveStarts_, hubId)) return done(QStringLiteral("RATE_LIMITED"), {});
+    if (!moveStarts_.take(hubId)) return done(QStringLiteral("RATE_LIMITED"), {});
 
     // Asked first: which of the hub's servers the target has links to, and whether it can take the hub at all.
     const QString req = newId();
@@ -291,7 +291,7 @@ void PlexusHubs::answerProbe(const Route& route, const QJsonObject& frame) {
 
     // Within the asking link's budget: as many as an owner may start moves, so the answers do not map this server's
     // links and hub ids for anyone who asks.
-    if (!spend(moveProbes_, route.fp)) {
+    if (!moveProbes_.take(route.fp)) {
         answer.insert(QStringLiteral("retryAfterSeconds"), 60);
         return send(QStringLiteral("RATE_LIMITED"));
     }
@@ -1117,7 +1117,7 @@ void PlexusHubs::answerExport(const Route& route, const QJsonObject& frame) {
     }
     if (row.state == QLatin1String("asked")) return fail(QStringLiteral("RATE_LIMITED"), 1);
     if (row.state != QLatin1String("copying")) return fail(QStringLiteral("NOT_FOUND"));
-    if (!spend(movePages_, route.fp)) return fail(QStringLiteral("RATE_LIMITED"), 1);
+    if (!movePages_.take(route.fp)) return fail(QStringLiteral("RATE_LIMITED"), 1);
 
     QString next, error;
     const QJsonArray items = exportPage(hub, row, section, cursor, &next, &error);
@@ -1329,7 +1329,7 @@ void PlexusHubs::answerMoveFile(const Route& route, const QJsonObject& frame) {
     const auto index = countIn(frame.value(QLatin1String("index")), 1 << 20);
     const auto part = countIn(frame.value(QLatin1String("part")), 64);
     if (!isId(fileId) || !index || !part) return fail(QStringLiteral("INVALID_FORMAT"));
-    if (!spend(movePieces_, route.fp)) return fail(QStringLiteral("RATE_LIMITED"), 1);
+    if (!movePieces_.take(route.fp)) return fail(QStringLiteral("RATE_LIMITED"), 1);
     const auto record = attachments_ ? attachments_->find(fileId) : std::nullopt;
     if (!record || record->hub != hub || record->toLinkId != 0 || record->hubPost.isEmpty() || *index >= record->chunkCount)
         return fail(QStringLiteral("NOT_FOUND"));

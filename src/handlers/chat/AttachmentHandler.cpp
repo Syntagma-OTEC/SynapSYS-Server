@@ -205,8 +205,8 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     });
 
     const QString limiterKey = QString::number(userId);
-    if (!ctx.services.uploadLimiter.isAllowed(limiterKey)) return refuse("RATE_LIMITED");
-    ctx.services.uploadLimiter.recordFailure(limiterKey);   // every upload counts toward the window
+    if (!ctx.services.limiters[app::Limit::Upload].isAllowed(limiterKey)) return refuse("RATE_LIMITED");
+    ctx.services.limiters[app::Limit::Upload].recordFailure(limiterKey);   // every upload counts toward the window
 
     expireIdle();
     if (uploads_.size() >= kMaxConcurrentUploads) return refuse("TOO_MANY_UPLOADS");
@@ -352,13 +352,12 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
 
     // Per account, and answered with the attachment it was for.
     const QString budgetKey = QString::number(client.user.userId());
-    if (!ctx.services.transferLimiter.isAllowed(budgetKey)) {
+    if (!ctx.services.limiters[app::Limit::Transfer].take(budgetKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1,
             {{"attachmentId", id}, {"error", "RATE_LIMITED"},
-             {"retryAfterSeconds", ctx.services.transferLimiter.secondsUntilUnlocked(budgetKey)}});
+             {"retryAfterSeconds", ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(budgetKey)}});
         return;
     }
-    ctx.services.transferLimiter.recordFailure(budgetKey);
 
     expireIdle();
     auto it = uploads_.find(id);
@@ -441,13 +440,12 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
 
     // Per account, and answered with the chunk it was for.
     const QString budgetKey = QString::number(client.user.userId());
-    if (!ctx.services.transferLimiter.isAllowed(budgetKey)) {
+    if (!ctx.services.limiters[app::Limit::Transfer].take(budgetKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1,
             {{"attachmentId", id}, {"index", index}, {"error", "RATE_LIMITED"},
-             {"retryAfterSeconds", ctx.services.transferLimiter.secondsUntilUnlocked(budgetKey)}});
+             {"retryAfterSeconds", ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(budgetKey)}});
         return;
     }
-    ctx.services.transferLimiter.recordFailure(budgetKey);
 
     if (!isAttachmentId(id)) return refuse();
 

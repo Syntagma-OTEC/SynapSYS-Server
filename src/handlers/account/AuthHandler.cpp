@@ -57,7 +57,7 @@ namespace {
      *
      * Per address, so a stranger guessing at a name locks out only themselves
      * and never the name's holder; the name over every address only slows
-     * turns strangers away for a while (ServerServices::loginNameLimiter).
+     * turns strangers away for a while (app::Limit::LoginName).
      */
     QString lockoutKeyFor(const QString& name, const QString& address) {
         return address + QLatin1Char('|') + name;
@@ -279,7 +279,7 @@ AuthHandler::AuthHandler(ServerContext& context)
 void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
                                   Client& client, SecureLayer* secureLayer) {
     // Asked before anyone has logged in, so budgeted by address.
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("salt:") + peerIp, clientSocket, secureLayer, MAGIC_LOGIN_SALT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("salt:") + peerIp, clientSocket, secureLayer, MAGIC_LOGIN_SALT_RESPONSE)) return;
 
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     // Trimmed as a login trims it, so both find the same account.
@@ -383,8 +383,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         StrangerLogins::note();
 
         // Wrong passwords, by host and by its network.
-        for (auto* limiter : { &ctx.services.loginIpLimiter, &ctx.services.loginNetLimiter }) {
-            const QString& key = limiter == &ctx.services.loginIpLimiter ? network.host : network.net;
+        for (auto* limiter : { &ctx.services.limiters[app::Limit::LoginIp], &ctx.services.limiters[app::Limit::LoginNet] }) {
+            const QString& key = limiter == &ctx.services.limiters[app::Limit::LoginIp] ? network.host : network.net;
             if (!limiter->isAllowed(key)) {
                 secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
                     {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", limiter->secondsUntilUnlocked(key)}});
@@ -393,15 +393,15 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         }
 
         // Every password check, passed or failed, by host and by its network.
-        if (!ctx.services.loginAttemptLimiter.isAllowed(network.host)
-            || !ctx.services.loginAttemptNetLimiter.isAllowed(network.net)) {
-            const int wait = std::max(ctx.services.loginAttemptLimiter.secondsUntilUnlocked(network.host),
-                                      ctx.services.loginAttemptNetLimiter.secondsUntilUnlocked(network.net));
+        if (!ctx.services.limiters[app::Limit::LoginAttempt].isAllowed(network.host)
+            || !ctx.services.limiters[app::Limit::LoginAttemptNet].isAllowed(network.net)) {
+            const int wait = std::max(ctx.services.limiters[app::Limit::LoginAttempt].secondsUntilUnlocked(network.host),
+                                      ctx.services.limiters[app::Limit::LoginAttemptNet].secondsUntilUnlocked(network.net));
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
             return false;
         }
-        ctx.services.loginAttemptLimiter.recordFailure(network.host);
-        ctx.services.loginAttemptNetLimiter.recordFailure(network.net);
+        ctx.services.limiters[app::Limit::LoginAttempt].recordFailure(network.host);
+        ctx.services.limiters[app::Limit::LoginAttemptNet].recordFailure(network.net);
     }
 
     // The account's known devices share one budget of their own, wherever they are.
@@ -415,9 +415,9 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     // hold a login worker per try, and a crowd holding them all keeps everyone
     // out, the account's own devices included. Those, and remembered logins,
     // still get in: the account's holder is not locked out.
-    if (!knownDevice && !ctx.services.loginNameLimiter.isAllowed(nameKey)) {
+    if (!knownDevice && !ctx.services.limiters[app::Limit::LoginName].isAllowed(nameKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
-            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginNameLimiter.secondsUntilUnlocked(nameKey)}});
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.limiters[app::Limit::LoginName].secondsUntilUnlocked(nameKey)}});
         return false;
     }
     //
@@ -444,8 +444,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
             return false;
         }
-        if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
-            int wait = ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey);
+        if (!ctx.services.limiters[app::Limit::Login].isAllowed(limiterKey)) {
+            int wait = ctx.services.limiters[app::Limit::Login].secondsUntilUnlocked(limiterKey);
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
             return false;
         }
@@ -477,7 +477,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             if (synapsys::services::apoptosis::armed())
                 codeMatched = opens(hasCode ? slot.hash : decoyVerifier(), accountId, passwordHash, legacyHash) && hasCode;
         } catch (const synapsys::auth_detail::HashGateBusy&) {
-            ctx.services.loginIpLimiter.recordFailure(network.host);
+            ctx.services.limiters[app::Limit::LoginIp].recordFailure(network.host);
             throw;
         }
 
@@ -508,11 +508,11 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         }
 
         if (!valid) {
-            ctx.services.loginLimiter.recordFailure(limiterKey);
-            ctx.services.loginNameLimiter.recordFailure(nameKey);
+            ctx.services.limiters[app::Limit::Login].recordFailure(limiterKey);
+            ctx.services.limiters[app::Limit::LoginName].recordFailure(nameKey);
             if (!knownDevice) {
-                ctx.services.loginIpLimiter.recordFailure(network.host);
-                ctx.services.loginNetLimiter.recordFailure(network.net);
+                ctx.services.limiters[app::Limit::LoginIp].recordFailure(network.host);
+                ctx.services.limiters[app::Limit::LoginNet].recordFailure(network.net);
             }
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
             return false;
@@ -534,8 +534,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         // The account's own budget is cleared by its holder logging in; the
         // address's is not. An address that guesses at other accounts between
         // its own logins would otherwise never run out of guesses.
-        ctx.services.loginLimiter.recordSuccess(limiterKey);
-        ctx.services.loginNameLimiter.recordSuccess(nameKey);
+        ctx.services.limiters[app::Limit::Login].recordSuccess(limiterKey);
+        ctx.services.limiters[app::Limit::LoginName].recordSuccess(nameKey);
     }
 
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
@@ -638,8 +638,8 @@ bool AuthHandler::handleResume(const std::string& message, SocketType clientSock
     // be guessed, but one that is refused still costs, so trying is no cheaper
     // here than at the password.
     const synapsys::net::NetworkKeys network = synapsys::net::networkKeysFor(peerIp);
-    for (auto* limiter : { &ctx.services.loginIpLimiter, &ctx.services.loginNetLimiter }) {
-        const QString& key = limiter == &ctx.services.loginIpLimiter ? network.host : network.net;
+    for (auto* limiter : { &ctx.services.limiters[app::Limit::LoginIp], &ctx.services.limiters[app::Limit::LoginNet] }) {
+        const QString& key = limiter == &ctx.services.limiters[app::Limit::LoginIp] ? network.host : network.net;
         if (!limiter->isAllowed(key)) {
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
                 {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", limiter->secondsUntilUnlocked(key)}});
@@ -648,8 +648,8 @@ bool AuthHandler::handleResume(const std::string& message, SocketType clientSock
     }
 
     const auto refuse = [&] {
-        ctx.services.loginIpLimiter.recordFailure(network.host);
-        ctx.services.loginNetLimiter.recordFailure(network.net);
+        ctx.services.limiters[app::Limit::LoginIp].recordFailure(network.host);
+        ctx.services.limiters[app::Limit::LoginNet].recordFailure(network.net);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "RESUME_REFUSED"}});
         return false;
     };
@@ -966,7 +966,7 @@ void AuthHandler::handleApoptosisSet(const std::string& message, SocketType clie
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
     if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
 
     // The password just checked is the account's: a code equal to it would
@@ -1009,7 +1009,7 @@ void AuthHandler::handleApoptosisRemove(const std::string& message, SocketType c
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
     if (!verifyCurrentPassword(doc.object(), clientSocket, client, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
 
     if (!ctx.userDatabase.removeApoptosisExtra(userId)) {
@@ -1059,8 +1059,8 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
-    if (!ctx.services.inviteLimiter.isAllowed(peerIp)) {
-        int wait = ctx.services.inviteLimiter.secondsUntilUnlocked(peerIp);
+    if (!ctx.services.limiters[app::Limit::InviteIp].isAllowed(peerIp)) {
+        int wait = ctx.services.limiters[app::Limit::InviteIp].secondsUntilUnlocked(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return;
     }
@@ -1078,7 +1078,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, QString::number(userId));
     if (inviteResult != InviteResult::Valid) {
-        ctx.services.inviteLimiter.recordFailure(peerIp);
+        ctx.services.limiters[app::Limit::InviteIp].recordFailure(peerIp);
         QString reason;
         switch (inviteResult) {
             case InviteResult::Expired:     reason = "INVITE_EXPIRED";     break;
@@ -1108,7 +1108,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     // A name that passes for one already taken counts as taken.
     if (ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() != 0
         || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
-        ctx.services.inviteLimiter.recordFailure(peerIp);
+        ctx.services.limiters[app::Limit::InviteIp].recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         return;
     }
@@ -1212,7 +1212,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     const qint64 userId = client.user.userId();
     // Each one ends in a roster rebuilt and sent to everyone, and may carry
     // two images to decode.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
 
     QString username = obj.value("username").toString();
     QString currentPwd = obj.value("current").toString();
@@ -1351,9 +1351,9 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         }
     }
 
-    if (!newPwd.isEmpty() && !ctx.services.loginLimiter.isAllowed(limiterKey)) {
+    if (!newPwd.isEmpty() && !ctx.services.limiters[app::Limit::Login].isAllowed(limiterKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
-            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.limiters[app::Limit::Login].secondsUntilUnlocked(limiterKey)}});
         return false;
     }
 
@@ -1378,7 +1378,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             return false;
         }
         if (!matches) {
-            ctx.services.loginLimiter.recordFailure(limiterKey);
+            ctx.services.limiters[app::Limit::Login].recordFailure(limiterKey);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "WRONG_PASSWORD"}});
             return false;
         }
@@ -1437,7 +1437,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         case UserDatabase::UpdateResult::Updated: {
             // A new password ends the other sessions on the old one, before the sync below copies the new hash into them.
             if (!newPwd.isEmpty()) {
-                ctx.services.loginLimiter.recordSuccess(limiterKey);
+                ctx.services.limiters[app::Limit::Login].recordSuccess(limiterKey);
                 disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket,
                                        QString::fromStdString(argon2NewPwd));
             }
@@ -1481,7 +1481,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             break;
 
         case UserDatabase::UpdateResult::WrongPassword:
-            ctx.services.loginLimiter.recordFailure(limiterKey);
+            ctx.services.limiters[app::Limit::Login].recordFailure(limiterKey);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
                 {{"error", "WRONG_PASSWORD"}});
             break;
@@ -1598,7 +1598,7 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
 
     // Each answer can carry kMaxAvatarRequest pictures.
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userIdOn(ctx, clientSocket)), clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userIdOn(ctx, clientSocket)), clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
     if (doc.isNull() || !doc.isObject()) {
@@ -1627,7 +1627,7 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
 
 bool AuthHandler::spendPasswordOp(const Client& client, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic) {
     int retryAfter = 0;
-    if (ctx.services.passwordOpLimiter.trySpend(QStringLiteral("pw:") + QString::number(client.user.userId()), 1.0, &retryAfter))
+    if (ctx.services.limiters[app::Limit::PasswordOp].trySpend(QStringLiteral("pw:") + QString::number(client.user.userId()), 1.0, &retryAfter))
         return true;
 
     secureLayer->sendSecure(clientSocket, responseMagic, 1,
@@ -1646,9 +1646,9 @@ bool AuthHandler::verifyCurrentPassword(const QJsonObject& request, SocketType c
         return false;
     }
 
-    if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
+    if (!ctx.services.limiters[app::Limit::Login].isAllowed(limiterKey)) {
         secureLayer->sendSecure(clientSocket, responseMagic, 1,
-            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.limiters[app::Limit::Login].secondsUntilUnlocked(limiterKey)}});
         return false;
     }
 
@@ -1659,7 +1659,7 @@ bool AuthHandler::verifyCurrentPassword(const QJsonObject& request, SocketType c
     const User current = ctx.userDatabase.getUserForLogin(static_cast<qint64>(client.user.userId()));
     if (!isTransportHash(currentPwd) || current.hashedPassword().isEmpty()
         || !opens(current.hashedPassword(), current.accountId(), currentPwd, currentLegacy)) {
-        ctx.services.loginLimiter.recordFailure(limiterKey);
+        ctx.services.limiters[app::Limit::Login].recordFailure(limiterKey);
         secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "WRONG_PASSWORD"}});
         return false;
     }
@@ -1675,7 +1675,7 @@ bool AuthHandler::verifyCurrentPassword(const QJsonObject& request, SocketType c
         }
     }
 
-    ctx.services.loginLimiter.recordSuccess(limiterKey);
+    ctx.services.limiters[app::Limit::Login].recordSuccess(limiterKey);
     return true;
 }
 
@@ -1746,7 +1746,7 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
         return;
     }
 
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
     // Once the account has a device list, only a device it holds makes codes: one removed
     // from it knows the password still, and codes of its own would let it back in.
@@ -1813,7 +1813,7 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
 
     // As for new codes, but a device not linked may set up an account a recovery left without a
     // recovery key: the recovering device does that at its first sign-in, before it is linked.

@@ -107,7 +107,7 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     // Only from a server taking part, within its budget, for one of its own members, signed by it.
     const auto row = hostStore_.server(j->hub, route->fp);
     if (!row || row->state != QLatin1String("member")) return refuse(QStringLiteral("NOT_FOUND"));
-    if (!spend(joinsPerServer_, route->fp)) return refuse(QStringLiteral("RATE_LIMITED"));
+    if (!joinsPerServer_.take(route->fp)) return refuse(QStringLiteral("RATE_LIMITED"));
     if (route->key.isEmpty() || j->card.fp != route->fp || !j->card.signedBy(ownKey_, j->hub, route->key)) {
         links_.strikeLink(route->linkId, "it sent a hub member card that fails its signature");
         return refuse(QStringLiteral("BAD_SIGNATURE"));
@@ -243,7 +243,7 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
             const auto held = hostStore_.member(o->hub, route->fp, o->userId);
             const bool newerKey = !o->signPub.isEmpty() && (!held || held->card.signPub != o->signPub)
                                && o->act.signedBy(o->signPub, ownKey_, o->hub, route->key, o->userId);
-            if (!newerKey || !spend(newKeyRefusals_, route->fp + QLatin1Char(':') + QString::number(o->userId)))
+            if (!newerKey || !newKeyRefusals_.take(route->fp + QLatin1Char(':') + QString::number(o->userId)))
                 links_.strikeLink(route->linkId, "it sent a hub act that fails its signature");
         }
         // A file whose blob is not the one signed for: its home server checks that before it queues anything.
@@ -346,7 +346,7 @@ PlexusHubs::Handled PlexusHubs::onFile(const Item& item) {
         const int units = static_cast<int>((missingBytes + plexusdm::kFileBudgetUnit - 1) / plexusdm::kFileBudgetUnit);
         bool within = true;
         for (int i = 0; i < units && within; ++i)
-            within = spend(parkBytesPerMember_, route->fp + QLatin1Char(':') + QString::number(c->userId)) && spend(parkBytesPerLink_, route->fp);
+            within = parkBytesPerMember_.take(route->fp + QLatin1Char(':') + QString::number(c->userId)) && parkBytesPerLink_.take(route->fp);
         if (!within) return discard(QStringLiteral("RATE_LIMITED"));
 
         // In the store's own chunks, a day to live until the act binds the file to its post.
@@ -601,7 +601,7 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
     RateLimiter& budget = op == QLatin1String("avatar") ? avatarsPerMember_
                         : op == QLatin1String("file")   ? filePiecesPerMember_
                         : op == QLatin1String("search") ? searchesPerMember_ : readsPerMember_;
-    if (!spend(budget, who) || (op == QLatin1String("search") && !spend(searchesPerServer_, route.fp))) {
+    if (!budget.take(who) || (op == QLatin1String("search") && !searchesPerServer_.take(route.fp))) {
         answer.insert(QStringLiteral("retryAfterSeconds"), 1);
         return send(QStringLiteral("RATE_LIMITED"));
     }
@@ -1054,8 +1054,8 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     }
 
     // Within the member's and its server's budgets.
-    if (!spend(opsPerMember_, fp + QLatin1Char(':') + QString::number(userId))) return fail("RATE_LIMITED");
-    if (fp != ownFp_ && !spend(opsPerServer_, fp)) return fail("RATE_LIMITED");
+    if (!opsPerMember_.take(fp + QLatin1Char(':') + QString::number(userId))) return fail("RATE_LIMITED");
+    if (fp != ownFp_ && !opsPerServer_.take(fp)) return fail("RATE_LIMITED");
 
     // Signed by the key the member's card names, for this hub, channel, post and payload.
     if (!act.signedBy(member->card.signPub, ownKey_, hubId, authorKey, userId)) return fail("BAD_SIGNATURE");

@@ -243,7 +243,7 @@ QString PlexusDm::ask(const Route& route, const Question& question) {
     if (!route.up) return QStringLiteral("PEER_UNREACHABLE");
 
     // A member looks up so many people on other servers an hour; the names typed are never written anywhere.
-    if (question.byName && !spend(lookupsOut_, QString::number(question.userId))) return QStringLiteral("RATE_LIMITED");
+    if (question.byName && !lookupsOut_.take(QString::number(question.userId))) return QStringLiteral("RATE_LIMITED");
 
     KeysQuestion q;
     q.id = newId();
@@ -352,12 +352,6 @@ PlexusLinks::Enqueued PlexusDm::enqueue(const Route& route, const QString& itemK
     return links_.enqueueWithTtl(route.fingerprint, itemKind, body, ttlMs, owner).status;
 }
 
-bool PlexusDm::spend(RateLimiter& limiter, const QString& key) {
-    if (!limiter.isAllowed(key)) return false;
-    limiter.recordFailure(key);
-    return true;
-}
-
 bool PlexusDm::firstCopiesMade(uint64_t userId, const QByteArray& sendId) {
     const QString key = QString::number(userId) + QLatin1Char(':') + b64(sendId);
     std::lock_guard<std::mutex> lock(mutex_);
@@ -393,7 +387,7 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
     if (item.device) {
         if (!messagesAllowed(row)) return { QStringLiteral("NO_DM_SESSION"), {} };
     } else if (burstSpends(QStringLiteral("out:%1:%2:%3").arg(route.linkId).arg(from).arg(item.toUserId), item.toDeviceId)
-               && !spend(requestsOut_, QString::number(from))) {
+               && !requestsOut_.take(QString::number(from))) {
         // One request per device of the person: the budget counts a round of them once.
         return { QStringLiteral("RATE_LIMITED"), {} };
     }
@@ -751,8 +745,8 @@ PlexusDm::Handled PlexusDm::onKeys(const Item& item) {
     // Within the asker's and the link's budgets, or answered so; never a strike on the link.
     const QString who = QStringLiteral("%1:%2").arg(r->linkId).arg(q->fromUserId);
     const QString link = QString::number(r->linkId);
-    const bool allowed = q->byName ? spend(lookupsPerRemote_, who) && spend(lookupsPerLink_, link)
-                                   : spend(keysPerRemote_, who) && spend(keysPerLink_, link);
+    const bool allowed = q->byName ? lookupsPerRemote_.take(who) && lookupsPerLink_.take(link)
+                                   : keysPerRemote_.take(who) && keysPerLink_.take(link);
     if (!allowed) {
         a.status = KeysAnswer::Status::RateLimited;
         enqueue(*r, kind::KeysAns, a.toBody(), kKeysTtlMs);
@@ -770,7 +764,7 @@ PlexusDm::Handled PlexusDm::onKeys(const Item& item) {
     QJsonObject keys;
     if (!blocked && keysAnswered(q->byName, exists, requestsOn, row)) {
         // One-time prekeys only for a pair already accepted, and within the member's own budget.
-        const bool spendOpk = mayGiveOneTimeKeys(row) && spend(oneTimeKeysPerTarget_, QString::number(target));
+        const bool spendOpk = mayGiveOneTimeKeys(row) && oneTimeKeysPerTarget_.take(QString::number(target));
         keys = keysAnswer(q->want, target, spendOpk);
     }
 
@@ -880,10 +874,10 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
     // Per remote person, per member from that link, and per link; a request per device of the person counts once.
     const QString who = QStringLiteral("%1:%2").arg(r->linkId).arg(from);
     bool allowed = true;
-    if (req->device) allowed = spend(devicesPerRemote_, who);
+    if (req->device) allowed = devicesPerRemote_.take(who);
     else if (burstSpends(QStringLiteral("in:%1:%2:%3").arg(r->linkId).arg(from).arg(to), req->toDeviceId))
-        allowed = spend(requestsPerRemote_, who) && spend(requestsPerMember_, QStringLiteral("%1:%2").arg(r->linkId).arg(to))
-               && spend(requestsPerLink_, QString::number(r->linkId));
+        allowed = requestsPerRemote_.take(who) && requestsPerMember_.take(QStringLiteral("%1:%2").arg(r->linkId).arg(to))
+               && requestsPerLink_.take(QString::number(r->linkId));
     if (!allowed) return Handled::Dropped;
 
     // To a device the member's list holds, and a first message keyed to exactly the member's devices. Without a
@@ -993,7 +987,7 @@ PlexusDm::Handled PlexusDm::onReject(const Item& item) {
 
     // "The keys are gone" for a pair the member began or accepted, to a device of theirs, within budget; nothing changes here.
     if (!rejectAllowed(store_.pair(c->toUserId, r->linkId, c->fromUserId))) return Handled::Dropped;
-    if (!spend(rejectsPerRemote_, QStringLiteral("%1:%2").arg(r->linkId).arg(c->fromUserId))) return Handled::Dropped;
+    if (!rejectsPerRemote_.take(QStringLiteral("%1:%2").arg(r->linkId).arg(c->fromUserId))) return Handled::Dropped;
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
 
     const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
@@ -1048,11 +1042,10 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
 
     // As the chat limiter counts a member's direct messages, per remote account; past it, refused and not delivered.
     const QString key = QStringLiteral("plx:%1:%2:dm").arg(r->linkId).arg(from);
-    if (!chatLimiter_.isAllowed(key)) {
+    if (!chatLimiter_.take(key)) {
         refuse(*r, m->sendId, from, to, QStringLiteral("RATE_LIMITED"));
         return Handled::Taken;
     }
-    chatLimiter_.recordFailure(key);
 
     // Only between two people who agreed to talk; the same refusal whoever the id names.
     if (!db_.userExists(to) || !messagesAllowed(store_.pair(to, r->linkId, from)) || operatorBlockedRoute(*r, from)) {
@@ -1193,7 +1186,7 @@ PlexusDm::Handled PlexusDm::onDone(const Item& item) {
     const auto receipts = parseDone(item.body, &id);
     const auto r = routeOf(item);
     if (!receipts || !r) return Handled::Dropped;
-    if (!spend(receiptsPerLink_, QString::number(r->linkId))) return Handled::Dropped;
+    if (!receiptsPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
     switch (store_.markSeen(r->linkId, id)) {
         case Delivered::Duplicate:
@@ -1219,7 +1212,7 @@ PlexusDm::Handled PlexusDm::onRefused(const Item& item) {
     const auto refused = RefusedItem::parse(item.body);
     const auto r = routeOf(item);
     if (!refused || !r) return Handled::Dropped;
-    if (!spend(receiptsPerLink_, QString::number(r->linkId))) return Handled::Dropped;
+    if (!receiptsPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
     switch (store_.markSeen(r->linkId, refused->id)) {
         case Delivered::Duplicate:

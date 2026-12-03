@@ -454,7 +454,7 @@ void SyncHandler::handleAppend(const std::string& message, SocketType clientSock
 
     // Per device: so many frames, as a file's chunks, and so many bytes.
     const QString budgetKey = QStringLiteral("syncw:%1:%2").arg(userId).arg(deviceId);
-    if (!requestBudget(ctx.services.transferLimiter, budgetKey, clientSocket, secureLayer, MAGIC_SYNC_APPEND_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Transfer], budgetKey, clientSocket, secureLayer, MAGIC_SYNC_APPEND_RESPONSE)) return;
 
     // Read whole first: a frame that does not read is refused whole, an entry that does not on its own.
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -581,7 +581,7 @@ void SyncHandler::handleRead(const std::string& message, SocketType clientSocket
     };
     if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
 
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("syncr:%1:%2").arg(userId).arg(client.deviceId), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("syncr:%1:%2").arg(userId).arg(client.deviceId), clientSocket,
                        secureLayer, MAGIC_SYNC_READ_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -614,7 +614,7 @@ void SyncHandler::handleCompactBegin(const std::string& message, SocketType clie
     };
     if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
 
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
                        MAGIC_SYNC_COMPACT_BEGIN_RESPONSE)) return;
     if (!stillListed(userId, client.deviceId)) return refuse("DEVICE_NOT_LINKED");
 
@@ -640,7 +640,7 @@ void SyncHandler::handleCompactCommit(const std::string& message, SocketType cli
     };
     if (client.deviceState != DeviceState::Linked) return refuse(QStringLiteral("DEVICE_NOT_LINKED"));
 
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("synccompact:%1").arg(userId), clientSocket, secureLayer,
                        MAGIC_SYNC_COMPACT_COMMIT_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -677,7 +677,7 @@ void SyncHandler::handleSetEnabled(const std::string& message, SocketType client
     };
     if (client.deviceState != DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
 
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("syncswitch:%1").arg(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("syncswitch:%1").arg(userId), clientSocket, secureLayer,
                        MAGIC_SYNC_SET_ENABLED_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -717,14 +717,13 @@ void SyncHandler::handlePeerOffer(const std::string& message, SocketType clientS
 
     // Thirty a minute per device.
     const QString key = QStringLiteral("syncoffer:%1:%2").arg(userId).arg(client.deviceId);
-    RateLimiter& limiter = ctx.services.prekeyLimiter;
-    if (!limiter.isAllowed(key)) {
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Prekey];
+    if (!limiter.take(key)) {
         secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_OFFER_RESPONSE, 1,
                                 {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, limiter.secondsUntilUnlocked(key))},
                                  {"toDeviceId", named}});
         return;
     }
-    limiter.recordFailure(key);
 
     if (named.isEmpty()) return refuse(QStringLiteral("INVALID_FORMAT"));
 
@@ -780,15 +779,14 @@ void SyncHandler::handlePeerMessage(const std::string& message, SocketType clien
 
         // The transfer's budget, as a link's: a refused payload is sent again later; its acknowledgement goes on.
         const QString key = QStringLiteral("syncpeer:") + QString::number(client.user.userId());
-        if (!ctx.services.transferLimiter.isAllowed(key)) {
+        if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
             secureLayer->sendSecure(clientSocket, MAGIC_SYNC_PEER_MSG, 1,
                 {{"pairId", pairId}, {"error", "RATE_LIMITED"},
-                 {"retryAfterSeconds", std::max(1, ctx.services.transferLimiter.secondsUntilUnlocked(key))}});
+                 {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
             if (ack > 0) sendAll(PeerRelay::instance().relay(pairId, clientSocket, self.get(), ack, QString(), 0, &notPaired));
             return;
         }
-        ctx.services.transferLimiter.recordFailure(key);
     }
 
     if (ack == 0 && payload.isEmpty()) return;
@@ -804,8 +802,7 @@ void SyncHandler::handlePeerEnd(const std::string& message, SocketType clientSoc
 
     // Quietly over budget: an ending nobody answers, which the next one repeats.
     const QString key = QStringLiteral("syncpeerend:") + QString::number(client.user.userId());
-    if (!ctx.services.chatLimiter.isAllowed(key)) return;
-    ctx.services.chatLimiter.recordFailure(key);
+    if (!ctx.services.limiters[app::Limit::Chat].take(key)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const QString pairId = obj.value("pairId").toString();

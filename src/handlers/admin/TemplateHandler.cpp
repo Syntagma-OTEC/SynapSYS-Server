@@ -185,7 +185,7 @@ void TemplateHandler::handleState(const std::string&, SocketType clientSocket, C
         secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_STATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_STATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_STATE_RESPONSE)) return;
 
     secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_STATE_RESPONSE, 0,
                             {{"status", "success"}, {"replaceAllowed", !ctx.messageController.holdsChannelContent()}});
@@ -201,7 +201,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
     // The whole shape of the server in one request: its owner's alone.
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!ctx.roles.isOwner(actorId)) return refuse({ {"error", "FORBIDDEN"} });
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_IMPORT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_IMPORT_RESPONSE)) return;
 
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     const auto parsed = doc.isObject() ? tmpl::Plan::fromJson(doc.object()) : std::nullopt;

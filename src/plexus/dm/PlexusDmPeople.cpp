@@ -507,8 +507,8 @@ PlexusDm::Handled PlexusDm::onProfile(const Item& item) {
     if (!p || !r || !r->dm2) return Handled::Dropped;
 
     // Within the link's and the person's budgets; never of someone the operator blocked.
-    if (!spend(profilesPerLink_, QString::number(r->linkId))
-        || !spend(profilesPerRemote_, QStringLiteral("%1:%2").arg(r->linkId).arg(p->fromUserId)))
+    if (!profilesPerLink_.take(QString::number(r->linkId))
+        || !profilesPerRemote_.take(QStringLiteral("%1:%2").arg(r->linkId).arg(p->fromUserId)))
         return Handled::Dropped;
     if (operatorBlockedRoute(*r, p->fromUserId)) return Handled::Dropped;
 
@@ -555,7 +555,7 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
     const auto s = ServerProfileItem::parse(item.body);
     const auto r = routeOf(item);
     if (!s || !r || !r->dm2) return Handled::Dropped;
-    if (!spend(serverProfilesPerLink_, QString::number(r->linkId))) return Handled::Dropped;
+    if (!serverProfilesPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
     // A still icon only, rebuilt here; a name as this server keeps its own, and none that reads as this server's or
     // another link's.
@@ -786,7 +786,7 @@ PlexusDm::Handled PlexusDm::onForget(const Item& item) {
     if (!f || !r || !r->dm2) return Handled::Dropped;
 
     // A server speaks only for its own members, so this forgets nobody but theirs; so many an hour.
-    if (!spend(forgetsPerLink_, QString::number(r->linkId))) return Handled::Dropped;
+    if (!forgetsPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
     return forgetPerson(*r, f->id, f->userId, QStringLiteral("forgotten"));
 }
 

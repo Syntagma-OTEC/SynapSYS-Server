@@ -16,7 +16,7 @@
 #include "src/plexus/calls/PlexusCalls.h"
 #include "src/plexus/calls/PlexusHubCalls.h"
 #include "src/plexus/hubs/PlexusHubs.h"
-#include "src/services/RateLimiter.h"
+#include "src/app/RateLimiters.h"
 #include "src/services/RoleService.h"
 #include "src/services/MediaAlbums.h"
 #include "src/voice/WatchSessions.h"
@@ -106,14 +106,6 @@ private:
     int              maxClients_ = 0;
     int              maxPerAddress_ = 0;
 
-    /**
-     * @brief New connections per address, a budget that refills: ACCEPT_RATE_LIMIT per ten seconds.
-     *
-     * The caps above bound how many one address holds at once; this bounds
-     * how fast it can open and close them, which is what churning through
-     * the pre-login slots to push other people out takes.
-     */
-    std::unique_ptr<RateLimiter> acceptLimiter_;
     int              sendBufferBytes_ = 0;
     std::atomic<int> activeConnections_{0};
 
@@ -152,24 +144,7 @@ private:
 
     std::unique_ptr<InviteCodeService> inviteCodeService_;
 
-    std::unique_ptr<RateLimiter> loginLimiter_;
-    std::unique_ptr<RateLimiter> loginNameLimiter_;
-    std::unique_ptr<RateLimiter> inviteLimiter_;
-    std::unique_ptr<RateLimiter> prekeyLimiter_;
-    std::unique_ptr<RateLimiter> loginIpLimiter_;
-    std::unique_ptr<RateLimiter> loginAttemptLimiter_;
-    std::unique_ptr<RateLimiter> loginNetLimiter_;
-    std::unique_ptr<RateLimiter> loginAttemptNetLimiter_;
-    std::unique_ptr<RateLimiter> recoveryLimiter_;
-    std::unique_ptr<RateLimiter> passwordOpLimiter_;
-    std::unique_ptr<RateLimiter> linkJoinLimiter_;   ///< Joins of a pending device link, per account.
-    std::unique_ptr<RateLimiter> uploadLimiter_;
-    std::unique_ptr<RateLimiter> gifLimiter_;
-    std::unique_ptr<RateLimiter> chatLimiter_;
-    std::unique_ptr<RateLimiter> typingLimiter_;
-        std::unique_ptr<RateLimiter> queryLimiter_;
-        std::unique_ptr<RateLimiter> transferLimiter_;
-        std::unique_ptr<RateLimiter> searchLimiter_;
+    std::unique_ptr<synapsys::app::RateLimiters> limiters_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
     std::unique_ptr<synapsys::services::ServerSettings> serverSettings_;
     std::unique_ptr<synapsys::services::Scheduler> scheduler_;
@@ -183,7 +158,6 @@ private:
     std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls, over plexusHubs_ and plexusCalls_.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
-    std::unique_ptr<RateLimiter> profileLimiter_;
 
     // Built once, after the members above exist: bundles everything
     // long-lived so downstream constructors (ClientTask, ClientConnection,

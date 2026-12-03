@@ -50,7 +50,7 @@ void CodesHandler::handleOpen(const std::string& message, SocketType clientSocke
     // Counted as it comes in, as a recovery is, from the same budget: per
     // address, and per account, so a password alone buys no more guesses at
     // the codes than the recovery page gives.
-    RateLimiter& limiter = ctx.services.recoveryLimiter;
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Recovery];
     const QString accountKey = QStringLiteral("codeopen:") + QString::number(userId);
     if (!limiter.isAllowed(peerIp) || !limiter.isAllowed(accountKey)) {
         const int wait = std::max(limiter.secondsUntilUnlocked(peerIp), limiter.secondsUntilUnlocked(accountKey));
@@ -97,7 +97,7 @@ void CodesHandler::handleWrapsSet(const std::string& message, SocketType clientS
         secureLayer->sendSecure(clientSocket, MAGIC_CODE_WRAPS_SET_RESPONSE, 1, refusal);
     };
 
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("codes:") + QString::number(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("codes:") + QString::number(userId), clientSocket, secureLayer,
                        MAGIC_CODE_WRAPS_SET_RESPONSE)) return;
 
     // Only a device that holds the code key, which a linked one does.
@@ -146,7 +146,7 @@ void CodesHandler::handleKeyringSet(const std::string& message, SocketType clien
         secureLayer->sendSecure(clientSocket, MAGIC_KEYRING_SET_RESPONSE, 1, refusal);
     };
 
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("codes:") + QString::number(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("codes:") + QString::number(userId), clientSocket, secureLayer,
                        MAGIC_KEYRING_SET_RESPONSE)) return;
     if (const QString refusal = codesWriterRefusal(ctx, client, codes::Writer::KeyringSet); !refusal.isEmpty()) return refuse(refusal);
 

@@ -618,12 +618,11 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     // Every message counts, accepted or not: what is being bounded is how
     // often one account can make the server store and broadcast.
     const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.chatLimiter.isAllowed(limiterKey)) {
+    if (!ctx.services.limiters[app::Limit::Chat].take(limiterKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", ctx.services.chatLimiter.secondsUntilUnlocked(limiterKey)}});
+            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(limiterKey)}});
         return;
     }
-    ctx.services.chatLimiter.recordFailure(limiterKey);
 
     // A forward's header may take it past the usual length (model/Forward.h).
     const bool forwarding = obj.contains("forward");
@@ -911,7 +910,7 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         return;
     }
 
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
 
     // Slow mode and locks change no structure and no overwrite: a batch of
     // them alone, checked and applied on their own.
@@ -1216,7 +1215,7 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
     const int limit = std::clamp(obj.value("limit").toInt(50), 1, 100);
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_HISTORY)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_HISTORY)) return;
 
     // A channel one may not view has no history, as far as they are concerned.
     if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
@@ -1282,7 +1281,7 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
     }
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
 
     QJsonArray result;
     QSet<QString> answered;
@@ -1353,7 +1352,7 @@ void ChatHandler::handleChannelViewers(const std::string& message, SocketType cl
     if (!isMessageId(channelId)) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
 
     // One the asker cannot see answers as one that is not there.
     const uint64_t channel = channelId.toULongLong();
@@ -1402,7 +1401,7 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
     // which is what it is to them; so is a deleted one, whose marker says
     // whose it was and is sent to nobody.
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
 
     auto all = ctx.messageController.returnMessagesByIds(ids);
     std::vector<Message> messages;
@@ -1452,7 +1451,7 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     }
 
     // An edit is a write and a broadcast, like a message.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_EDIT)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_EDIT)) return;
 
     // The channel the message is actually in, not the one the request
     // named: the broadcast tells every client where to apply the change.
@@ -1570,7 +1569,7 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
     }
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_DELETE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_DELETE)) return;
 
     // Author, channel and kind from one read of the message.
     const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
@@ -1642,8 +1641,7 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
     // Dropped past the limit, without an answer: a typing notice is not
     // something a client waits on, and a flood of them is a broadcast flood.
     const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.typingLimiter.isAllowed(limiterKey)) return;
-    ctx.services.typingLimiter.recordFailure(limiterKey);
+    if (!ctx.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
     // Only where they could actually type: where they see the channel and
     // may write in it, as handleChat() asks. A hidden channel's typing bar
@@ -1674,7 +1672,7 @@ void ChatHandler::handlePinSet(const std::string& message, SocketType clientSock
     const bool pin = obj.value("pinned").toBool();
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
 
     // Where the message is now, not where the request says it is.
     const QString where = ctx.messageController.getChannelIdForMessage(messageId);
@@ -1730,7 +1728,7 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
     const QString channelId = QString::number(given.toULongLong());
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
     if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
         secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"channelId", channelId}, {"error", "FORBIDDEN"}});
         return;
@@ -1786,7 +1784,7 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
     if (everyones ? (on || key.isEmpty() || key.size() > 64) : !ex::isReactionKey(key)) { fail("BAD_KEY"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
 
     if (everyones) {
         handleReactionClear(messageId, key, userId, clientSocket, secureLayer);
@@ -1931,7 +1929,7 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.searchLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Search], QString::number(userId), clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
 
     // Only where they may read, decided now. A channel asked for that they
     // may not read, or that is not there, is the same: nothing is in it.
@@ -1992,7 +1990,7 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.searchLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Search], QString::number(userId), clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
 
     // Whom it pings: the asker, their roles as the server has them, @everyone.
     services::SearchIndex::Query query;
@@ -2113,7 +2111,7 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     }
 
     const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_DELETE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_DELETE)) return;
 
     // Each message is judged in the channel it is actually in; the same
     // channel is asked about once.
@@ -2214,7 +2212,7 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     // must not carry hidden messages out of it or public ones into it. A
     // channel the mover cannot see answers as one that does not exist.
     const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_MOVE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_MOVE)) return;
     if (!ctx.messageController.canView(requesterUserId, targetChannelId.toULongLong())) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
         return;

@@ -107,7 +107,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     if (!hasPermission(actorPerms, ManageRoles)) return refuse("FORBIDDEN");
 
     // Every change here is broadcast to everyone, and reordering renumbers the table.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
 
     const bool actorOwner = ctx.roles.isOwner(actorId);
     const int actorTop = ctx.roles.topPosition(actorId);
@@ -267,7 +267,7 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     const QString name = obj.value("name").toString();
@@ -312,7 +312,7 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
         secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "FORBIDDEN"}});
         return;
     }
-    if (!requestBudget(ctx.services.profileLimiter, QString::number(actorId), clientSocket, secureLayer, kAnswer)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Profile], QString::number(actorId), clientSocket, secureLayer, kAnswer)) return;
 
     const QJsonObject obj = parseObject(message);
     const auto refuse = [&](const char* error) { secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", error}}); };
@@ -395,7 +395,7 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
 void RoleHandler::handleServerPictureRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     constexpr quint32 kAnswer = MAGIC_SERVER_PICTURE_RESPONSE;
     if (!requireLogin(ctx, clientSocket, secureLayer, kAnswer)) return;
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, kAnswer)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(client.user.userId()), clientSocket, secureLayer, kAnswer)) return;
 
     // Only the picture there is now: a hash from before a save gets nothing.
     const QString hash = parseObject(message).value("hash").toString();
@@ -425,7 +425,7 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     }
 
     // Each code minted rewrites the invite file.
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     int hours = obj["hours"].toInt(72);
@@ -460,7 +460,7 @@ void RoleHandler::handleInviteList(const std::string&, SocketType clientSocket, 
         secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
 
     secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 0, {{"status", "success"}, {"invites", liveInvitesJson(ctx)}});
 }
@@ -475,7 +475,7 @@ void RoleHandler::handleInviteRevoke(const std::string& message, SocketType clie
     if (!hasServerPermission(ctx, actorId, CreateInvites)) { fail("FORBIDDEN"); return; }
 
     // Each one rewrites the invite file.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
 
     // A code is nine letters and a dash; anything else names none.
     const QString code = parseObject(message)["code"].toString();
@@ -511,7 +511,7 @@ void RoleHandler::handleInvitePause(const std::string& message, SocketType clien
     // Stopping registration is a raid measure: for whoever may ban.
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!hasServerPermission(ctx, actorId, BanMembers)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     const QString action = obj["action"].toString();
@@ -559,7 +559,7 @@ void RoleHandler::handleInvitePauseGet(const std::string&, SocketType clientSock
         secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_GET_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
 
     QJsonObject res = ctx.services.invitePause.json();
     res["status"] = "success";
@@ -575,7 +575,7 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
         secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 1, extra);
     };
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.uploadLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Upload], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     const auto kind = ex::kindFromName(obj.value("kind").toString());
@@ -630,7 +630,7 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
         secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 1, {{"error", error}});
     };
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     const quint64 id = obj.value("id").toString().toULongLong();
@@ -667,7 +667,7 @@ void RoleHandler::handleExpressionDelete(const std::string& message, SocketType 
         secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 1, {{"error", error}});
     };
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
 
     const quint64 id = parseObject(message).value("id").toString().toULongLong();
     if (id == 0) { fail("MISSING_FIELDS"); return; }

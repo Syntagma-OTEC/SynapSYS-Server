@@ -1639,8 +1639,7 @@ void ClientConnection::handlePresenceSet(const std::string& messageStr) {
     // Each is a roster to everyone: dropped past the budget, like typing
     // notices, which nobody waits for an answer to either.
     const QString limiterKey = QStringLiteral("presence:") + QString::number(userId);
-    if (!context.services.typingLimiter.isAllowed(limiterKey)) return;
-    context.services.typingLimiter.recordFailure(limiterKey);
+    if (!context.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
     if (choice && !context.userDatabase.setPresence(userId, *choice)) return;
 
@@ -1676,8 +1675,7 @@ void ClientConnection::handleViewing(const std::string& messageStr) {
     // like typing, in a budget of its own. One dropped costs only typing
     // notices, until the next.
     const QString limiterKey = QStringLiteral("viewing:") + QString::number(userId);
-    if (!context.services.typingLimiter.isAllowed(limiterKey)) return;
-    context.services.typingLimiter.recordFailure(limiterKey);
+    if (!context.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
     // Anything that is not a channel id is no channel. Whether it may see the
     // channel is asked whenever something is sent there, not here.

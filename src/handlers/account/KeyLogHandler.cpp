@@ -36,7 +36,7 @@ KeyLogHandler::KeyLogHandler(ServerContext& context)
 
 void KeyLogHandler::handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
 
     // Nothing to ask: an empty object, and nothing else.
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
@@ -56,7 +56,7 @@ void KeyLogHandler::handleHead(const std::string& message, SocketType clientSock
 
 void KeyLogHandler::handleConsistency(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], budgetKey(client), clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const auto from = sizeIn(obj.value("from"));

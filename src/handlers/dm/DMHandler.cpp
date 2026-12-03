@@ -234,8 +234,7 @@ namespace {
      */
     bool quietWriteBudget(ServerContext& ctx, const Client& client, const QString& prefix = QString()) {
         const QString key = prefix + QString::number(client.user.userId());
-        if (!ctx.services.chatLimiter.isAllowed(key)) return false;
-        ctx.services.chatLimiter.recordFailure(key);
+        if (!ctx.services.limiters[app::Limit::Chat].take(key)) return false;
         return true;
     }
 
@@ -288,8 +287,7 @@ namespace {
      */
     bool dmControlBudget(ServerContext& ctx, const Client& client, const char* prefix = "") {
         const QString key = QLatin1String(prefix) + QString::number(client.user.userId());
-        if (!ctx.services.prekeyLimiter.isAllowed(key)) return false;
-        ctx.services.prekeyLimiter.recordFailure(key);
+        if (!ctx.services.limiters[app::Limit::Prekey].take(key)) return false;
         return true;
     }
 
@@ -303,8 +301,7 @@ namespace {
      */
     int dmMessageWait(ServerContext& ctx, const Client& client) {
         const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
-        if (!ctx.services.chatLimiter.isAllowed(key)) return std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key));
-        ctx.services.chatLimiter.recordFailure(key);
+        if (!ctx.services.limiters[app::Limit::Chat].take(key)) return std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key));
         return 0;
     }
 
@@ -496,13 +493,13 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_IDENTITY_RESPONSE)) return;
 
     QString requesterKey = QString::number(client.user.userId());
-    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
-        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
+    if (!ctx.services.limiters[app::Limit::Prekey].isAllowed(requesterKey)) {
+        int wait = ctx.services.limiters[app::Limit::Prekey].secondsUntilUnlocked(requesterKey);
         secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1,
             {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
         return;
     }
-    ctx.services.prekeyLimiter.recordFailure(requesterKey);   // count this request toward the window
+    ctx.services.limiters[app::Limit::Prekey].recordFailure(requesterKey);   // count this request toward the window
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -552,13 +549,12 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PREKEY_BUNDLE_RESPONSE)) return;
 
     QString requesterKey = QString::number(client.user.userId());
-    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
-        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
+    if (!ctx.services.limiters[app::Limit::Prekey].take(requesterKey)) {
+        int wait = ctx.services.limiters[app::Limit::Prekey].secondsUntilUnlocked(requesterKey);
         secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
             {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
         return;
     }
-    ctx.services.prekeyLimiter.recordFailure(requesterKey);
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -598,8 +594,8 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     // one member asking over and over would keep everyone else from
     // reaching the target.
     const QString targetKey = QStringLiteral("target:") + userIdStr;
-    const bool spendsOpk = ctx.services.prekeyLimiter.isAllowed(targetKey);
-    if (spendsOpk) ctx.services.prekeyLimiter.recordFailure(targetKey);
+    const bool spendsOpk = ctx.services.limiters[app::Limit::Prekey].isAllowed(targetKey);
+    if (spendsOpk) ctx.services.limiters[app::Limit::Prekey].recordFailure(targetKey);
 
     const UserDatabase::DmBundles bundles = ctx.userDatabase.fetchDmBundles(targetUserId, wanted, spendsOpk);
     if (!bundles.found) {
@@ -954,8 +950,7 @@ void DMHandler::handleDmMailboxAck(const std::string& message, SocketType client
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 
     const QString key = QString::number(client.user.userId());
-    if (!ctx.services.queryLimiter.isAllowed(key)) return;
-    ctx.services.queryLimiter.recordFailure(key);
+    if (!ctx.services.limiters[app::Limit::Query].take(key)) return;
 
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (!doc.isObject()) return;
@@ -1243,13 +1238,12 @@ void DMHandler::handleBlockSet(const std::string& message, SocketType clientSock
     // Each change reaches every device of the account; a loop of them would
     // be a way to make all of them redraw everything over and over.
     const QString key = QStringLiteral("block:") + QString::number(by);
-    if (!ctx.services.chatLimiter.isAllowed(key)) {
+    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key))},
+            {{"error", "RATE_LIMITED"}, {"retryAfter", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))},
              {"userId", whoStr}});
         return;
     }
-    ctx.services.chatLimiter.recordFailure(key);
 
     const bool blocked = obj["blocked"].toBool();
     qint64 atMs = 0;

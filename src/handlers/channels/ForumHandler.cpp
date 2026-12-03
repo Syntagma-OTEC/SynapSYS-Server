@@ -69,7 +69,7 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_LIST_RESPONSE)) return;
     if (!isForum(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;
@@ -133,7 +133,7 @@ void ForumHandler::handlePost(const std::string& message, SocketType clientSocke
     if (postId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_POST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_POST_RESPONSE)) return;
 
     // One answer for a post that is not there and one this account may not see.
     const auto post = ctx.messageController.forumPost(postId);
@@ -171,7 +171,7 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     if (postId == 0 || (!reopen && solutionId == 0)) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SOLVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SOLVE_RESPONSE)) return;
 
     const auto post = ctx.messageController.forumPost(postId);
     const quint64 perms = post ? channelPermissions(ctx, actorId, QString::number(post->channelId)) : 0;
@@ -223,7 +223,7 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     if (postId == 0 || !tags) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_TAGS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_TAGS_RESPONSE)) return;
 
     const auto post = ctx.messageController.forumPost(postId);
     const quint64 perms = post ? channelPermissions(ctx, actorId, QString::number(post->channelId)) : 0;
@@ -267,7 +267,7 @@ void ForumHandler::handleSettingsGet(const std::string& message, SocketType clie
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_GET_RESPONSE)) return;
     if (!isForum(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;
@@ -303,7 +303,7 @@ void ForumHandler::handleSettingsSave(const std::string& message, SocketType cli
     }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE)) return;
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
     if (!isForum(ctx, channel) || !hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
     if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
@@ -329,7 +329,7 @@ void ForumHandler::handleVote(const std::string& message, SocketType clientSocke
     const bool on = obj.value("on").toBool();
 
     const uint64_t voterId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(voterId), clientSocket, secureLayer, MAGIC_FORUM_VOTE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(voterId), clientSocket, secureLayer, MAGIC_FORUM_VOTE_RESPONSE)) return;
 
     // A reply written in a post's thread, there now; one answer for one this account may not see.
     const auto reply = messageById(ctx, replyId);
@@ -391,7 +391,7 @@ void ForumHandler::handleLock(const std::string& message, SocketType clientSocke
     const bool locked = obj.value("locked").toBool();
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_LOCK_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_LOCK_RESPONSE)) return;
 
     const char* error = nullptr;
     const auto post = moderatedPost(ctx, postId, actorId, &error);
@@ -422,7 +422,7 @@ void ForumHandler::handleDuplicate(const std::string& message, SocketType client
     if (postId == 0 || (!reopen && originalId == 0)) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_DUPLICATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_DUPLICATE_RESPONSE)) return;
 
     const char* error = nullptr;
     const auto post = moderatedPost(ctx, postId, actorId, &error);
@@ -464,7 +464,7 @@ void ForumHandler::handleMerge(const std::string& message, SocketType clientSock
     if (postId == 0 || intoId == 0 || postId == intoId) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_MERGE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_MERGE_RESPONSE)) return;
 
     const char* error = nullptr;
     const auto post = moderatedPost(ctx, postId, actorId, &error);
@@ -510,7 +510,7 @@ void ForumHandler::handleSimilar(const std::string& message, SocketType clientSo
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_SIMILAR_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_SIMILAR_RESPONSE)) return;
     if (!isForum(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;

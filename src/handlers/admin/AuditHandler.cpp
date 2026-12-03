@@ -165,7 +165,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
     if (!hasPermission(viewerPerms, ViewAuditLog)) return refuse("FORBIDDEN");
 
     // Each page is a database read and a lookup of names.
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(viewerId), clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(viewerId), clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
     if (!doc.isObject()) return refuse("INVALID_FORMAT");
 
     // Every filter is one there is, or the request is refused: nothing a

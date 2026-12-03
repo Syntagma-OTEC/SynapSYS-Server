@@ -74,13 +74,12 @@ uint64_t PlexusHandler::admit(SocketType clientSocket, Client& client, SecureLay
 
     // The query budget, as every admin request is held to.
     const QString budgetKey = QString::number(actorId);
-    if (!ctx.services.queryLimiter.isAllowed(budgetKey)) {
+    if (!ctx.services.limiters[app::Limit::Query].take(budgetKey)) {
         QJsonObject refusal = naming;
-        refusal.insert(QStringLiteral("retryAfterSeconds"), ctx.services.queryLimiter.secondsUntilUnlocked(budgetKey));
+        refusal.insert(QStringLiteral("retryAfterSeconds"), ctx.services.limiters[app::Limit::Query].secondsUntilUnlocked(budgetKey));
         answer(secureLayer, clientSocket, responseMagic, refusal, QStringLiteral("RATE_LIMITED"));
         return 0;
     }
-    ctx.services.queryLimiter.recordFailure(budgetKey);
 
     if (!ctx.plexus) {
         answer(secureLayer, clientSocket, responseMagic, naming, QStringLiteral("SERVER_ERROR"));

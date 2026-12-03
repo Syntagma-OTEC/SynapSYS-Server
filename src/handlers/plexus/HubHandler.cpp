@@ -49,12 +49,11 @@ namespace {
 
     /** @brief Spends one of @p limiter's budget for @p key; false (and RATE_LIMITED answered) when it is spent. */
     bool within(RateLimiter& limiter, const QString& key, SecureLayer* layer, SocketType socket, quint32 magic, QJsonObject naming) {
-        if (!limiter.isAllowed(key)) {
+        if (!limiter.take(key)) {
             naming.insert(QStringLiteral("retryAfterSeconds"), std::max(1, limiter.secondsUntilUnlocked(key)));
             answer(layer, socket, magic, naming, QStringLiteral("RATE_LIMITED"));
             return false;
         }
-        limiter.recordFailure(key);
         return true;
     }
 
@@ -183,7 +182,7 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
 // --- Members ----------------------------------------------------------------------------------------------
 
 void HubHandler::list(SocketType socket, uint64_t userId, SecureLayer* layer) {
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_LIST_RESPONSE, {})) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_LIST_RESPONSE, {})) return;
     layer->sendSecure(socket, MAGIC_HUB_LIST_RESPONSE, 0, { {"status", "success"}, {"hubs", ctx.plexusHubs->listFor(userId)} });
 }
 
@@ -192,7 +191,7 @@ void HubHandler::join(const QJsonObject& o, SocketType socket, uint64_t userId, 
     const QString hub = o.value(QLatin1String("hub")).toString();
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
     if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_JOIN_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.chatLimiter, QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_JOIN_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Chat], QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_JOIN_RESPONSE, naming)) return;
 
     QString status;
     const QString error = ctx.plexusHubs->join(userId, *hostFp, hub, &status);
@@ -205,7 +204,7 @@ void HubHandler::leave(const QJsonObject& o, SocketType socket, uint64_t userId,
     const QString hub = o.value(QLatin1String("hub")).toString();
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
     if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_LEAVE_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.chatLimiter, QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_LEAVE_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Chat], QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_LEAVE_RESPONSE, naming)) return;
     answer(layer, socket, MAGIC_HUB_LEAVE_RESPONSE, naming, ctx.plexusHubs->leave(userId, *hostFp, hub));
 }
 
@@ -229,7 +228,7 @@ void HubHandler::history(const QJsonObject& o, SocketType socket, uint64_t userI
     if (threadGiven) naming.insert(QStringLiteral("thread"), thread.left(32));
     if (!hostFp || !isId(hub) || !isId(channel) || !limit || *limit < 1 || !beforeOk || (threadGiven && !isId(thread)))
         return answer(layer, socket, MAGIC_HUB_HISTORY_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_HISTORY_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_HISTORY_RESPONSE, naming)) return;
     ctx.plexusHubs->history(userId, *hostFp, hub, channel, before, *limit, replyOn(socket, MAGIC_HUB_HISTORY_RESPONSE), thread);
 }
 
@@ -242,7 +241,7 @@ void HubHandler::members(const QJsonObject& o, SocketType socket, uint64_t userI
     if (offset) naming.insert(QStringLiteral("offset"), *offset);
     if (!hostFp || !isId(hub) || !offset || !limit || *limit < 1)
         return answer(layer, socket, MAGIC_HUB_MEMBERS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_MEMBERS_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_MEMBERS_RESPONSE, naming)) return;
     ctx.plexusHubs->members(userId, *hostFp, hub, *offset, *limit, replyOn(socket, MAGIC_HUB_MEMBERS_RESPONSE),
                             hostFp->isEmpty() && isOperator(userId));
 }
@@ -255,7 +254,7 @@ void HubHandler::pins(const QJsonObject& o, SocketType socket, uint64_t userId, 
     const auto offset = o.contains(QLatin1String("offset")) ? countIn(o.value(QLatin1String("offset")), kMaxPins) : std::optional<int>(0);
     if (!hostFp || !isId(hub) || !isId(channel) || !offset)
         return answer(layer, socket, MAGIC_HUB_PINS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_PINS_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_PINS_RESPONSE, naming)) return;
     ctx.plexusHubs->pins(userId, *hostFp, hub, channel, *offset, replyOn(socket, MAGIC_HUB_PINS_RESPONSE));
 }
 
@@ -275,7 +274,7 @@ void HubHandler::threads(const QJsonObject& o, SocketType socket, uint64_t userI
     }
     if (!hostFp || !isId(hub) || !isId(channel) || !limit || *limit < 1 || !beforeOk)
         return answer(layer, socket, MAGIC_HUB_THREADS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_THREADS_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_THREADS_RESPONSE, naming)) return;
     ctx.plexusHubs->threads(userId, *hostFp, hub, channel, before, *limit, replyOn(socket, MAGIC_HUB_THREADS_RESPONSE));
 }
 
@@ -286,7 +285,7 @@ void HubHandler::roles(const QJsonObject& o, SocketType socket, uint64_t userId,
     // Protocol 69: the bans page from bansOffset (none: the first).
     const auto bansOffset = o.contains(QLatin1String("bansOffset")) ? countIn(o.value(QLatin1String("bansOffset")), kMaxBans) : std::optional<int>(0);
     if (!hostFp || !isId(hub) || !bansOffset) return answer(layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming)) return;
     ctx.plexusHubs->roles(userId, *hostFp, hub, replyOn(socket, MAGIC_HUB_ROLES_RESPONSE), hostFp->isEmpty() && isOperator(userId), *bansOffset);
 }
 
@@ -299,7 +298,7 @@ void HubHandler::search(const QJsonObject& o, SocketType socket, uint64_t userId
     const auto query = SearchQuery::parse(o, &why);
     if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!query) return answer(layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming, why);
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming)) return;
     ctx.plexusHubs->search(userId, *hostFp, hub, *query, replyOn(socket, MAGIC_HUB_SEARCH_RESPONSE));
 }
 
@@ -327,7 +326,7 @@ void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Cl
             if (!voice.isUndefined() && !voice.isNull() && !voice.isBool()) return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
             // LiveKit knows each device as itself, and a tunnel is its device's alone.
             if (!linked) return answer(layer, socket, response, naming, QStringLiteral("DEVICE_NOT_LINKED"));
-            if (!within(ctx.services.chatLimiter, QStringLiteral("hubcall:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Chat], QStringLiteral("hubcall:%1").arg(userId), layer, socket, response, naming)) return;
             calls.ticket(userId, client.deviceId, *hostFp, hub, channel, voice.toBool(true), replyOn(socket, response));
             return;
         }
@@ -336,7 +335,7 @@ void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Cl
             naming.insert(QStringLiteral("callId"), callId.left(32));
             if (!services::plexuscall::isHex32(callId)) return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
             if (!linked) return answer(layer, socket, response, naming, QStringLiteral("DEVICE_NOT_LINKED"));
-            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
             calls.joined(userId, client.deviceId, *hostFp, hub, channel, callId,
                          [reply = replyOn(socket, response), callId](quint8 status, const QJsonObject& payload) {
                              QJsonObject out = payload;
@@ -346,14 +345,14 @@ void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Cl
             return;
         }
         case MAGIC_HUB_CALL_LEAVE:
-            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
             calls.leave(userId, client.deviceId, *hostFp, hub, channel, replyOn(socket, response));
             return;
         case MAGIC_HUB_CALL_SET: {
             QString why;
             const auto request = services::plexushubcall::SetRequest::parse(o, &why);
             if (!request) return answer(layer, socket, response, naming, why);
-            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
             calls.set(userId, *hostFp, hub, channel, *request, replyOn(socket, response));
             return;
         }
@@ -366,12 +365,12 @@ void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Cl
             naming.insert(QStringLiteral("action"), action.left(16));
             if (!isFp(fp) || !member || !services::plexushubcall::validAction(action))
                 return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
-            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
             calls.moderate(userId, *hostFp, hub, channel, fp, *member, action, replyOn(socket, response));
             return;
         }
         case MAGIC_HUB_CALL_LIST:
-            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
             calls.list(userId, *hostFp, hub, replyOn(socket, response));
             return;
         default:
@@ -390,7 +389,7 @@ void HubHandler::op(const QJsonObject& o, SocketType socket, uint64_t userId, Se
     const auto act = Act::parse(o, &why);
     if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_OP_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!act) return answer(layer, socket, MAGIC_HUB_OP_RESPONSE, naming, why);
-    if (!within(ctx.services.chatLimiter, QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_OP_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Chat], QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_OP_RESPONSE, naming)) return;
 
     // The owner moves a hub hosted here (protocol 68): the target is asked first, the answer comes when it has said.
     if (act->op == QLatin1String("move") && hostFp->isEmpty()) {
@@ -423,7 +422,7 @@ void HubHandler::unsend(const QJsonObject& o, SocketType socket, uint64_t userId
     const QString opId = o.value(QLatin1String("opId")).toString();
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)}, {"opId", opId.left(32)} };
     if (!hostFp || !isId(hub) || !isId(opId)) return answer(layer, socket, MAGIC_HUB_UNSEND_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.chatLimiter, QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_UNSEND_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Chat], QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_UNSEND_RESPONSE, naming)) return;
     answer(layer, socket, MAGIC_HUB_UNSEND_RESPONSE, naming, ctx.plexusHubs->unsend(userId, *hostFp, hub, opId));
 }
 
@@ -437,7 +436,7 @@ void HubHandler::avatar(const QJsonObject& o, SocketType socket, uint64_t userId
                         {"userId", o.value(QLatin1String("userId")).toString().left(20)}, {"hash", hash.left(128)} };
     if (!hostFp || !isId(hub) || !isFp(fp) || !memberId || hash.isEmpty() || hash.size() > 128)
         return answer(layer, socket, MAGIC_HUB_AVATAR_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_AVATAR_RESPONSE, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_AVATAR_RESPONSE, naming)) return;
     ctx.plexusHubs->avatar(userId, *hostFp, hub, fp, *memberId, hash, replyOn(socket, MAGIC_HUB_AVATAR_RESPONSE));
 }
 
@@ -474,7 +473,7 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
 
     // The Administrator's or the owner's alone, within the query budget.
     if (!isOperator(userId)) return answer(layer, socket, response, naming, QStringLiteral("NOT_ALLOWED"));
-    if (!within(ctx.services.queryLimiter, QString::number(userId), layer, socket, response, naming)) return;
+    if (!within(ctx.services.limiters[app::Limit::Query], QString::number(userId), layer, socket, response, naming)) return;
 
     services::PlexusHubs& hubs = *ctx.plexusHubs;
     QString error;

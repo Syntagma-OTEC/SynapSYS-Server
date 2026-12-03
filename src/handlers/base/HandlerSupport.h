@@ -408,13 +408,12 @@ namespace synapsys::controller {
      */
     inline bool requestBudget(RateLimiter& limiter, const QString& key, SocketType clientSocket,
                               SecureLayer* secureLayer, quint32 responseMagic) {
-        if (!limiter.isAllowed(key)) {
+        if (!limiter.take(key)) {
             QJsonObject refusal{ {"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)} };
             nameTheRequest(refusal);
             secureLayer->sendSecure(clientSocket, responseMagic, 1, refusal);
             return false;
         }
-        limiter.recordFailure(key);
         return true;
     }
 

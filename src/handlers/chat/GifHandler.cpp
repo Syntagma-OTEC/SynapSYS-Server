@@ -63,8 +63,7 @@ void GifHandler::handleSearch(const std::string& message, SocketType clientSocke
 
     if (!ctx.services.gifs.enabled()) return refuse(QStringLiteral("GIFS_DISABLED"));
     const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.gifLimiter.isAllowed(limiterKey)) return refuse(QStringLiteral("RATE_LIMITED"));
-    ctx.services.gifLimiter.recordFailure(limiterKey);
+    if (!ctx.services.limiters[app::Limit::Gif].take(limiterKey)) return refuse(QStringLiteral("RATE_LIMITED"));
 
     const QString query = obj["q"].toString();
     const int pageNumber = obj["page"].toInt(1);
@@ -115,10 +114,10 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
     };
     if (!ctx.services.gifs.enabled()) return refuseAll(QStringLiteral("GIFS_DISABLED"));
     const QString limiterKey = QString::number(client.user.userId());
-    if (!ctx.services.gifLimiter.isAllowed(limiterKey)) return refuseAll(QStringLiteral("RATE_LIMITED"));
+    if (!ctx.services.limiters[app::Limit::Gif].isAllowed(limiterKey)) return refuseAll(QStringLiteral("RATE_LIMITED"));
     // Each file is a fetch from the provider and megabytes back, so each
     // counts, not the request that asked for a page of them.
-    for (int i = 0; i < ids.size(); ++i) ctx.services.gifLimiter.recordFailure(limiterKey);
+    for (int i = 0; i < ids.size(); ++i) ctx.services.limiters[app::Limit::Gif].recordFailure(limiterKey);
 
     sendMedia(std::make_shared<const QVector<services::GifSearch::Media>>(ctx.services.gifs.media(ids, full, limiterKey)), 0, full,
               clientSocket, secureLayer);

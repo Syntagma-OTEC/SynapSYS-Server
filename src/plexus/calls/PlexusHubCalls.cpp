@@ -138,12 +138,6 @@ void PlexusHubCalls::stop() {
     for (const Pending& p : waiting) respond(p.reply, naming(p.hostFp, p.hub, p.channel), QStringLiteral("SERVER_BUSY"));
 }
 
-bool PlexusHubCalls::spend(RateLimiter& limiter, const QString& key) {
-    if (!limiter.isAllowed(key)) return false;
-    limiter.recordFailure(key);
-    return true;
-}
-
 // --- Members' requests -------------------------------------------------------------------------------------------
 
 void PlexusHubCalls::ticket(uint64_t userId, const QString& deviceId, const QString& hostFp, const QString& hub, const QString& channel,
@@ -169,7 +163,7 @@ void PlexusHubCalls::joined(uint64_t userId, const QString& deviceId, const QStr
     if (stopped_.load()) return respond(reply, named, QStringLiteral("SERVER_BUSY"));
 
     if (hostFp.isEmpty()) {
-        if (!spend(readsPerMember_, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
+        if (!readsPerMember_.take(whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
         const Who who{ hubs_.ownFp(), userId, 0, deviceId, QString(), QByteArray() };
         hostJoined(who, hub, channel, callId, [reply, named](const Outcome& o) { respond(reply, named, o.error, o.fields); });
         return;
@@ -253,7 +247,7 @@ void PlexusHubCalls::list(uint64_t userId, const QString& hostFp, const QString&
     if (stopped_.load()) return respond(reply, named, QStringLiteral("SERVER_BUSY"));
 
     if (hostFp.isEmpty()) {
-        if (!spend(readsPerMember_, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
+        if (!readsPerMember_.take(whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
         const Who who{ hubs_.ownFp(), userId, 0, QString(), QString(), QByteArray() };
         const Outcome o = hostList(who, hub);
         return respond(reply, named, o.error, o.fields);
@@ -298,7 +292,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostTicket(const Who& who, const QString
     if (!hosts()) return fail(QStringLiteral("NOT_SUPPORTED"));
     Channel channel;
     if (const QString error = admit(who, hub, channelId, &channel); !error.isEmpty()) return fail(error);
-    if (!spend(ticketsPerMember_, whoKey(who.fp, who.userId))) return fail(QStringLiteral("RATE_LIMITED"));
+    if (!ticketsPerMember_.take(whoKey(who.fp, who.userId))) return fail(QStringLiteral("RATE_LIMITED"));
 
     // The key is sealed to their card's: a card that names none cannot take part.
     const auto member = hubs_.hostStore_.member(hub, who.fp, who.userId);
@@ -545,7 +539,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostSet(const Who& who, const QString& h
         return out;
     };
     if (const QString error = admit(who, hub, channel, nullptr); !error.isEmpty()) return fail(error);
-    if (!spend(setsPerMember_, whoKey(who.fp, who.userId))) return fail(QStringLiteral("RATE_LIMITED"));
+    if (!setsPerMember_.take(whoKey(who.fp, who.userId))) return fail(QStringLiteral("RATE_LIMITED"));
 
     const CallKey key{ hub, channel };
     std::optional<std::pair<Person, quint8>> regrant;
@@ -623,7 +617,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostModerate(const Who& actor, const QSt
     };
     if (!validAction(action) || !plexushub::isFp(targetFp) || targetUserId == 0) return fail(QStringLiteral("INVALID_FORMAT"));
     if (const QString error = admit(actor, hub, channel, nullptr); !error.isEmpty()) return fail(error);
-    if (!spend(moderatesPerMember_, whoKey(actor.fp, actor.userId))) return fail(QStringLiteral("RATE_LIMITED"));
+    if (!moderatesPerMember_.take(whoKey(actor.fp, actor.userId))) return fail(QStringLiteral("RATE_LIMITED"));
 
     // Hub moderators and up, on someone of a lower rank (6a's rule).
     const auto h = hubs_.hostStore_.hub(hub);
@@ -733,7 +727,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
     if (!userId) return send(QStringLiteral("INVALID_FORMAT"));
 
     // Within the member server's budget for all of it.
-    if (!spend(opsPerServer_, route.fp)) return send(QStringLiteral("RATE_LIMITED"));
+    if (!opsPerServer_.take(route.fp)) return send(QStringLiteral("RATE_LIMITED"));
 
     const QString channel = frame.value(QLatin1String("channel")).toString();
     Who who{ route.fp, *userId, route.linkId, QString(), QString(), route.key };
@@ -754,7 +748,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
     if (op == QLatin1String("callJoined")) {
         const auto callId = plexuscall::hex32In(frame.value(QLatin1String("callId")));
         if (!callId) return send(QStringLiteral("INVALID_FORMAT"));
-        if (!spend(readsPerMember_, whoKey(route.fp, *userId))) return send(QStringLiteral("RATE_LIMITED"));
+        if (!readsPerMember_.take(whoKey(route.fp, *userId))) return send(QStringLiteral("RATE_LIMITED"));
         hostJoined(who, hub, channel, *callId, [send](const Outcome& o) { send(o.error, o.fields); });
         return;
     }
@@ -778,7 +772,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
         return send(o.error, o.fields);
     }
     if (op == QLatin1String("callList")) {
-        if (!spend(readsPerMember_, whoKey(route.fp, *userId))) return send(QStringLiteral("RATE_LIMITED"));
+        if (!readsPerMember_.take(whoKey(route.fp, *userId))) return send(QStringLiteral("RATE_LIMITED"));
         const Outcome o = hostList(who, hub);
         return send(o.error, o.fields);
     }
@@ -1034,7 +1028,7 @@ void PlexusHubCalls::homeTicket(uint64_t userId, const QString& deviceId, const 
     if (!member || member->state != QLatin1String("joined")) return respond(reply, named, QStringLiteral("NOT_MEMBER"));
     if (!hostOffersCalls(route.linkId) || !calls_.relays()) return respond(reply, named, QStringLiteral("NOT_SUPPORTED"));
     if (!route.up) return respond(reply, named, QStringLiteral("HOST_OFFLINE"));
-    if (!spend(ticketsPerMember_, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
+    if (!ticketsPerMember_.take(whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
 
     // Each answer mints a relay credential that lives for hours: spent first from the member's one budget of them, the
     // same as for calls with one person (PlexusCalls::spendRelayTicket()).
@@ -1096,7 +1090,7 @@ void PlexusHubCalls::forward(const QString& op, uint64_t userId, const QString& 
 
     // Within the member's budgets here too, so a device cannot spend the link's.
     RateLimiter& budget = op == QLatin1String("callSet") ? setsPerMember_ : op == QLatin1String("callModerate") ? moderatesPerMember_ : readsPerMember_;
-    if (!spend(budget, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
+    if (!budget.take(whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
 
     Pending p;
     p.linkId = route->linkId;

@@ -157,7 +157,7 @@ void RoleMenuHandler::handleGet(const std::string& message, SocketType clientSoc
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_ROLEMENU_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_ROLEMENU_GET_RESPONSE)) return;
 
     if (!ctx.roleMenus || !seesRolesChannel(ctx, userId, channel)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_GET_RESPONSE, 1,
@@ -190,7 +190,7 @@ void RoleMenuHandler::handleSave(const std::string& message, SocketType clientSo
     };
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLEMENU_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLEMENU_SAVE_RESPONSE)) return;
 
     if (!ctx.roleMenus || !seesRolesChannel(ctx, actorId, channel)) return fail(QStringLiteral("CHANNEL_NOT_FOUND"));
 

@@ -84,7 +84,7 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     if ((obj.contains("private") && !obj.value("private").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_CREATE_RESPONSE)) return;
 
     // In a channel that holds messages, and not in a thread: threads do not branch.
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
@@ -157,7 +157,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = userIdOn(ctx, clientSocket);
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_THREAD_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_THREAD_LIST_RESPONSE)) return;
 
     if (!hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel) || ctx.messageController.parentOf(channel) != 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 1,
@@ -199,7 +199,7 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     if (id == 0 || name.isEmpty()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_RENAME_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_RENAME_RESPONSE)) return;
 
     // Asked of the thread, not its channel: a private one is not there for whoever is not let in.
     auto thread = ctx.messageController.thread(id);
@@ -242,7 +242,7 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     if (id == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_DELETE_RESPONSE)) return;
 
     const auto thread = ctx.messageController.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
@@ -284,7 +284,7 @@ void ThreadHandler::handleFollow(const std::string& message, SocketType clientSo
     if (id == 0 || !obj["on"].isBool()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_FOLLOW_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_FOLLOW_RESPONSE)) return;
 
     const auto thread = ctx.messageController.thread(id);
     if (!thread || !hasChannelPermission(ctx, actorId, QString::number(thread->id), ViewChannel)) {
@@ -339,7 +339,7 @@ void ThreadHandler::handleMark(const std::string& message, SocketType clientSock
     const bool on = obj["on"].toBool();
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, answer)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, answer)) return;
 
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) { fail("THREAD_NOT_FOUND"); return; }
@@ -386,7 +386,7 @@ void ThreadHandler::handleToForum(const std::string& message, SocketType clientS
     if (id == 0 || forum == 0 || !tags) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_TO_FORUM_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_TO_FORUM_RESPONSE)) return;
 
     // A thread of somebody they outrank, where they manage threads; never a forum post's replies, nor one moved already.
     const ThreadAccess a = threadAccess(ctx, id, actorId);
@@ -441,7 +441,7 @@ void ThreadHandler::handleAudience(const std::string& message, SocketType client
     if (id == 0 || (obj.contains("leave") && !obj.value("leave").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_AUDIENCE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_AUDIENCE_RESPONSE)) return;
 
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) { fail("THREAD_NOT_FOUND"); return; }

@@ -55,7 +55,7 @@ bool ModerationHandler::handleUserManagementAction(
     if (!hasPermission(actorPerms, static_cast<Permission>(permissionFor(action)))) return refuse("FORBIDDEN");
 
     // Each of these ends in a roster rebuild for everyone.
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return false;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return false;
 
     bool ok = false;
     uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);

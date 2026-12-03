@@ -266,7 +266,7 @@ void DeviceLinkHandler::handleWait(const std::string& message, SocketType client
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_WAIT_RESPONSE)) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("linkwait:") + QString::number(userId), clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("linkwait:") + QString::number(userId), clientSocket, secureLayer,
                        MAGIC_LINK_WAIT_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -301,12 +301,11 @@ void DeviceLinkHandler::handleJoin(const std::string& message, SocketType client
     // Each join is one guess at six words: five an hour, right or wrong.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     const QString key = QString::number(userId);
-    if (!ctx.services.linkJoinLimiter.isAllowed(key)) {
+    if (!ctx.services.limiters[app::Limit::LinkJoin].take(key)) {
         secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.linkJoinLimiter.secondsUntilUnlocked(key))}});
+            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::LinkJoin].secondsUntilUnlocked(key))}});
         return;
     }
-    ctx.services.linkJoinLimiter.recordFailure(key);
 
     if (client.deviceState != model::DeviceState::Linked) {
         secureLayer->sendSecure(clientSocket, MAGIC_LINK_JOIN_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}});
@@ -353,14 +352,13 @@ void DeviceLinkHandler::handleMessage(const std::string& message, SocketType cli
 
         // The transfer's budget, as a file's chunks have theirs: a refused payload is sent again later.
         const QString key = QStringLiteral("link:") + QString::number(client.user.userId());
-        if (!ctx.services.transferLimiter.isAllowed(key)) {
+        if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
             secureLayer->sendSecure(clientSocket, MAGIC_LINK_MSG, 1,
-                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.transferLimiter.secondsUntilUnlocked(key))}});
+                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
             if (ack > 0) Relay::send(Relay::instance().relay(clientSocket, ack, QString(), 0, &notPaired));
             return;
         }
-        ctx.services.transferLimiter.recordFailure(key);
     }
 
     if (ack == 0 && payload.isEmpty()) return;
@@ -376,8 +374,7 @@ void DeviceLinkHandler::handleEnd(const std::string& message, SocketType clientS
 
     // Quietly over budget: an ending nobody answers, which the next one repeats.
     const QString key = QStringLiteral("linkend:") + QString::number(client.user.userId());
-    if (!ctx.services.chatLimiter.isAllowed(key)) return;
-    ctx.services.chatLimiter.recordFailure(key);
+    if (!ctx.services.limiters[app::Limit::Chat].take(key)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     Relay::send(Relay::instance().endBySocket(clientSocket, reasonIn(obj.value("reason"))));

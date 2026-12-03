@@ -68,14 +68,13 @@ bool DeviceHandler::handleHello(const std::string& message, SocketType clientSoc
     // Past the budget nothing is spent: the answer hands back the nonce still
     // held, which the hello sent again later signs.
     const QString budgetKey = QStringLiteral("hello:") + QString::number(client.user.userId());
-    RateLimiter& limiter = ctx.services.queryLimiter;
-    if (!limiter.isAllowed(budgetKey)) {
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Query];
+    if (!limiter.take(budgetKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
                                 {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)},
                                  {"deviceNonce", QString::fromLatin1(client.deviceNonce.toBase64())}});
         return false;
     }
-    limiter.recordFailure(budgetKey);
 
     // The nonce this hello signs is spent whatever comes of it, and every
     // answer hands out the next: a second hello signs that one.
@@ -195,7 +194,7 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     const QString userIdStr = QString::number(userId);
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("devlist:") + userIdStr, clientSocket, secureLayer,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("devlist:") + userIdStr, clientSocket, secureLayer,
                        MAGIC_DEVICE_LIST_PUBLISH_RESPONSE)) return false;
 
     const auto fail = [&](const QString& error, quint32 current = 0, bool withVersion = false) {
@@ -325,14 +324,13 @@ void DeviceHandler::handleFetch(const std::string& message, SocketType clientSoc
 
     // Its own key: the bare account id is the prekey bundle's, and the control budget's.
     const QString budgetKey = QStringLiteral("devfetch:") + QString::number(userId);
-    RateLimiter& limiter = ctx.services.prekeyLimiter;
-    if (!limiter.isAllowed(budgetKey)) {
+    RateLimiter& limiter = ctx.services.limiters[app::Limit::Prekey];
+    if (!limiter.take(budgetKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1,
                                 {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)},
                                  {"userId", targetStr}});
         return;
     }
-    limiter.recordFailure(budgetKey);
 
     if (target == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 1, {{"error", "INVALID_USER_ID"}, {"userId", targetStr}});

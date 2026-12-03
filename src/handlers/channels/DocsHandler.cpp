@@ -167,7 +167,7 @@ void DocsHandler::handleList(const std::string& message, SocketType clientSocket
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_LIST_RESPONSE)) return;
 
     if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
@@ -202,7 +202,7 @@ void DocsHandler::handlePage(const std::string& message, SocketType clientSocket
     if (pageId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_PAGE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_PAGE_RESPONSE)) return;
 
     // One answer for a page that is not there and one this account may not see.
     auto page = ctx.messageController.docPage(pageId, true);
@@ -260,7 +260,7 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_CREATE_RESPONSE)) return;
 
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -315,7 +315,7 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_SAVE_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -364,7 +364,7 @@ void DocsHandler::handleLock(const std::string& message, SocketType clientSocket
     const bool on = obj["on"].toBool();
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_LOCK_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_LOCK_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -405,7 +405,7 @@ void DocsHandler::handleMove(const std::string& message, SocketType clientSocket
     if (pageId == 0 || !parent || index < 0 || index > docs::kMaxPages) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_MOVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_MOVE_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -445,7 +445,7 @@ void DocsHandler::handleHistory(const std::string& message, SocketType clientSoc
     if (pageId == 0 || offset < 0 || offset > docs::kMaxVersions) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_HISTORY_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_HISTORY_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)
@@ -479,7 +479,7 @@ void DocsHandler::handleVersion(const std::string& message, SocketType clientSoc
     if (pageId == 0 || version <= 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_VERSION_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_VERSION_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)
@@ -511,7 +511,7 @@ void DocsHandler::handleRestore(const std::string& message, SocketType clientSoc
     if (pageId == 0 || version <= 0 || baseVersion <= 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_RESTORE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_RESTORE_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -551,7 +551,7 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     if (pageId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_DELETE_RESPONSE)) return;
 
     const auto page = ctx.messageController.docPage(pageId, false);
     const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
@@ -606,7 +606,7 @@ void DocsHandler::handleAccess(const std::string& message, SocketType clientSock
     if (pageId == 0 || !rows) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_ACCESS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_ACCESS_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -635,7 +635,7 @@ void DocsHandler::handleTemplates(const std::string& message, SocketType clientS
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATES_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATES_RESPONSE)) return;
 
     // For starting pages from: whoever may write them.
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -660,7 +660,7 @@ void DocsHandler::handleTemplateSave(const std::string& message, SocketType clie
     if (channel == 0 || !isSealedTitle(obj["title"]) || !isSealedContent(obj["content"])) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE)) return;
 
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
@@ -696,7 +696,7 @@ void DocsHandler::handleTemplateDelete(const std::string& message, SocketType cl
     if (templateId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docTemplateChannel(templateId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -747,7 +747,7 @@ void DocsHandler::handleComments(const std::string& message, SocketType clientSo
     const uint64_t after = *afterThread;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENTS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENTS_RESPONSE)) return;
 
     // Whoever reads the page reads what is said about it.
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
@@ -786,7 +786,7 @@ void DocsHandler::handleCommentAdd(const std::string& message, SocketType client
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_ADD_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_ADD_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
@@ -826,7 +826,7 @@ void DocsHandler::handleCommentResolve(const std::string& message, SocketType cl
     if (commentId == 0 || !obj["resolved"].isBool()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE)) return;
 
     // A thread of a page this account reads; one answer for one not there and one not seen.
     const auto thread = ctx.messageController.docComment(commentId);
@@ -865,7 +865,7 @@ void DocsHandler::handleCommentDelete(const std::string& message, SocketType cli
     if (commentId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_DELETE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_DELETE_RESPONSE)) return;
 
     const auto comment = ctx.messageController.docComment(commentId);
     const uint64_t channel = comment ? ctx.messageController.docPageChannel(comment->pageId) : 0;
@@ -907,7 +907,7 @@ void DocsHandler::handleSuggestionSettle(const std::string& message, SocketType 
     if (commentId == 0 || !obj["accepted"].isBool()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE)) return;
 
     const auto suggestion = ctx.messageController.docComment(commentId);
     const uint64_t channel = suggestion ? ctx.messageController.docPageChannel(suggestion->pageId) : 0;

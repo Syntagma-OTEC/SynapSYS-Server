@@ -202,7 +202,7 @@ void WatchHandler::handleStart(const std::string& message, SocketType clientSock
     };
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_START_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_START_RESPONSE)) return;
     if (!ctx.watchSessions) return fail("SERVER_ERROR");
 
     const uint64_t source = idFrom(obj["sourceChannelId"]);
@@ -380,7 +380,7 @@ void WatchHandler::handleGet(const std::string& message, SocketType clientSocket
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_GET_RESPONSE)) return;
 
     // Only from inside the call: what plays there is the call's business.
     if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) {

@@ -81,7 +81,7 @@ void SchedulingHandler::handleGet(const std::string& message, SocketType clientS
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_SCHED_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_SCHED_GET_RESPONSE)) return;
     const quint64 perms = isScheduling(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
 
@@ -152,7 +152,7 @@ void SchedulingHandler::handleCreate(const std::string& message, SocketType clie
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CREATE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CREATE_RESPONSE)) return;
     const quint64 perms = isScheduling(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
     if (!hasPermission(perms, CreateEvents)) { fail("FORBIDDEN"); return; }
@@ -224,7 +224,7 @@ void SchedulingHandler::handleAnswer(const std::string& message, SocketType clie
     if (pollId == 0 || !obj["free"].isString()) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_ANSWER_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_ANSWER_RESPONSE)) return;
     const Access access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
@@ -254,7 +254,7 @@ void SchedulingHandler::handleClose(const std::string& message, SocketType clien
     if (pollId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
     const Access access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
@@ -287,7 +287,7 @@ void SchedulingHandler::handleRemind(const std::string& message, SocketType clie
     if (pollId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
     const Access access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
     if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }

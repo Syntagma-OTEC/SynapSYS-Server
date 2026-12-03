@@ -119,7 +119,7 @@ void PostAckHandler::handleAck(const std::string& message, SocketType clientSock
     if (messageId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACK_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACK_RESPONSE)) return;
 
     const Found f = find(ctx, messageId, userId);
     if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
@@ -147,7 +147,7 @@ void PostAckHandler::handleAcks(const std::string& message, SocketType clientSoc
     if (messageId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACKS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACKS_RESPONSE)) return;
 
     const Found f = find(ctx, messageId, userId);
     if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
@@ -187,7 +187,7 @@ void PostAckHandler::handleRemind(const std::string& message, SocketType clientS
     if (messageId == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_POST_REMIND_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_REMIND_RESPONSE)) return;
 
     const Found f = find(ctx, messageId, userId);
     if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }

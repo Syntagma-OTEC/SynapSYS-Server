@@ -26,7 +26,7 @@ void RulesHandler::handleGet(const std::string&, SocketType clientSocket, Client
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
 
     const auto state = ctx.messageController.rulesState();
 
@@ -66,7 +66,7 @@ void RulesHandler::handleSave(const std::string& message, SocketType clientSocke
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_RULES_SAVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_RULES_SAVE_RESPONSE)) return;
 
     const uint64_t channel = idFrom(obj["channelId"]);
     const QString content = obj["content"].toString();
@@ -104,7 +104,7 @@ void RulesHandler::handleAgree(const std::string& message, SocketType clientSock
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_AGREE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_AGREE_RESPONSE)) return;
 
     const auto state = ctx.messageController.rulesState();
     if (state.channel == 0 || state.version == 0
@@ -135,7 +135,7 @@ void RulesHandler::handleArchive(const std::string& message, SocketType clientSo
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ARCHIVE_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ARCHIVE_RESPONSE)) return;
 
     if (!ctx.messageController.channelExists(channel) || ctx.messageController.parentOf(channel) != 0
         || ctx.messageController.channelType(channel) != ChannelType::Announcements

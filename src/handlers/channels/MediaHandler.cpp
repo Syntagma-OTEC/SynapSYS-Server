@@ -129,7 +129,7 @@ void MediaHandler::handleList(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_LIST_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_LIST_RESPONSE)) return;
 
     // One answer for a channel that is not there and one this account may not see.
     if (!isMedia(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
@@ -159,7 +159,7 @@ void MediaHandler::handleAlbums(const std::string& message, SocketType clientSoc
     };
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUMS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUMS_RESPONSE)) return;
     if (!ctx.mediaAlbums || !isMedia(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel))
         return fail("CHANNEL_NOT_FOUND");
 
@@ -188,7 +188,7 @@ void MediaHandler::handleAlbum(const std::string& message, SocketType clientSock
     };
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUM_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUM_RESPONSE)) return;
 
     // One answer for an album that is not there and one in a channel this account may not see.
     const std::optional<Album> album = ctx.mediaAlbums ? ctx.mediaAlbums->album(albumId) : std::nullopt;
@@ -229,7 +229,7 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
     };
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUM_EDIT_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_MEDIA_ALBUM_EDIT_RESPONSE)) return;
     if (!ctx.mediaAlbums) return fail("SERVER_ERROR");
 
     auto done = [&](uint64_t channel, bool gone) {

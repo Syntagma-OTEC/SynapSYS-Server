@@ -46,7 +46,7 @@ bool ReflexHandler::allowed(SocketType clientSocket, Client& client, SecureLayer
     }
 
     // Reading is a query; a change is checked and written, and told to every manager.
-    return requestBudget(write ? ctx.services.chatLimiter : ctx.services.queryLimiter, QString::number(actorId),
+    return requestBudget(write ? ctx.services.limiters[app::Limit::Chat] : ctx.services.limiters[app::Limit::Query], QString::number(actorId),
                          clientSocket, secureLayer, responseMagic);
 }
 
@@ -161,7 +161,7 @@ void ReflexHandler::handlePauseAll(const std::string& message, SocketType client
 void ReflexHandler::handleCommands(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_COMMANDS_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_COMMANDS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], actor, clientSocket, secureLayer, MAGIC_REFLEX_COMMANDS_RESPONSE)) return;
 
     // A channel they cannot see has no commands, as one with none.
     const QJsonObject obj = parseObject(message);
@@ -175,7 +175,7 @@ void ReflexHandler::handleCommands(const std::string& message, SocketType client
 void ReflexHandler::handleCommand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_COMMAND_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_COMMAND_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], actor, clientSocket, secureLayer, MAGIC_REFLEX_COMMAND_RESPONSE)) return;
 
     const QJsonObject obj = parseObject(message);
     const uint64_t channelId = idFrom(obj.value("channelId"));
@@ -207,7 +207,7 @@ void ReflexHandler::handleCommand(const std::string& message, SocketType clientS
 void ReflexHandler::handleActions(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_ACTIONS_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.queryLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_ACTIONS_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], actor, clientSocket, secureLayer, MAGIC_REFLEX_ACTIONS_RESPONSE)) return;
 
     QJsonObject body = ctx.reflexes ? ctx.reflexes->actionsFor(static_cast<uint64_t>(client.user.userId()))
                                     : QJsonObject{ {"messages", QJsonArray()}, {"members", QJsonArray()} };
@@ -218,7 +218,7 @@ void ReflexHandler::handleActions(const std::string&, SocketType clientSocket, C
 void ReflexHandler::handleAction(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_ACTION_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_ACTION_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], actor, clientSocket, secureLayer, MAGIC_REFLEX_ACTION_RESPONSE)) return;
 
     // One of a message or a member, never both.
     const QJsonObject obj = parseObject(message);
@@ -246,7 +246,7 @@ void ReflexHandler::handleAction(const std::string& message, SocketType clientSo
 void ReflexHandler::handleButton(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_BUTTON_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_BUTTON_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], actor, clientSocket, secureLayer, MAGIC_REFLEX_BUTTON_RESPONSE)) return;
 
     // A post and which of its buttons: everything else about it is the server's to know.
     const QJsonObject obj = parseObject(message);
@@ -274,7 +274,7 @@ void ReflexHandler::handleButton(const std::string& message, SocketType clientSo
 void ReflexHandler::handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_PICK_RESPONSE)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_PICK_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], actor, clientSocket, secureLayer, MAGIC_REFLEX_PICK_RESPONSE)) return;
 
     // A post and the roles of its dropdown they want now: no more than it can offer, each an id.
     const QJsonObject obj = parseObject(message);
@@ -310,7 +310,7 @@ void ReflexHandler::handlePick(const std::string& message, SocketType clientSock
 void ReflexHandler::handleTakeOver(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE)) return;
     const uint64_t actor = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, QString::number(actor), clientSocket, secureLayer, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actor), clientSocket, secureLayer, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE)) return;
 
     // A channel, by its id; the engine decides whether they may and whether it is one a reflex holds.
     const QJsonObject obj = parseObject(message);
@@ -332,7 +332,7 @@ void ReflexHandler::handleForm(const std::string& message, SocketType clientSock
     const quint32 answer = answered ? MAGIC_REFLEX_FORM_ANSWER_RESPONSE : MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
     if (!requireLogin(ctx, clientSocket, secureLayer, answer)) return;
     const QString actor = QString::number(client.user.userId());
-    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, answer)) return;
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], actor, clientSocket, secureLayer, answer)) return;
 
     const QJsonObject obj = parseObject(message);
     const uint64_t runId = idFrom(obj.value("runId"));

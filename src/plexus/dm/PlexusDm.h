@@ -449,9 +449,6 @@ namespace synapsys::services {
         /** @brief The route an item came over; nothing for a link gone or without dm/v1. */
         std::optional<Route> routeOf(const Item& item) const;
 
-        /** @brief Whether a refilling budget has room for @p key, spending one. */
-        static bool spend(RateLimiter& limiter, const QString& key);
-
         /** @brief Whether the first message's own copies were made already for this send (a request per device carries it). */
         bool firstCopiesMade(uint64_t userId, const QByteArray& sendId);
 

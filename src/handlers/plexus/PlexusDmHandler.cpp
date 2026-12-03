@@ -61,8 +61,7 @@ namespace {
 
     /** @brief Spends one from a budget quietly: false past it. */
     bool budget(RateLimiter& limiter, const QString& key) {
-        if (!limiter.isAllowed(key)) return false;
-        limiter.recordFailure(key);
+        if (!limiter.take(key)) return false;
         return true;
     }
 }
@@ -148,7 +147,7 @@ void PlexusDmHandler::fetch(quint32 magic, const QJsonObject& request, SocketTyp
 
     // The same budget a local fetch spends, under a key of its own.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!budget(ctx.services.prekeyLimiter, QStringLiteral("plx:") + QString::number(userId))) {
+    if (!budget(ctx.services.limiters[app::Limit::Prekey], QStringLiteral("plx:") + QString::number(userId))) {
         refuse(QStringLiteral("RATE_LIMITED"));
         return;
     }
@@ -186,7 +185,7 @@ void PlexusDmHandler::fetch(quint32 magic, const QJsonObject& request, SocketTyp
 
 void PlexusDmHandler::keyLogHead(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
                        secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE))
         return;
 
@@ -219,7 +218,7 @@ void PlexusDmHandler::keyLogHead(const QJsonObject& request, SocketType clientSo
 
 void PlexusDmHandler::keyLogConsistency(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
                        secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE))
         return;
 
@@ -271,7 +270,7 @@ void PlexusDmHandler::request(const QJsonObject& request, SocketType clientSocke
 
     // As locally: a device session under a budget of its own, a person's request under the control budget.
     const QString key = (item.device ? QStringLiteral("devsession:") : QString()) + QString::number(item.fromUserId);
-    if (!budget(ctx.services.prekeyLimiter, key)) return;
+    if (!budget(ctx.services.limiters[app::Limit::Prekey], key)) return;
 
     // A timed-out member starts no new conversations; ones already accepted go on.
     if (!item.device && !timeoutRefusal(ctx, item.fromUserId).isEmpty()) {
@@ -308,7 +307,7 @@ void PlexusDmHandler::answerRequest(quint32 magic, const QJsonObject& request, S
     const auto to = userIdIn(request.value(QLatin1String("toUserId")));
     const QString toDeviceId = request.value(QLatin1String("toDeviceId")).toString();
     if (!onlyKey(request, "toServer") || !server || !to || !isDeviceId(toDeviceId)) return;
-    if (!budget(ctx.services.prekeyLimiter, QString::number(client.user.userId()))) return;
+    if (!budget(ctx.services.limiters[app::Limit::Prekey], QString::number(client.user.userId()))) return;
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) {
@@ -330,7 +329,7 @@ void PlexusDmHandler::end(const QJsonObject& request, SocketType clientSocket, C
     const auto server = serverNamed(request, "toServer");
     const auto to = userIdIn(request.value(QLatin1String("toUserId")));
     if (!onlyKey(request, "toServer") || !server || !to) return;
-    if (!budget(ctx.services.prekeyLimiter, QString::number(client.user.userId()))) return;
+    if (!budget(ctx.services.limiters[app::Limit::Prekey], QString::number(client.user.userId()))) return;
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) {
@@ -392,11 +391,10 @@ void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType cli
 
     // As locally: the chat limiter's budget for direct messages.
     const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
-    if (!ctx.services.chatLimiter.isAllowed(key)) {
-        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfterSeconds", std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key))}});
+    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
+        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
         return;
     }
-    ctx.services.chatLimiter.recordFailure(key);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) {
@@ -449,11 +447,10 @@ void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSock
     // The local budget: each change reaches every device of the account.
     const uint64_t by = static_cast<uint64_t>(client.user.userId());
     const QString key = QStringLiteral("block:") + QString::number(by);
-    if (!ctx.services.chatLimiter.isAllowed(key)) {
-        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfter", std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key))}});
+    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
+        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfter", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
         return;
     }
-    ctx.services.chatLimiter.recordFailure(key);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) {
@@ -484,7 +481,7 @@ void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSock
 
 void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("profiles:") + QString::number(client.user.userId()), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("profiles:") + QString::number(client.user.userId()), clientSocket,
                        secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE))
         return;
 
@@ -523,7 +520,7 @@ void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType
 
 void PlexusDmHandler::handlePeersFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE)) return;
-    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("peers:") + QString::number(client.user.userId()), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("peers:") + QString::number(client.user.userId()), clientSocket,
                        secureLayer, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE))
         return;
 
@@ -551,7 +548,7 @@ void PlexusDmHandler::handleLookup(const std::string& message, SocketType client
 
     // The same budget a local bundle fetch spends, under a key of its own; the hourly one is the service's.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!budget(ctx.services.prekeyLimiter, QStringLiteral("plx:") + QString::number(userId))) {
+    if (!budget(ctx.services.limiters[app::Limit::Prekey], QStringLiteral("plx:") + QString::number(userId))) {
         answer(QStringLiteral("rateLimited"));
         return;
     }
@@ -604,7 +601,7 @@ void PlexusDmHandler::handleLookup(const std::string& message, SocketType client
 
 void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE)) return;
-    if (!requestBudget(ctx.services.chatLimiter, QStringLiteral("plxreq:") + QString::number(client.user.userId()), clientSocket,
+    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("plxreq:") + QString::number(client.user.userId()), clientSocket,
                        secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE))
         return;
 
