@@ -39,12 +39,6 @@ namespace synapsys::services::secondapoptosis {
     bool isSet();
 
     /**
-     * @brief The hash file is this user's own and nobody else's, as the key file must be.
-     * @return true when it is, or when there is none; false after saying why on standard error.
-     */
-    bool fileIsPrivate();
-
-    /**
      * @brief Sets a new code, replacing the old one, all or nothing.
      * @param code At least kMinCodeBytes long.
      * @return false when it is too short or the file could not be written.

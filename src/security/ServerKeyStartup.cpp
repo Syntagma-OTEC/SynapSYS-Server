@@ -12,7 +12,6 @@
 #include <sodium.h>
 
 #include <array>
-#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +19,6 @@
 #include <string>
 #include <thread>
 
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -59,22 +57,6 @@ namespace {
     const char* green() { return input::interactive() ? "\033[32m" : ""; }
     const char* plain() { return input::interactive() ? "\033[0m" : ""; }
 
-    /** @brief A secret file is this user's own and nobody else's, as the .env must be; @p holds says what it holds. */
-    bool fileIsPrivate(const std::string& file, const char* holds) {
-        struct stat st{};
-        if (::lstat(file.c_str(), &st) != 0) return true;
-
-        const char* why = S_ISLNK(st.st_mode)                  ? "is a symbolic link"
-                        : st.st_uid != ::geteuid()             ? "belongs to another user"
-                        : (st.st_mode & (S_IRWXG | S_IRWXO))   ? "is readable by other users"
-                                                               : nullptr;
-        if (!why) return true;
-
-        std::cerr << "FATAL: " << file << " " << why << ". It holds " << holds << ".\n"
-                     "       Keep it as this user's own, mode 600: chmod 600 " << file << "\n";
-        return false;
-    }
-
     /** @brief Whether a line of the .env sets @p key, with or without "export". */
     bool setsKey(const std::string& line, const char* key) {
         std::size_t i = line.find_first_not_of(" \t");
@@ -92,32 +74,12 @@ namespace {
         s.clear();
     }
 
-    /** @brief The key file is this user's own and nobody else's. */
-    bool keyFileIsPrivate(const std::string& file) {
-        return fileIsPrivate(file, "the server key, wrapped under the passphrase");
-    }
-
     /** @brief Takes the line setting @p key out of the .env, all or nothing. */
     bool removeEnvLine(const char* key) {
         // Read straight into one buffer of the right size, wiped afterwards: a
         // stream would leave copies of the key in memory it frees unwiped.
         std::string text;
-        {
-            const int fd = ::open(kEnvFile, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            if (fd < 0) return false;
-            struct stat st{};
-            if (::fstat(fd, &st) != 0 || st.st_size < 0 || st.st_size > 1024 * 1024) { ::close(fd); return false; }
-            text.resize(static_cast<std::size_t>(st.st_size));
-            std::size_t got = 0;
-            while (got < text.size()) {
-                const ssize_t n = ::read(fd, text.data() + got, text.size() - got);
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                got += static_cast<std::size_t>(n);
-            }
-            ::close(fd);
-            text.resize(got);
-        }
+        if (privatefile::read(kEnvFile, &text, 1024 * 1024) != privatefile::Status::Ok) { wipe(text); return false; }
 
         std::string kept;
         kept.reserve(text.size());
@@ -136,30 +98,9 @@ namespace {
         }
         wipe(text);
 
-        const std::string temp = std::string(kEnvFile) + ".new";
-        ::unlink(temp.c_str());
-        const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) { wipe(kept); return false; }
-
-        bool ok = true;
-        const char* p = kept.data();
-        std::size_t left = kept.size();
-        while (ok && left > 0) {
-            const ssize_t n = ::write(fd, p, left);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) { ok = false; break; }
-            p += n;
-            left -= static_cast<std::size_t>(n);
-        }
-        ok = ok && ::fsync(fd) == 0;
-        ::close(fd);
+        const bool written = privatefile::write(kEnvFile, kept.data(), kept.size(), privatefile::Mode::Replace) == privatefile::Status::Ok;
         wipe(kept);
-
-        if (!ok || ::rename(temp.c_str(), kEnvFile) != 0) { ::unlink(temp.c_str()); return false; }
-
-        const int dir = ::open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir >= 0) { ::fsync(dir); ::close(dir); }
-        return true;
+        return written;
     }
 
     /** @brief Decodes DATA_KEY_B64 into @p key. */
@@ -306,8 +247,8 @@ namespace {
 
 bool unlockAtStart() {
     const std::string file = path();
-    if (!keyFileIsPrivate(file)) return false;
-    if (!secondapoptosis::fileIsPrivate()) return false;
+    if (!privatefile::isPrivate(file, "the server key, wrapped under the passphrase")) return false;
+    if (!privatefile::isPrivate(secondapoptosis::path(), "the hash of a console code")) return false;
 
     struct stat st{};
     const bool haveFile = ::lstat(file.c_str(), &st) == 0;
@@ -394,7 +335,7 @@ bool identitySeedAtStart(SecretBuffer& seed) {
     if (seed.capacity() < kSeedBytes) return false;
 
     const std::string file = identityFilePath();
-    if (!fileIsPrivate(file, "the server's identity key, sealed under the server key")) return false;
+    if (!privatefile::isPrivate(file, "the server's identity key, sealed under the server key")) return false;
 
     // A seed the .env still sets: from before the identity was sealed.
     SecretBuffer fromEnv(kSeedBytes);
@@ -425,7 +366,7 @@ bool identitySeedAtStart(SecretBuffer& seed) {
     const unsigned char* nonce = bytes.data() + kIdentityMagic.size();
     const unsigned char* body = nonce + kIdentityNonceBytes;
 
-    const Result read = readPrivateFile(file, bytes.data(), bytes.size());
+    const Result read = resultOf(privatefile::readExactly(file, bytes.data(), bytes.size()));
     if (read == Result::Ok) {
         unsigned long long length = 0;
         const bool opened = sodium_memcmp(bytes.data(), kIdentityMagic.data(), kIdentityMagic.size()) == 0
@@ -471,7 +412,7 @@ bool identitySeedAtStart(SecretBuffer& seed) {
                                                seed.data(), kSeedBytes, bytes.data(), kIdentityMagic.size(), nullptr,
                                                nonce, wrapKey.data());
 
-    if (const Result written = writePrivateFile(file, bytes.data(), bytes.size(), false);
+    if (const Result written = resultOf(privatefile::write(file, bytes.data(), bytes.size(), privatefile::Mode::Create));
         sealedLength != kIdentitySealedBytes || written != Result::Ok) {
         seed.clear();
         std::cerr << "FATAL: the server identity could not be written to " << file << ": " << describe(written) << "." << std::endl;

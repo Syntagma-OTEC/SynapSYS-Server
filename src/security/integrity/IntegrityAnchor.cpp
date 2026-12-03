@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -32,6 +31,7 @@
 namespace synapsys::services::anchor {
 
 namespace {
+    namespace privatefile = security::privatefile;
 
     constexpr auto kCheckpointEvery = std::chrono::seconds(60);
     constexpr auto kScrubEvery = std::chrono::hours(6);
@@ -95,56 +95,15 @@ namespace {
         return out;
     }
 
-    std::string besideKey(const char* name) {
-        const std::string keyFile = serverkey::path();
-        const auto slash = keyFile.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : keyFile.substr(0, slash));
-        return dir + "/" + name;
-    }
-
-    std::string dirOf(const std::string& path) {
-        const auto slash = path.find_last_of('/');
-        return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
-    }
-
-    void syncDir(const std::string& path) {
-        if (const int d = ::open(dirOf(path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) {
-            ::fsync(d);
-            ::close(d);
-        }
-    }
-
     bool readFile(const std::string& path, std::string* out, bool* found) {
-        *found = false;
-        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return errno == ENOENT;
-        *found = true;
-        char buffer[65536];
-        ssize_t n = 0;
-        while ((n = ::read(fd, buffer, sizeof(buffer))) > 0) out->append(buffer, static_cast<size_t>(n));
-        ::close(fd);
-        return n == 0;
+        const privatefile::Status status = privatefile::read(path, out, out->max_size());
+        *found = status != privatefile::Status::Missing;
+        return status == privatefile::Status::Ok || !*found;
     }
 
     /** @brief Writes @p bytes whole beside the old file, then moves it in place, synced. */
     bool writeWhole(const std::string& path, const std::string& bytes) {
-        const std::string temp = path + ".new";
-        const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) return false;
-        size_t done = 0;
-        while (done < bytes.size()) {
-            const ssize_t w = ::write(fd, bytes.data() + done, bytes.size() - done);
-            if (w <= 0) break;
-            done += static_cast<size_t>(w);
-        }
-        const bool ok = done == bytes.size() && ::fsync(fd) == 0;
-        ::close(fd);
-        if (!ok || ::rename(temp.c_str(), path.c_str()) != 0) {
-            ::unlink(temp.c_str());
-            return false;
-        }
-        syncDir(path);
-        return true;
+        return privatefile::write(path, bytes.data(), bytes.size(), privatefile::Mode::Truncate) == privatefile::Status::Ok;
     }
 
     // ------------------------------------------------------------------
@@ -481,7 +440,7 @@ namespace {
     bool saveAnchor(const Snapshot& a) {
         const std::string bytes = encodeAnchor(a);
         if (bytes.empty()) return false;
-        return writeWhole(besideKey(anchorFileName()), bytes);
+        return writeWhole(serverkey::besideKey(anchorFileName()), bytes);
     }
 
     bool saveState() {
@@ -501,7 +460,7 @@ namespace {
 
     bool openJournalFile(Journal& j) {
         j.fd = ::open(j.path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (j.fd >= 0) syncDir(j.path);
+        if (j.fd >= 0) privatefile::syncDirectoryOf(j.path);
         return j.fd >= 0;
     }
 
@@ -878,7 +837,7 @@ namespace {
             if (!adopt(settled)) return false;
         }
         ::unlink(settling->c_str());
-        syncDir(*settling);
+        privatefile::syncDirectoryOf(*settling);
         return true;
     }
 
@@ -1177,8 +1136,8 @@ bool open(QString* why) {
 
     std::string data;
     bool found = false;
-    if (!readFile(besideKey(anchorFileName()), &data, &found)) {
-        *why = QStringLiteral("the anchor file %1 could not be read").arg(q(besideKey(anchorFileName())));
+    if (!readFile(serverkey::besideKey(anchorFileName()), &data, &found)) {
+        *why = QStringLiteral("the anchor file %1 could not be read").arg(q(serverkey::besideKey(anchorFileName())));
         return false;
     }
     if (found) {
@@ -1201,7 +1160,7 @@ bool open(QString* why) {
     }
 
     // What the last run journaled waits to be settled at start(); this run writes after it.
-    j.path = besideKey(journalFileName());
+    j.path = serverkey::besideKey(journalFileName());
     uint64_t maxSeq = s.settledThrough;
     std::vector<Record> leftover = readRecords(j.path + ".settling");
     for (Record& r : readRecords(j.path)) leftover.push_back(std::move(r));
@@ -1232,7 +1191,7 @@ bool start(QString* why) {
     State& s = state();
     if (s.foreign) {
         *why = QStringLiteral("the anchor file %1 is not one this server wrote. If it was replaced on purpose, remove it: "
-                              "the next start pins the databases as they stand.").arg(q(besideKey(anchorFileName())));
+                              "the next start pins the databases as they stand.").arg(q(serverkey::besideKey(anchorFileName())));
         return false;
     }
     const std::string settling = journalState().path + ".settling";
@@ -1259,7 +1218,7 @@ bool start(QString* why) {
             s.ready = true;
         }
         ::unlink(settling.c_str());
-        syncDir(settling);
+        privatefile::syncDirectoryOf(settling);
     }
 
     const bool first = !s.made;

@@ -21,6 +21,10 @@ namespace secondapoptosis = synapsys::services::secondapoptosis;
 using serverkey::Result;
 using synapsys::utils::SecretBuffer;
 
+namespace {
+bool isPrivate() { return serverkey::privatefile::isPrivate(secondapoptosis::path(), "the hash of a console code"); }
+}
+
 class TestSecondApoptosis : public QObject {
     Q_OBJECT
 
@@ -148,19 +152,19 @@ void TestSecondApoptosis::damagedHashIsNotSet() {
 void TestSecondApoptosis::hashFileIsPrivate() {
     SecretBuffer code(64);
     fill(code, "a code for the console");
-    QVERIFY(secondapoptosis::fileIsPrivate());
+    QVERIFY(isPrivate());
 
     QVERIFY(secondapoptosis::set(code));
-    QVERIFY(secondapoptosis::fileIsPrivate());
+    QVERIFY(isPrivate());
 
     QCOMPARE(::chmod(secondapoptosis::path().c_str(), 0644), 0);
-    QVERIFY(!secondapoptosis::fileIsPrivate());
+    QVERIFY(!isPrivate());
 
     QCOMPARE(::chmod(secondapoptosis::path().c_str(), 0600), 0);
     const std::string real = secondapoptosis::path() + ".real";
     QCOMPARE(::rename(secondapoptosis::path().c_str(), real.c_str()), 0);
     QCOMPARE(::symlink(real.c_str(), secondapoptosis::path().c_str()), 0);
-    QVERIFY(!secondapoptosis::fileIsPrivate());
+    QVERIFY(!isPrivate());
 
     // A link is never followed.
     QVERIFY(!secondapoptosis::isSet());

@@ -115,8 +115,8 @@ void TestKeyPurposes::identityKey() {
     QVERIFY(dotenv::config.load(env.fileName().toStdString()));
     const std::string path = serverkey::identityFilePath();
 
-    QCOMPARE(serverkey::writePrivateFile(path, reinterpret_cast<const unsigned char*>(kIdentityFile.constData()), size_t(kIdentityFile.size()), false),
-             serverkey::Result::Ok);
+    QCOMPARE(serverkey::privatefile::write(path, kIdentityFile.constData(), size_t(kIdentityFile.size()), serverkey::privatefile::Mode::Create),
+             serverkey::privatefile::Status::Ok);
     SecretBuffer seed(32);
     QVERIFY(serverkey::identitySeedAtStart(seed));
     QCOMPARE(bytesOf(seed).toHex(), QByteArray("5ee436bc76234d63285476d6b1a5cf452063cf6f1884875ce6c575c554a192c5"));

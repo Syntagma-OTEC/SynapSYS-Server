@@ -30,11 +30,14 @@
 
 #pragma once
 
+#include "src/security/PrivateFile.h"
 #include "src/utils/SecretBuffer.h"
 
 #include <string>
 
 namespace synapsys::services::serverkey {
+
+    namespace privatefile = security::privatefile;
 
     /** @brief Bytes in the data key. */
     inline constexpr std::size_t kKeyBytes = 32;
@@ -106,18 +109,10 @@ namespace synapsys::services::serverkey {
      */
     Result erase(const std::string& file);
 
-    /**
-     * @brief Reads a small secret file of exactly @p length bytes, as the key file is read.
-     *
-     * Not through a symbolic link, and only a regular file of that size.
-     * @return Ok, Missing, Unreadable, or Damaged for another size.
-     */
-    Result readPrivateFile(const std::string& file, unsigned char* out, std::size_t length);
+    /** @brief A private file's status as a key file Result, so its messages read as the key file's. */
+    Result resultOf(privatefile::Status status);
 
-    /**
-     * @brief Writes a small secret file all or nothing, mode 600, as the key file is written.
-     * @param replace Rename over an existing file; otherwise Exists when there is one.
-     */
-    Result writePrivateFile(const std::string& file, const unsigned char* data, std::size_t length, bool replace);
+    /** @brief The file @p name in the key file's directory, where every file of the server's own sits. */
+    std::string besideKey(const std::string& name);
 
 }

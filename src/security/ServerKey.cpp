@@ -1,4 +1,5 @@
 #include "src/security/ServerKey.h"
+#include "src/security/PrivateFile.h"
 #include "src/utils/dotenv.h"
 
 #include <sodium.h>
@@ -81,85 +82,6 @@ namespace {
                                                    p, kHeaderBytes, nullptr, nonce, wrapKey.data());
         return sealedLength == kSealedBytes ? Result::Ok : Result::Damaged;
     }
-
-    /** @brief Writes all of @p data, through EINTR and short writes. */
-    bool writeAll(int fd, const unsigned char* data, std::size_t length) {
-        while (length > 0) {
-            const ssize_t n = ::write(fd, data, length);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return false;
-            data += n;
-            length -= static_cast<std::size_t>(n);
-        }
-        return true;
-    }
-
-    /** @brief Syncs the directory a file is in, so a rename into it survives a crash. */
-    void syncDirectoryOf(const std::string& file) {
-        const auto slash = file.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : file.substr(0, slash));
-        const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd < 0) return;
-        ::fsync(fd);
-        ::close(fd);
-    }
-
-    /**
-     * @brief Puts @p bytes at @p file, all or nothing.
-     * @param replace Rename over an existing file; otherwise refuse to, atomically.
-     */
-    Result writeAtomically(const std::string& file, const unsigned char* data, std::size_t length, bool replace) {
-        const std::string temp = file + ".new";
-        ::unlink(temp.c_str());
-
-        // The server's own alone from the first byte, whatever the umask.
-        const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) return Result::WriteFailed;
-
-        const bool written = writeAll(fd, data, length) && ::fsync(fd) == 0;
-        ::close(fd);
-        if (!written) { ::unlink(temp.c_str()); return Result::WriteFailed; }
-
-        if (replace) {
-            if (::rename(temp.c_str(), file.c_str()) != 0) { ::unlink(temp.c_str()); return Result::WriteFailed; }
-        } else {
-            // link() fails when the name is taken, where rename() would replace it.
-            const bool linked = ::link(temp.c_str(), file.c_str()) == 0;
-            const bool taken = !linked && errno == EEXIST;
-            ::unlink(temp.c_str());
-            if (!linked) return taken ? Result::Exists : Result::WriteFailed;
-        }
-
-        syncDirectoryOf(file);
-        return Result::Ok;
-    }
-
-    Result readExactly(const std::string& file, unsigned char* out, std::size_t length) {
-        const int fd = ::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return errno == ENOENT ? Result::Missing : Result::Unreadable;
-
-        struct stat st{};
-        if (::fstat(fd, &st) != 0) { ::close(fd); return Result::Unreadable; }
-        if (!S_ISREG(st.st_mode) || st.st_size != static_cast<off_t>(length)) { ::close(fd); return Result::Damaged; }
-
-        std::size_t got = 0;
-        while (got < length) {
-            const ssize_t n = ::read(fd, out + got, length - got);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            got += static_cast<std::size_t>(n);
-        }
-        ::close(fd);
-        return got == length ? Result::Ok : Result::Unreadable;
-    }
-
-    Result readFile(const std::string& file, std::array<unsigned char, kFileBytes>& bytes) {
-        return readExactly(file, bytes.data(), bytes.size());
-    }
-
-    Result writeAtomically(const std::string& file, const std::array<unsigned char, kFileBytes>& bytes, bool replace) {
-        return writeAtomically(file, bytes.data(), bytes.size(), replace);
-    }
 }
 
 const char* describe(Result result) {
@@ -194,7 +116,7 @@ Result unlock(const std::string& file, const SecretBuffer& passphrase, SecretBuf
     if (key.capacity() < kKeyBytes) return Result::Damaged;
 
     std::array<unsigned char, kFileBytes> bytes{};
-    if (const Result r = readFile(file, bytes); r != Result::Ok) return r;
+    if (const Result r = resultOf(privatefile::readExactly(file, bytes.data(), bytes.size())); r != Result::Ok) return r;
 
     const unsigned char* p = bytes.data();
     if (sodium_memcmp(p, kMagic.data(), kMagic.size()) != 0) return Result::Damaged;
@@ -228,7 +150,7 @@ Result create(const std::string& file, const SecretBuffer& passphrase, const Sec
 
     std::array<unsigned char, kFileBytes> bytes{};
     if (const Result r = seal(passphrase, key, bytes); r != Result::Ok) return r;
-    return writeAtomically(file, bytes, false);
+    return resultOf(privatefile::write(file, bytes.data(), bytes.size(), privatefile::Mode::Create));
 }
 
 Result rewrap(const std::string& file, const SecretBuffer& current, const SecretBuffer& next) {
@@ -237,7 +159,7 @@ Result rewrap(const std::string& file, const SecretBuffer& current, const Secret
 
     std::array<unsigned char, kFileBytes> bytes{};
     if (const Result r = seal(next, key, bytes); r != Result::Ok) return r;
-    return writeAtomically(file, bytes, true);
+    return resultOf(privatefile::write(file, bytes.data(), bytes.size(), privatefile::Mode::Replace));
 }
 
 Result erase(const std::string& file) {
@@ -255,7 +177,7 @@ Result erase(const std::string& file) {
             while (overwritten && left > 0) {
                 const std::size_t chunk = static_cast<std::size_t>(std::min<off_t>(left, noise.size()));
                 randombytes_buf(noise.data(), chunk);
-                overwritten = writeAll(fd, noise.data(), chunk);
+                overwritten = privatefile::writeAll(fd, noise.data(), chunk);
                 left -= static_cast<off_t>(chunk);
             }
             overwritten = overwritten && ::fsync(fd) == 0;
@@ -266,17 +188,25 @@ Result erase(const std::string& file) {
 
     const bool removed = ::unlink(file.c_str()) == 0 || errno == ENOENT;
     ::unlink((file + ".new").c_str());
-    syncDirectoryOf(file);
+    privatefile::syncDirectoryOf(file);
 
     return overwritten && removed ? Result::Ok : Result::WriteFailed;
 }
 
-Result readPrivateFile(const std::string& file, unsigned char* out, std::size_t length) {
-    return readExactly(file, out, length);
+Result resultOf(privatefile::Status status) {
+    switch (status) {
+        case privatefile::Status::Ok:         return Result::Ok;
+        case privatefile::Status::Missing:    return Result::Missing;
+        case privatefile::Status::Exists:     return Result::Exists;
+        case privatefile::Status::Damaged:    return Result::Damaged;
+        case privatefile::Status::Unreadable: return Result::Unreadable;
+        case privatefile::Status::Failed:     return Result::WriteFailed;
+    }
+    return Result::WriteFailed;
 }
 
-Result writePrivateFile(const std::string& file, const unsigned char* data, std::size_t length, bool replace) {
-    return writeAtomically(file, data, length, replace);
+std::string besideKey(const std::string& name) {
+    return privatefile::directoryOf(path()) + "/" + name;
 }
 
 }

@@ -28,22 +28,6 @@ using bsoncxx::builder::basic::make_document;
 namespace synapsys::services::storageeraser {
 
 namespace {
-    /** @brief Where the sealed-text flag file sits: beside the key file, same rule as MessageDatabase.cpp. */
-    std::string sealedFlagPath() {
-        const std::string key = serverkey::path();
-        const auto slash = key.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
-        return dir + "/sealed-text-v2";
-    }
-
-    /** @brief Where the reflex-control flag file sits: beside the key file, same rule as sealedFlagPath(). */
-    std::string reflexControlFlagPath() {
-        const std::string key = serverkey::path();
-        const auto slash = key.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
-        return dir + "/reflex-control-v1";
-    }
-
     /** @brief The user's own connect options, plus a short connect timeout: a database that is down must not hang the check or the drop. */
     QString withEraserConnectTimeout(const std::string& connectOptions) {
         QString opts = QString::fromStdString(connectOptions);
@@ -274,26 +258,18 @@ Result eraseAll() {
     // are still sealed under a key that no longer exists, and the next
     // start's own check should see the flag as it was.
     if (result.mongoDropped) {
-        ::unlink(sealedFlagPath().c_str());
-        ::unlink(reflexControlFlagPath().c_str());
-        std::string docs = sealedFlagPath();
-        docs = docs.substr(0, docs.find_last_of('/') + 1) + docseal::flagFileName();
-        ::unlink(docs.c_str());
+        for (const char* name : { "sealed-text-v2", "reflex-control-v1", docseal::flagFileName() })
+            ::unlink(serverkey::besideKey(name).c_str());
     }
     // Either database gone, the anchor names what is no longer there: a new
     // server makes its own.
     if (result.mysqlDropped || result.mongoDropped) {
-        const std::string base = sealedFlagPath().substr(0, sealedFlagPath().find_last_of('/') + 1);
         for (const std::string& name : { std::string(anchor::anchorFileName()), std::string(anchor::journalFileName()),
                                         std::string(anchor::journalFileName()) + ".settling" })
-            ::unlink((base + name).c_str());
+            ::unlink(serverkey::besideKey(name).c_str());
     }
     // The tables gone, so are their seals: a new server seals its own rows once more.
-    if (result.mysqlDropped) {
-        std::string flag = sealedFlagPath();
-        flag = flag.substr(0, flag.find_last_of('/') + 1) + rowseal::flagFileName();
-        ::unlink(flag.c_str());
-    }
+    if (result.mysqlDropped) ::unlink(serverkey::besideKey(rowseal::flagFileName()).c_str());
 
     return result;
 }

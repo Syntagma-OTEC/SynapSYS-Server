@@ -5884,10 +5884,7 @@ namespace {
      * make the next start seal plain text they wrote as if it were genuine.
      */
     std::string flagPathOf(const char* name) {
-        const std::string key = synapsys::services::serverkey::path();
-        const auto slash = key.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
-        return dir + "/" + name;
+        return synapsys::services::serverkey::besideKey(name);
     }
 
     bool flagSetOf(const char* name) {
@@ -5904,12 +5901,7 @@ namespace {
         const bool written = ::write(fd, text, length) == static_cast<ssize_t>(length) && ::fsync(fd) == 0;
         ::close(fd);
 
-        const auto slash = path.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
-        if (const int d = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) {
-            ::fsync(d);
-            ::close(d);
-        }
+        synapsys::security::privatefile::syncDirectoryOf(path);
         return written;
     }
 

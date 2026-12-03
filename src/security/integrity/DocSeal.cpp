@@ -2,8 +2,9 @@
 
 #include "src/security/FieldCipher.h"
 #include "src/security/integrity/IntegrityAnchor.h"
-#include "src/security/ServerKey.h"
 #include "src/security/DerivedKey.h"
+#include "src/security/integrity/FailureLog.h"
+#include "src/security/integrity/SealFlagFile.h"
 
 #include <sodium.h>
 
@@ -23,14 +24,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <cstring>
-#include <fcntl.h>
 #include <map>
-#include <mutex>
 #include <shared_mutex>
 #include <string>
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace synapsys::services::docseal {
@@ -127,18 +124,8 @@ namespace {
     /** @brief The key, derived once at start and wiped by Second Apoptosis. */
     security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Documents, security::KeyHolder::Documents); return k; }
 
-    std::atomic<int> g_failures{0};
-    std::mutex g_reportMutex;
-    QSet<QString> g_reported;
-    QStringList g_firstReported;
-
-    bool firstReport(const QString& id) {
-        std::lock_guard<std::mutex> lock(g_reportMutex);
-        if (g_reported.size() > 10000 || g_reported.contains(id)) return false;
-        g_reported.insert(id);
-        if (g_firstReported.size() < 20) g_firstReported << id;
-        return true;
-    }
+    /** @brief Documents that failed their seal, each reported once. */
+    security::FailureLog g_failed;
 
     void putU32(std::string& out, uint32_t n) {
         for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<char>((n >> shift) & 0xff));
@@ -304,13 +291,7 @@ namespace {
             ok = m.size() == stored.size() && sodium_memcmp(m.data(), stored.data(), m.size()) == 0;
         }
         // Once per document, and not at all once Second Apoptosis took the key: then nothing holds.
-        if (!ok && log && haveKey()) {
-            const QString name = nameOf(collection, doc);
-            if (firstReport(name)) {
-                g_failures.fetch_add(1, std::memory_order_relaxed);
-                qWarning().noquote() << "[INTEGRITY]" << name << "does not carry the seal this server gives it; it is ignored";
-            }
-        }
+        if (!ok && log && haveKey()) g_failed.report(nameOf(collection, doc));
         return ok;
     }
 
@@ -1367,19 +1348,7 @@ namespace {
         std::map<std::string, Policy> policies;  ///< By collection name on this server.
     };
 
-    constexpr char kFlagHeader[] = "SynapSYS document seals v1";
-
-    std::string flagPath() {
-        const std::string keyFile = serverkey::path();
-        const auto slash = keyFile.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : keyFile.substr(0, slash));
-        return dir + "/" + flagFileName();
-    }
-
-    std::string dirOf(const std::string& path) {
-        const auto slash = path.find_last_of('/');
-        return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
-    }
+    const security::SealFlagFile kFlagFile(flagFileName(), "SynapSYS document seals v1");
 
     std::set<std::string> listOf(const std::string& text) {
         std::set<std::string> out;
@@ -1400,35 +1369,11 @@ namespace {
         return out;
     }
 
-    /** @return false if the file is there but is not one this server wrote; *found says whether it is there. */
+    /** @return false if the file is there but cannot be read or is not one this server wrote; *found says whether it is there. */
     bool readFlag(Flag* flag, bool* found) {
-        *found = false;
-        const std::string path = flagPath();
-        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return errno == ENOENT;
-        *found = true;
-
-        std::string text;
-        char buffer[4096];
-        ssize_t n = 0;
-        while ((n = ::read(fd, buffer, sizeof(buffer))) > 0 && text.size() < (1u << 20)) text.append(buffer, static_cast<size_t>(n));
-        ::close(fd);
-        if (n < 0) return false;
-
         std::vector<std::string> lines;
-        size_t start = 0;
-        while (start < text.size()) {
-            const size_t nl = text.find('\n', start);
-            lines.push_back(text.substr(start, nl == std::string::npos ? std::string::npos : nl - start));
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
-        if (lines.size() < 2 || lines[0] != kFlagHeader || lines[1].rfind("instance ", 0) != 0) return false;
-        flag->instance = lines[1].substr(9);
-        if (flag->instance.size() != 32) return false;
-        for (size_t i = 2; i < lines.size(); ++i) {
-            const std::string& line = lines[i];
-            if (line.empty()) continue;
+        if (!kFlagFile.read(&flag->instance, &lines, found)) return false;
+        for (const std::string& line : lines) {
             // "<collection> loose=a,b hashed=c,d"
             const size_t s1 = line.find(' ');
             const size_t s2 = s1 == std::string::npos ? std::string::npos : line.find(' ', s1 + 1);
@@ -1442,25 +1387,9 @@ namespace {
     }
 
     bool writeFlag(const Flag& flag) {
-        std::string text = std::string(kFlagHeader) + "\ninstance " + flag.instance + "\n";
-        for (const auto& [name, policy] : flag.policies)
-            text += name + " loose=" + joined(policy.loose) + " hashed=" + joined(policy.hashed) + "\n";
-
-        const std::string path = flagPath();
-        const std::string temp = path + ".new";
-        const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) return false;
-        const bool written = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fsync(fd) == 0;
-        ::close(fd);
-        if (!written || ::rename(temp.c_str(), path.c_str()) != 0) {
-            ::unlink(temp.c_str());
-            return false;
-        }
-        if (const int d = ::open(dirOf(path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) {
-            ::fsync(d);
-            ::close(d);
-        }
-        return true;
+        std::vector<std::string> lines;
+        for (const auto& [name, policy] : flag.policies) lines.push_back(name + " loose=" + joined(policy.loose) + " hashed=" + joined(policy.hashed));
+        return kFlagFile.write(flag.instance, lines);
     }
 
     /** @brief Every sealed collection's lists now, by its name on this server. */
@@ -1544,14 +1473,8 @@ namespace {
                 return false;
             }
 
-        unsigned char id[16];
-        randombytes_buf(id, sizeof(id));
-        static const char hex[] = "0123456789abcdef";
         Flag flag;
-        for (unsigned char c : id) {
-            flag.instance.push_back(hex[c >> 4]);
-            flag.instance.push_back(hex[c & 15]);
-        }
+        flag.instance = security::SealFlagFile::newInstance();
         flag.policies = currentPolicies();
 
         auto meta = db["meta"];
@@ -1565,7 +1488,7 @@ namespace {
             return false;
         }
         if (!writeFlag(flag)) {
-            *why = QStringLiteral("the flag file %1 could not be written").arg(QString::fromStdString(flagPath()));
+            *why = QStringLiteral("the flag file %1 could not be written").arg(QString::fromStdString(kFlagFile.path()));
             return false;
         }
         return true;
@@ -1573,7 +1496,7 @@ namespace {
 }
 
 bool startSeals(mongocxx::database& db, bool freshDatabase, QString* why) {
-    const QString flagName = QString::fromStdString(flagPath());
+    const QString flagName = QString::fromStdString(kFlagFile.path());
     Flag flag;
     bool found = false;
     try {
@@ -1620,11 +1543,8 @@ bool startSeals(mongocxx::database& db, bool freshDatabase, QString* why) {
     }
 }
 
-int failures() { return g_failures.load(std::memory_order_relaxed); }
+int failures() { return g_failed.count(); }
 
-QStringList failedDocs() {
-    std::lock_guard<std::mutex> lock(g_reportMutex);
-    return g_firstReported;
-}
+QStringList failedDocs() { return g_failed.first(); }
 
 } // namespace synapsys::services::docseal

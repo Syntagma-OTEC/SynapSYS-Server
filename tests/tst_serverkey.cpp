@@ -32,6 +32,7 @@ private slots:
     void wrongSizeIsDamaged();
     void missingAndLinkedFiles();
     void fileIsPrivateAndNoTempIsLeft();
+    void freshWritesAreMode600();
     void secretBufferEditsWholeCharacters();
     void switchValues();
 
@@ -175,6 +176,30 @@ void TestServerKey::fileIsPrivateAndNoTempIsLeft() {
     QCOMPARE(st.st_mode & 0777, 0600u);
     QCOMPARE(st.st_size, 112);
     QVERIFY(!QFile::exists(QString::fromStdString(path + ".new")));
+}
+
+void TestServerKey::freshWritesAreMode600() {
+    namespace pf = serverkey::privatefile;
+    struct Umask { mode_t previous = ::umask(000); ~Umask() { ::umask(previous); } } loose;
+    for (const auto& [mode, name] : { std::pair{ pf::Mode::Truncate, "truncate" }, std::pair{ pf::Mode::Replace, "replace" },
+                                      std::pair{ pf::Mode::Create, "create" } }) {
+        const std::string path = file(name).toStdString();
+        QCOMPARE(pf::write(path, "secret", 6, mode), pf::Status::Ok);
+        QCOMPARE(pf::write(path, "again", 5, mode), mode == pf::Mode::Create ? pf::Status::Exists : pf::Status::Ok);
+
+        struct stat st{};
+        QCOMPARE(::stat(path.c_str(), &st), 0);
+        QCOMPARE(st.st_mode & 0777, 0600u);
+        QVERIFY(!QFile::exists(QString::fromStdString(path + ".new")));
+
+        // Bounded: a file larger than asked for is refused, a directory is no file.
+        std::string text;
+        QCOMPARE(pf::read(path, &text, 4), pf::Status::Damaged);
+        QCOMPARE(pf::read(path, &text, 64), pf::Status::Ok);
+        QCOMPARE(text, std::string(mode == pf::Mode::Create ? "secret" : "again"));
+    }
+    std::string text;
+    QCOMPARE(pf::read(dir_.path().toStdString(), &text, 64), pf::Status::Damaged);
 }
 
 void TestServerKey::secretBufferEditsWholeCharacters() {

@@ -2,9 +2,10 @@
 
 #include "src/security/FieldCipher.h"
 #include "src/security/integrity/IntegrityAnchor.h"
-#include "src/security/ServerKey.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/DerivedKey.h"
+#include "src/security/integrity/FailureLog.h"
+#include "src/security/integrity/SealFlagFile.h"
 
 #include <sodium.h>
 
@@ -16,16 +17,10 @@
 #include <QSqlField>
 #include <QSqlQuery>
 
-#include <atomic>
 #include <map>
 #include <set>
-#include <cerrno>
-#include <fcntl.h>
-#include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace synapsys::services::rowseal {
 
@@ -130,20 +125,8 @@ namespace {
     /** @brief The key, derived once at start and wiped by Second Apoptosis. */
     security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Rows, security::KeyHolder::Rows); return k; }
 
-    std::atomic<int> g_failures{0};
-
-    /** @brief Rows reported already, so a row read again and again is logged once; the first few kept for the console. */
-    std::mutex g_reportMutex;
-    QSet<QString> g_reported;
-    QStringList g_firstReported;
-
-    bool firstReport(const QString& id) {
-        std::lock_guard<std::mutex> lock(g_reportMutex);
-        if (g_reported.size() > 10000 || g_reported.contains(id)) return false;
-        g_reported.insert(id);
-        if (g_firstReported.size() < 20) g_firstReported << id;
-        return true;
-    }
+    /** @brief Rows that failed their seal, each reported once. */
+    security::FailureLog g_failed;
 
     QString quoted(const QString& name) {
         QString escaped = name;
@@ -158,12 +141,7 @@ namespace {
         return table + QLatin1Char('[') + parts.join(QLatin1Char(',')) + QLatin1Char(']');
     }
 
-    std::string flagPath() {
-        const std::string keyFile = serverkey::path();
-        const auto slash = keyFile.find_last_of('/');
-        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : keyFile.substr(0, slash));
-        return dir + "/" + flagFileName();
-    }
+    const security::SealFlagFile kFlagFile(flagFileName(), "SynapSYS row seals v1");
 }
 
 namespace detail {
@@ -412,12 +390,7 @@ namespace {
 
         const bool ok = want.size() == crypto_generichash_BYTES && stored.size() == want.size()
                      && sodium_memcmp(stored.constData(), want.constData(), want.size()) == 0;
-        if (!ok) {
-            g_failures.fetch_add(1, std::memory_order_relaxed);
-            const QString name = nameOf(table, record);
-            if (firstReport(name))
-                qWarning().noquote() << "[INTEGRITY]" << name << "does not carry the seal this server gives it; it is ignored";
-        }
+        if (!ok) g_failed.report(nameOf(table, record));
         return ok;
     }
 }
@@ -615,64 +588,27 @@ namespace {
         QHash<QString, QStringList> columns;
     };
 
-    constexpr char kFlagHeader[] = "SynapSYS row seals v1";
-
-    std::string dirOf(const std::string& path) {
-        const auto slash = path.find_last_of('/');
-        return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
-    }
-
     /** @return false if the file is there but cannot be read or is not one this server wrote; *found says whether it is there. */
     bool readFlag(Flag* flag, bool* found) {
-        *found = false;
-        const std::string path = flagPath();
-        const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return errno == ENOENT;
-        *found = true;
-
-        QByteArray text;
-        char buffer[4096];
-        ssize_t n = 0;
-        while ((n = ::read(fd, buffer, sizeof(buffer))) > 0 && text.size() < (1 << 20)) text.append(buffer, n);
-        ::close(fd);
-        if (n < 0) return false;
-
-        const QList<QByteArray> lines = text.split('\n');
-        if (lines.size() < 2 || lines[0] != kFlagHeader || !lines[1].startsWith("instance ")) return false;
-        flag->instance = QString::fromLatin1(lines[1].mid(9));
-        if (flag->instance.size() != 32) return false;
-        for (qsizetype i = 2; i < lines.size(); ++i) {
-            if (lines[i].isEmpty()) continue;
-            const qsizetype space = lines[i].indexOf(' ');
-            if (space <= 0) return false;
-            flag->columns.insert(QString::fromLatin1(lines[i].left(space)),
-                                 QString::fromLatin1(lines[i].mid(space + 1)).split(QLatin1Char(','), Qt::SkipEmptyParts));
+        std::string instance;
+        std::vector<std::string> lines;
+        if (!kFlagFile.read(&instance, &lines, found)) return false;
+        flag->instance = QString::fromStdString(instance);
+        for (const std::string& line : lines) {
+            const std::size_t space = line.find(' ');
+            if (space == 0 || space == std::string::npos) return false;
+            flag->columns.insert(QString::fromStdString(line.substr(0, space)),
+                                 QString::fromStdString(line.substr(space + 1)).split(QLatin1Char(','), Qt::SkipEmptyParts));
         }
         return true;
     }
 
-    /** @brief Writes the flag whole, beside the old one, then moves it in place; synced with its directory. */
     bool writeFlag(const Flag& flag) {
-        QByteArray text = QByteArray(kFlagHeader) + "\ninstance " + flag.instance.toLatin1() + '\n';
         QStringList tables = flag.columns.keys();
         tables.sort();
-        for (const QString& t : tables) text += t.toLatin1() + ' ' + flag.columns.value(t).join(QLatin1Char(',')).toLatin1() + '\n';
-
-        const std::string path = flagPath();
-        const std::string temp = path + ".new";
-        const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0) return false;
-        const bool written = ::write(fd, text.constData(), size_t(text.size())) == ssize_t(text.size()) && ::fsync(fd) == 0;
-        ::close(fd);
-        if (!written || ::rename(temp.c_str(), path.c_str()) != 0) {
-            ::unlink(temp.c_str());
-            return false;
-        }
-        if (const int d = ::open(dirOf(path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) {
-            ::fsync(d);
-            ::close(d);
-        }
-        return true;
+        std::vector<std::string> lines;
+        for (const QString& t : tables) lines.push_back((t + QLatin1Char(' ') + flag.columns.value(t).join(QLatin1Char(','))).toStdString());
+        return kFlagFile.write(flag.instance.toStdString(), lines);
     }
 
     QHash<QString, QStringList> liveColumns() {
@@ -705,10 +641,8 @@ namespace {
             anchor::repin(anchor::Store::Sql, table.toStdString());
         }
 
-        unsigned char id[16];
-        randombytes_buf(id, sizeof(id));
         Flag flag;
-        flag.instance = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(id), sizeof(id)).toHex());
+        flag.instance = QString::fromStdString(security::SealFlagFile::newInstance());
         flag.columns = liveColumns();
 
         if (!db.transaction()) return false;
@@ -723,7 +657,7 @@ namespace {
         if (!db.commit()) return false;
 
         if (!writeFlag(flag)) {
-            *why = QStringLiteral("the flag file %1 could not be written").arg(QString::fromStdString(flagPath()));
+            *why = QStringLiteral("the flag file %1 could not be written").arg(QString::fromStdString(kFlagFile.path()));
             return false;
         }
         return true;
@@ -774,7 +708,7 @@ namespace {
 }
 
 bool startSeals(QSqlDatabase& db, bool freshSchema, QString* why) {
-    const QString flagName = QString::fromStdString(flagPath());
+    const QString flagName = QString::fromStdString(kFlagFile.path());
     Flag flag;
     bool found = false;
     if (!readFlag(&flag, &found)) {
@@ -837,11 +771,8 @@ bool startSeals(QSqlDatabase& db, bool freshSchema, QString* why) {
     return true;
 }
 
-int failures() { return g_failures.load(std::memory_order_relaxed); }
+int failures() { return g_failed.count(); }
 
-QStringList failedRows() {
-    std::lock_guard<std::mutex> lock(g_reportMutex);
-    return g_firstReported;
-}
+QStringList failedRows() { return g_failed.first(); }
 
 } // namespace synapsys::services::rowseal
