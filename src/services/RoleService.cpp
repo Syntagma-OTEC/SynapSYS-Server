@@ -2,6 +2,7 @@
 #include "src/security/integrity/RowSeal.h"
 #include "src/utils/CoreUtils.h"
 #include "src/shared/UsernamePolicy.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QSqlError>
@@ -18,7 +19,7 @@ namespace rowseal = synapsys::services::rowseal;
 namespace {
     QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
 
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @brief A SELECT of every column the seal of @p table covers, for rows then given to rowseal::verify(). */
     QString sealedSelect(const QString& table, const QString& rest = QString()) {

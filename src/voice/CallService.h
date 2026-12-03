@@ -165,7 +165,7 @@ namespace synapsys::controller {
          * @param reason Sent to them in MAGIC_CALL_ENDED; empty when they asked to leave.
          * @return The channel they were in, or 0.
          */
-        uint64_t takeOut(uint64_t userId, model::SocketType onlySocket, const QString& reason);
+        uint64_t takeOut(uint64_t userId, SocketType onlySocket, const QString& reason);
 
         /**
          * @brief Sets a moderator's mute and deafen on @p userId: kept in call_moderation, then in memory.
@@ -213,7 +213,7 @@ namespace synapsys::controller {
         bool allowStageFlip(uint64_t roomId);
 
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */
-        void connectionClosed(uint64_t userId, model::SocketType socket);
+        void connectionClosed(uint64_t userId, SocketType socket);
 
     private:
         /** @brief The announcements of one call's roster. */

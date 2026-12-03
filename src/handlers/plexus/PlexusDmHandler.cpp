@@ -657,20 +657,7 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
     services::PlexusDm::Host host;
 
     host.toDevice = [&ctx](uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload) {
-        // Looked up under the lock, sent outside it, as deliverToDevice() does; with the status the frame needs.
-        std::vector<std::shared_ptr<model::ClientChannel>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& c : ctx.state.clients) {
-                if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId || c.deviceState != model::DeviceState::Linked)
-                    continue;
-                const auto it = ctx.state.channels.find(c.socket);
-                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-            }
-        }
-        bool delivered = false;
-        for (const auto& target : targets) delivered = target->layer->sendSecure(target->socket(), magic, status, payload) || delivered;
-        return delivered;
+        return deliverToDevice(ctx, userId, deviceId, magic, payload, status);
     };
 
     host.toAccounts = [&ctx](const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
@@ -696,32 +683,17 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
     };
 
     host.connected = [&ctx](uint64_t userId, const QString& deviceId) {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId || c.deviceState != model::DeviceState::Linked)
-                continue;
-            const auto it = ctx.state.channels.find(c.socket);
-            if (it != ctx.state.channels.end() && it->second && it->second->usable()) return true;
-        }
-        return false;
+        return !ctx.state.signedInSessions([&](const model::Client& c) {
+            return static_cast<uint64_t>(c.user.userId()) == userId && c.deviceId == deviceId && c.deviceState == model::DeviceState::Linked;
+        }).empty();
     };
     return host;
 }
 
 void plexusPeersChanged(ServerContext& ctx) {
-    // Every connection signed in, under the lock; sent outside it.
-    std::vector<std::shared_ptr<model::ClientChannel>> targets;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& c : ctx.state.clients) {
-            if (!seen.insert(c.socket).second) continue;
-            const auto it = ctx.state.channels.find(c.socket);
-            if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-        }
-    }
     const QByteArray json = QJsonDocument(QJsonObject{}).toJson(QJsonDocument::Compact);
-    for (const auto& target : targets) target->layer->sendSecureJson(target->socket(), MAGIC_PLEXUS_PEERS_CHANGED, 0, json);
+    for (const auto& t : ctx.state.signedInSessions(model::everyone()))
+        t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_PLEXUS_PEERS_CHANGED, 0, json);
 }
 
 }

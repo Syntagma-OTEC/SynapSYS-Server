@@ -23,8 +23,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Applies promote / demote / kick / ban / unban / delete. */
     class ModerationHandler {
     public:

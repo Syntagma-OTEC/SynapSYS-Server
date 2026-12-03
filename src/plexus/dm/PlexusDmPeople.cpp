@@ -43,6 +43,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/model/User.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -56,9 +57,7 @@ namespace synapsys::services {
 using namespace plexusdm;
 
 namespace {
-    qint64 steadyMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
     /** @brief How many refused files are remembered for the message that names them, and for how long. */
     constexpr int kRefusedKept = 4096;

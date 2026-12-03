@@ -22,8 +22,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief MAGIC_KEYLOG_HEAD and MAGIC_KEYLOG_CONSISTENCY. */
     class KeyLogHandler {
     public:

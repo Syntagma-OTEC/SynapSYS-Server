@@ -9,9 +9,6 @@
 #include <chrono>
 #include <mutex>
 
-/** @brief Alias for the socket descriptor type. */
-using SocketType = int;
-
 /** @brief Trims whitespace from the start of a string (in place). */
 inline void ltrim(std::string &str) {
     str.erase(str.begin(), std::find_if(str.begin(), str.end(), [](unsigned char ch) {

@@ -2092,15 +2092,7 @@ namespace synapsys::controller {
                                                           {"limit", rx::kMaxReflexes} });
 
         // What anyone may use may have changed too: each is told their own, and asks for commands afresh.
-        std::vector<std::pair<std::shared_ptr<ClientChannel>, uint64_t>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx_.state.mutex);
-            for (const auto& client : ctx_.state.clients) {
-                auto it = ctx_.state.channels.find(client.socket);
-                if (it == ctx_.state.channels.end() || !it->second || !it->second->usable() || client.user.userId() <= 0) continue;
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-            }
-        }
+        const auto targets = ctx_.state.signedInSessions([](const model::Client& c) { return c.user.userId() > 0; });
 
         // The actions once, outside the lock; then each answer once per set of roles that can use the same, as
         // the owner and Administrators use them all.
@@ -2146,15 +2138,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::sendToManagers(quint32 magic, const QJsonObject& body, uint64_t channelId) {
-        std::vector<std::pair<std::shared_ptr<ClientChannel>, uint64_t>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx_.state.mutex);
-            for (const auto& client : ctx_.state.clients) {
-                auto it = ctx_.state.channels.find(client.socket);
-                if (it == ctx_.state.channels.end() || !it->second || !it->second->usable()) continue;
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-            }
-        }
+        const auto targets = ctx_.state.signedInSessions(model::everyone());
 
         // Written out once; for a channel some may not see, once more without it.
         const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);

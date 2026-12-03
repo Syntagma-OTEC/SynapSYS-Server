@@ -306,44 +306,28 @@ namespace synapsys::controller {
         return static_cast<int>(targets.size());
     }
 
-    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload) {
-        std::vector<std::shared_ptr<model::ClientChannel>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& c : ctx.state.clients) {
-                if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId
-                    || c.deviceState != model::DeviceState::Linked)
-                    continue;
-                auto it = ctx.state.channels.find(c.socket);
-                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-            }
-        }
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload,
+                         quint8 status) {
+        const auto targets = ctx.state.signedInSessions([&](const model::Client& c) {
+            return static_cast<uint64_t>(c.user.userId()) == userId && c.deviceId == deviceId && c.deviceState == model::DeviceState::Linked;
+        });
 
         bool delivered = false;
         for (const auto& target : targets)
-            delivered = target->layer->sendSecure(target->socket(), magic, 0, payload) || delivered;
+            delivered = target.channel->layer->sendSecure(target.channel->socket(), magic, status, payload) || delivered;
         return delivered;
     }
 
     int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
         if (userIds.isEmpty()) return 0;
 
-        std::vector<std::shared_ptr<model::ClientChannel>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            std::unordered_set<SocketType> seen;
-            for (const auto& c : ctx.state.clients) {
-                if (!userIds.contains(static_cast<uint64_t>(c.user.userId())) || !seen.insert(c.socket).second) continue;
-                auto it = ctx.state.channels.find(c.socket);
-                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-            }
-        }
+        const auto targets = ctx.state.signedInSessions(model::users(userIds));
 
         // Serialised once, sealed for each.
         const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
         int delivered = 0;
         for (const auto& target : targets)
-            if (target->layer->sendSecureJson(target->socket(), magic, 0, json)) ++delivered;
+            if (target.channel->layer->sendSecureJson(target.channel->socket(), magic, 0, json)) ++delivered;
         return delivered;
     }
 
@@ -697,19 +681,11 @@ namespace synapsys::controller {
     }
 
     int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body) {
-        std::vector<std::shared_ptr<model::ClientChannel>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& client : ctx.state.clients) {
-                if (static_cast<uint64_t>(client.user.userId()) != userId) continue;
-                auto it = ctx.state.channels.find(client.socket);
-                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-            }
-        }
+        const auto targets = ctx.state.signedInSessions([userId](const model::Client& c) { return static_cast<uint64_t>(c.user.userId()) == userId; });
 
         int sent = 0;
-        for (const auto& channel : targets)
-            if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, body)) ++sent;
+        for (const auto& target : targets)
+            if (target.channel->layer->sendSecure(target.channel->socket(), magic, 0, body)) ++sent;
         return sent;
     }
 
@@ -720,21 +696,15 @@ namespace synapsys::controller {
         wanted.reserve(static_cast<qsizetype>(bodies.size()));
         for (qsizetype i = 0; i < static_cast<qsizetype>(bodies.size()); ++i) wanted.insert(bodies[static_cast<size_t>(i)].first, i);
 
-        std::vector<std::pair<qsizetype, std::shared_ptr<model::ClientChannel>>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& client : ctx.state.clients) {
-                const auto want = wanted.constFind(static_cast<uint64_t>(client.user.userId()));
-                if (want == wanted.cend()) continue;
-
-                auto it = ctx.state.channels.find(client.socket);
-                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.emplace_back(*want, it->second);
-            }
-        }
+        const auto targets = ctx.state.signedInSessions([&wanted](const model::Client& c) {
+            return wanted.contains(static_cast<uint64_t>(c.user.userId()));
+        });
 
         int sent = 0;
-        for (const auto& [index, channel] : targets)
-            if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, bodies[static_cast<size_t>(index)].second)) ++sent;
+        for (const auto& target : targets) {
+            const QJsonObject& body = bodies[static_cast<size_t>(wanted.value(target.userId))].second;
+            if (target.channel->layer->sendSecure(target.channel->socket(), magic, 0, body)) ++sent;
+        }
         return sent;
     }
 
@@ -764,22 +734,14 @@ namespace synapsys::controller {
     }
 
     void broadcastInvitePause(ServerContext& ctx) {
-        std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& client : ctx.state.clients) {
-                auto it = ctx.state.channels.find(client.socket);
-                if (it == ctx.state.channels.end() || !it->second || !it->second->usable()) continue;
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-            }
-        }
+        const auto targets = ctx.state.signedInSessions(model::everyone());
 
         // Asked after the lock is dropped, as the roster does.
         const QJsonObject body = ctx.services.invitePause.json();
-        for (const auto& [channel, userId] : targets) {
-            const quint64 perms = ctx.roles.serverPermissions(userId);
+        for (const auto& target : targets) {
+            const quint64 perms = ctx.roles.serverPermissions(target.userId);
             if (!model::hasPermission(perms, model::CreateInvites) && !model::hasPermission(perms, model::BanMembers)) continue;
-            if (channel->layer) channel->layer->sendSecure(channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
+            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
         }
     }
 
@@ -797,21 +759,13 @@ namespace synapsys::controller {
     }
 
     void broadcastInvites(ServerContext& ctx) {
-        std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& client : ctx.state.clients) {
-                auto it = ctx.state.channels.find(client.socket);
-                if (it == ctx.state.channels.end() || !it->second || !it->second->usable()) continue;
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-            }
-        }
+        const auto targets = ctx.state.signedInSessions(model::everyone());
 
         // The codes are ways in: only to whoever may make them, asked after the lock is dropped.
         const QJsonObject body{ {"invites", liveInvitesJson(ctx)} };
-        for (const auto& [channel, userId] : targets) {
-            if (!model::hasPermission(ctx.roles.serverPermissions(userId), model::CreateInvites)) continue;
-            if (channel->layer) channel->layer->sendSecure(channel->socket(), MAGIC_INVITES_CHANGED, 0, body);
+        for (const auto& target : targets) {
+            if (!model::hasPermission(ctx.roles.serverPermissions(target.userId), model::CreateInvites)) continue;
+            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITES_CHANGED, 0, body);
         }
     }
 

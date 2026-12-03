@@ -20,8 +20,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Answers GIF searches and requests for their files. */
     class GifHandler {
     public:

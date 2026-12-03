@@ -49,7 +49,7 @@ namespace synapsys::controller {
          * @param user The user who just logged in.
          * @param socket Their connection, which has no roster yet.
          */
-        void userConnected(const User& user, model::SocketType socket);
+        void userConnected(const User& user, SocketType socket);
 
         /** @brief Announces a departure and refreshes the roster. */
         void userDisconnected(const QString& username);
@@ -87,7 +87,7 @@ namespace synapsys::controller {
          * it would say that somebody had just connected, which for an
          * invisible account is what it must not say.
          */
-        std::set<model::SocketType> freshSockets_;
+        std::set<SocketType> freshSockets_;
 
         /**
          * @brief Builds and sends the roster, letting failures out.

@@ -46,8 +46,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Bytes per chunk, both ways. The last chunk of a blob may be shorter. */
     inline constexpr int kAttachmentChunkBytes = 256 * 1024;
 

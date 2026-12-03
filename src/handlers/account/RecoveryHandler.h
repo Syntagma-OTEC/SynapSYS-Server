@@ -24,8 +24,6 @@ using synapsys::model::ServerContext;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Handles the two account-recovery flows. */
     class RecoveryHandler {
     public:

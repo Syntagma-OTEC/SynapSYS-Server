@@ -17,6 +17,7 @@
 
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureLayer.h"
+#include "src/utils/Clock.h"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -34,11 +35,7 @@
 
 namespace synapsys::services::plexus {
 
-    /** @return Milliseconds on the steady clock, for the link's own timers. */
-    inline qint64 steadyMs() {
-        using namespace std::chrono;
-        return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
     /** @return The address the other end of socket @p fd is at, as text; empty when it cannot be told. */
     inline QString peerAddressOf(int fd) {

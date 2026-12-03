@@ -22,8 +22,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Starts, steers and ends a streaming channel's Watch together session. */
     class WatchHandler {
     public:

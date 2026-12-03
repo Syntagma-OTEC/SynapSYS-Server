@@ -1,6 +1,7 @@
 #include "src/services/InvitePause.h"
 
 #include "src/security/integrity/RowSeal.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -14,7 +15,7 @@ using synapsys::services::InvitePause;
 namespace rowseal = synapsys::services::rowseal;
 
 namespace {
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 }
 
 InvitePause::InvitePause(UserDatabase& db) : db_(db) {

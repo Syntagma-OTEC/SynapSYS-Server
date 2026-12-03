@@ -34,8 +34,6 @@ using synapsys::model::ServerContext;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /**
      * @brief Rejects the request unless this socket belongs to a logged-in,
      *        active client.
@@ -248,7 +246,8 @@ namespace synapsys::controller {
      *
      * @return Whether it took the frame.
      */
-    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload);
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload,
+                         quint8 status = 0);
 
     /**
      * @brief Sends a frame to every connection of every account in @p userIds, whatever device it is on.

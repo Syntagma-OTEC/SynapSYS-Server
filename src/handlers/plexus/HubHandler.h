@@ -49,8 +49,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Test hooks only: {ttlSeconds} -> {status, ttlSeconds} or {error}: the life of hub/op items, 0 for the queue's own. */
     inline constexpr quint32 kPlexusTestHubTtl = 0x001C00F3;
     inline constexpr quint32 kPlexusTestHubTtlResponse = 0x101C00F3;

@@ -28,8 +28,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Test hooks only: {alias, kind, body (base64), ttlSeconds?} -> {status, seq} or {error}. */
     inline constexpr quint32 kPlexusTestEnqueue = 0x001C00F0;
     inline constexpr quint32 kPlexusTestEnqueueResponse = 0x101C00F0;

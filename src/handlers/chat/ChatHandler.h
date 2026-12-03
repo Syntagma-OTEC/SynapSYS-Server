@@ -28,8 +28,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Handles channel-scoped message and structure requests. */
     class ChatHandler {
     public:

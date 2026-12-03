@@ -19,8 +19,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief The reflex requests: MAGIC_REFLEX_*. */
     class ReflexHandler {
     public:

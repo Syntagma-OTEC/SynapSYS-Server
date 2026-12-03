@@ -22,7 +22,7 @@ void PresenceController::moveToWorkerThread(QThread* thread) {
     thread->start();
 }
 
-void PresenceController::userConnected(const User& user, model::SocketType socket) {
+void PresenceController::userConnected(const User& user, SocketType socket) {
     emit userConnectedSignal(user);
 
     // A new connection has no roster at all, so it is sent one even if it
@@ -148,18 +148,7 @@ void PresenceController::broadcastActiveUsersOrThrow() {
 
     // Held by shared_ptr for the same reason broadcastPayload does: these are
     // used after the lock is released, and a connection may end meanwhile.
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; bool fresh; };
-    std::vector<Target> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.state.mutex);
-        for (const auto& client : context.state.clients) {
-            const bool isFresh = fresh.count(client.socket) > 0;
-            if (!isFresh && !anyChange) continue;
-            auto it = context.state.channels.find(client.socket);
-            if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
-            targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()), isFresh });
-        }
-    }
+    const auto targets = context.state.signedInSessions([&](const model::Client& c) { return anyChange || fresh.count(c.socket) > 0; });
 
     // Who may see account ids is a permission: everyone else's copy goes without them.
     const auto redact = [](const QJsonArray& arr) {
@@ -189,11 +178,11 @@ void PresenceController::broadcastActiveUsersOrThrow() {
         return json;
     };
 
-    for (const Target& t : targets) {
-        if (!t.channel->layer) continue;
+    for (const auto& t : targets) {
+        const bool isFresh = fresh.count(t.channel->socket()) > 0;
         // Asked from memory, after the lock is dropped, like the entries above.
         const bool admin = hasPermission(context.roles.serverPermissions(t.userId), ViewAccountIds);
-        if (t.fresh) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_UPDATE, 0, whole(admin));
+        if (isFresh) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_UPDATE, 0, whole(admin));
         else         t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_DELTA, 0, delta(admin));
     }
 }

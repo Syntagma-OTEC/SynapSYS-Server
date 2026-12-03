@@ -18,6 +18,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/model/User.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -31,11 +32,9 @@ namespace synapsys::services {
 using namespace plexushub;
 
 namespace {
-    qint64 steadyNowMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
-    qint64 wallNowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     int jsonSize(const QJsonObject& o) { return static_cast<int>(QJsonDocument(o).toJson(QJsonDocument::Compact).size()); }
 
@@ -61,7 +60,7 @@ PlexusHubs::Handled PlexusHubs::onAnswer(const Item& item) {
 
     if (a->accept) {
         row->state = QStringLiteral("member");
-        row->since = wallNowMs();
+        row->since = nowMs();
         if (!hostStore_.putServer(*row)) return Handled::Retry;
         // The new server learns the hub as it is, and every other one the new count.
         sendInfo(a->hub);
@@ -154,7 +153,7 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     Pictures kept{ controller::picture::rebuilt(j->pictures.avatar), controller::picture::rebuilt(j->pictures.banner, controller::picture::banner()) };
     if (model::User::avatarHashOf(kept.avatar) != m.card.avatarHash) kept.avatar.clear();
     if (model::User::avatarHashOf(kept.banner) != m.card.bannerHash) kept.banner.clear();
-    m.joinedAt = existing && !existing->left ? existing->joinedAt : wallNowMs();
+    m.joinedAt = existing && !existing->left ? existing->joinedAt : nowMs();
     if (!hostStore_.putMember(m, kept)) return Handled::Retry;
     // A card under a new key is kept beside the older ones; beyond a few, those that sign nothing kept go.
     if (existing && existing->card.signPub != m.card.signPub && !hostStore_.trimCards(j->hub, route->fp, m.card.userId, m.card.signPub, kMaxCardsPerMember))
@@ -232,7 +231,7 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
 
     const auto row = hostStore_.server(o->hub, route->fp);
     if (!row || row->state != QLatin1String("member")) return refuse(QStringLiteral("NOT_FOUND"));
-    if (!actTimeOk(o->act.time, wallNowMs())) return refuse(QStringLiteral("INVALID_FORMAT"));
+    if (!actTimeOk(o->act.time, nowMs())) return refuse(QStringLiteral("INVALID_FORMAT"));
     if (route->key.isEmpty()) return Handled::Retry;
 
     const Applied a = apply(o->hub, route->fp, o->userId, route->key, o->act);
@@ -425,7 +424,7 @@ PlexusHubs::Handled PlexusHubs::onInvite(const Item& item) {
     t.name = i->name;
     t.description = i->description;
     t.servers = i->servers;
-    t.invitedAt = wallNowMs();
+    t.invitedAt = nowMs();
     if (!localStore_.putTaken(t)) return Handled::Retry;
     adminChanged();
     return Handled::Taken;
@@ -487,7 +486,7 @@ PlexusHubs::Handled PlexusHubs::onJoined(const Item& item) {
     }
     if (j->ok) {
         lm->state = QStringLiteral("joined");
-        lm->at = wallNowMs();
+        lm->at = nowMs();
         if (!localStore_.putMember(*lm)) return Handled::Retry;
     } else if (lm->state == QLatin1String("joining")) {
         if (!localStore_.dropMember(route->linkId, j->hub, j->userId)) return Handled::Retry;
@@ -760,7 +759,7 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
                 it->second.parts = -1;   // Answered as an error below.
                 done = true;
             } else if (!done) {
-                it->second.deadlineMs = steadyNowMs() + kLiveTimeoutMs;
+                it->second.deadlineMs = steadyMs() + kLiveTimeoutMs;
                 asking = it->second;
                 asking.reply = nullptr;
                 asking.pieces.clear();
@@ -1069,7 +1068,7 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
 
     const bool announcement = channel->type == QLatin1String("announcement");
     const bool staff = rank >= Rank::Admin;
-    const qint64 now = wallNowMs();
+    const qint64 now = nowMs();
 
     if (act.op == QLatin1String("post") || act.op == QLatin1String("reply")) {
         const bool reply = act.op == QLatin1String("reply");
@@ -1326,18 +1325,18 @@ void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank,
     if (moveOp(act.op)) {
         if (actorRank != Rank::Owner) return fail(QStringLiteral("NOT_ALLOWED"));
         // Once, as every act on the hub (E3): a move or cancel signed days ago never starts or calls off another one.
-        const int seen = hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), false);
+        const int seen = hostStore_.modAct(hub.id, act.opId, act.sig, nowMs(), false);
         if (seen == -2) return fail(QStringLiteral("SERVER_ERROR"));
         if (seen == -1) return fail(QStringLiteral("NOT_ALLOWED"));
         if (seen == 0) return fail(act.op == QLatin1String("move") ? QStringLiteral("MOVE_PENDING") : QStringLiteral("NOT_FOUND"));
-        if (hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), true) < 0) return fail(QStringLiteral("SERVER_ERROR"));
+        if (hostStore_.modAct(hub.id, act.opId, act.sig, nowMs(), true) < 0) return fail(QStringLiteral("SERVER_ERROR"));
         if (act.op == QLatin1String("move")) out->moveTarget = act.targetFp;
         else out->moveCancel = true;
         return;
     }
 
     // An act on the hub comes once: the same one again is done already; another under its opId is a replay (E3).
-    const int seen = hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), false);
+    const int seen = hostStore_.modAct(hub.id, act.opId, act.sig, nowMs(), false);
     if (seen == -2) return fail(QStringLiteral("SERVER_ERROR"));
     if (seen == 0) return;
     if (seen == -1) return fail(QStringLiteral("NOT_ALLOWED"));
@@ -1373,7 +1372,7 @@ void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank,
         if (!out->error.isEmpty()) return;
     }
 
-    if (hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), true) < 0)
+    if (hostStore_.modAct(hub.id, act.opId, act.sig, nowMs(), true) < 0)
         qWarning() << "plexus hub: an act's id could not be kept; a replay of it within nine days would be taken again";
 }
 
@@ -1397,7 +1396,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
             if (!hostStore_.deleteRole(hub.id, fp, userId)) return fail("SERVER_ERROR");
         } else {
             if (!current && static_cast<int>(hostStore_.roles(hub.id).size()) >= kMaxRoleHolders) return fail("NOT_ALLOWED");
-            if (!hostStore_.putRole(RoleRow{ hub.id, fp, userId, role, byFp, byUserId, wallNowMs() })) return fail("SERVER_ERROR");
+            if (!hostStore_.putRole(RoleRow{ hub.id, fp, userId, role, byFp, byUserId, nowMs() })) return fail("SERVER_ERROR");
         }
         out->hubEvents.push_back(QJsonObject{ {"kind", "role"}, {"target", target}, {"role", role} });
         out->admin = true;
@@ -1423,12 +1422,12 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
             const int bans = hostStore_.banCount(hub.id);
             if (bans < 0) return fail("SERVER_ERROR");
             if (bans >= kMaxBans) return fail("NOT_ALLOWED");
-            if (!hostStore_.putBan(BanRow{ hub.id, fp, userId, byFp, byUserId, wallNowMs() })) return fail("SERVER_ERROR");
+            if (!hostStore_.putBan(BanRow{ hub.id, fp, userId, byFp, byUserId, nowMs() })) return fail("SERVER_ERROR");
         }
         if (joined && !takeOut(hub.id, fp, userId, QStringLiteral("banned"), out)) return fail("SERVER_ERROR");
         if (removePosts) {
             out->removal = hostStore_.removePostsOf(hub.id, fp, userId, byFp.isEmpty() ? ownFp_ : byFp, byFp.isEmpty() ? 0 : byUserId,
-                                                    wallNowMs());
+                                                    nowMs());
             // Their files go with their posts; the search index is built again when next searched.
             if (attachments_) attachments_->removeHubFilesBy(hub.id, fp, userId);
             search_.drop(hub.id);
@@ -1877,7 +1876,7 @@ QJsonArray PlexusHubs::cardsFor(const QString& hub, const std::vector<Post>& pos
 
 void PlexusHubs::infoChanged(const QString& hub) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const qint64 now = steadyNowMs();
+    const qint64 now = steadyMs();
     const auto sent = infoSentAt_.find(hub);
     const qint64 due = sent == infoSentAt_.end() ? now : std::max(now, sent->second + kInfoMinGapMs);
     const auto it = infoDue_.find(hub);
@@ -1908,7 +1907,7 @@ void PlexusHubs::sendInfo(const QString& hubId) {
         if (const auto route = routeByFp(r.fp)) enqueueInfo(*route, hubId, body);
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    infoSentAt_[hubId] = steadyNowMs();
+    infoSentAt_[hubId] = steadyMs();
     infoDue_.erase(hubId);
 }
 
@@ -2098,7 +2097,7 @@ void PlexusHubs::onExpired(const PlexusLinks::Expired& e) {
 }
 
 void PlexusHubs::tick() {
-    const qint64 now = steadyNowMs();
+    const qint64 now = steadyMs();
 
     // Live requests past their ten seconds: the host is offline as far as the member can tell.
     std::vector<Pending> late;
@@ -2163,11 +2162,11 @@ void PlexusHubs::tick() {
     // Ids of acts on hubs past their nine days: no act that old is taken any more. So are reactions taken back past the act age
     // : a react older than that is refused by its time, so they guard nothing.
     if (hostStore_.ready()) {
-        hostStore_.sweepModActs(wallNowMs() - kModActLifeMs);
-        hostStore_.sweepTakenBack(wallNowMs() - kMaxActAgeMs - kMaxActAheadMs);
+        hostStore_.sweepModActs(nowMs() - kModActLifeMs);
+        hostStore_.sweepTakenBack(nowMs() - kMaxActAgeMs - kMaxActAheadMs);
     }
 
-    const qint64 oldest = wallNowMs() - kInviteLifeMs;
+    const qint64 oldest = nowMs() - kInviteLifeMs;
     bool dropped = false;
     for (const Taken& t : localStore_.taken()) {
         if (t.state != QLatin1String("invited") || t.invitedAt > oldest) continue;
@@ -2179,7 +2178,7 @@ void PlexusHubs::tick() {
 
 void PlexusHubs::peersChanged() {
     // A link with hub/v1 that came up or went down: members see the host's state in their list.
-    const qint64 now = wallNowMs();
+    const qint64 now = nowMs();
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2284,7 +2283,7 @@ qint64 PlexusHubs::hostBlobLimit(const QString& fp) const {
 void PlexusHubs::refuseFile(const QString& id, const QString& why) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (refusedFiles_.count(id)) return;
-    refusedFiles_[id] = { why, steadyNowMs() };
+    refusedFiles_[id] = { why, steadyMs() };
     refusedOrder_.push_back(id);
     while (refusedOrder_.size() > kRefusedKept) {
         refusedFiles_.erase(refusedOrder_.front());
@@ -2296,7 +2295,7 @@ QString PlexusHubs::refusalOf(const QString& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = refusedFiles_.find(id);
     if (it == refusedFiles_.end()) return {};
-    if (steadyNowMs() - it->second.second >= kRefusedFileMs) {
+    if (steadyMs() - it->second.second >= kRefusedFileMs) {
         refusedFiles_.erase(it);
         return {};
     }

@@ -10,6 +10,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/security/ServerIdentity.h"
 #include "src/utils/dotenv.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -23,11 +24,9 @@ namespace synapsys::services {
 using namespace plexushub;
 
 namespace {
-    qint64 steadyNowMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
-    qint64 wallNowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @brief The error of a refused enqueue, as the client is told. */
     QString enqueueError(PlexusLinks::Enqueued e) {
@@ -138,7 +137,7 @@ void PlexusHubs::start() {
     checkCardKeys();
 
     // What is up now; a link down at start counts as down since then.
-    const qint64 now = wallNowMs();
+    const qint64 now = nowMs();
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Route& r : routes()) {
         wasUp_[r.linkId] = r.up;
@@ -212,7 +211,7 @@ QString PlexusHubs::enqueue(const Route& route, const QString& kind, const QByte
 void PlexusHubs::noteSentAway(quint64 linkId, const QString& kind, const QByteArray& body) {
     const auto o = objectIn(body);
     if (!o) return;
-    const qint64 now = steadyNowMs();
+    const qint64 now = steadyMs();
     std::lock_guard<std::mutex> lock(mutex_);
     // As long as a queued item may wait, and a bounded number: older ones go first.
     const qint64 oldest = now - links_.queueTtlMs() - 3600 * 1000;
@@ -355,7 +354,7 @@ std::optional<Card> PlexusHubs::cardFor(uint64_t userId, const QString& hub, con
         card.customStatus = model::User::cleanStatus(user.customStatus()).left(model::User::kStatusMaxLength);
     }
     card.signPub = signPub;
-    card.issuedAt = wallNowMs();
+    card.issuedAt = nowMs();
     card.cardSig = identity_.sign(card.message(hostKey, hub, ownKey_));
     if (card.cardSig.size() != crypto_sign_BYTES) return std::nullopt;
     return card;
@@ -391,7 +390,7 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         Pictures pictures;
         const auto card = cardFor(userId, hub, ownKey_, true, &pictures);
         if (!card) return QStringLiteral("NOT_ALLOWED");
-        Member m{ hub, *card, wallNowMs(), false };
+        Member m{ hub, *card, nowMs(), false };
         if (!hostStore_.putMember(m, pictures)) return QStringLiteral("SERVER_ERROR");
         lock.unlock();
         memberJoined(hub, *card);
@@ -430,7 +429,7 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
     if (!card) return QStringLiteral("NOT_ALLOWED");
     const QString error = enqueue(*route, kind::Join, JoinItem{ hub, *card, pictures }.body(), userId);
     if (!error.isEmpty()) return error;
-    LocalMember m{ route->linkId, hub, userId, QStringLiteral("joining"), wallNowMs(), card->signPub };
+    LocalMember m{ route->linkId, hub, userId, QStringLiteral("joining"), nowMs(), card->signPub };
     if (!localStore_.putMember(m)) return QStringLiteral("SERVER_ERROR");
 
     // The card keys of the hub, for a later change of either server's key.
@@ -726,7 +725,7 @@ PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, con
         out.error = QStringLiteral("INVALID_FORMAT");
         return out;
     }
-    if (!actTimeOk(act.time, wallNowMs()) || (act.onHub() && act.channel != hub)) {
+    if (!actTimeOk(act.time, nowMs()) || (act.onHub() && act.channel != hub)) {
         out.error = QStringLiteral("INVALID_FORMAT");
         return out;
     }
@@ -1201,7 +1200,7 @@ void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
             full = mine >= kMaxAvatarFetchesPerMember || onLink >= kMaxAvatarFetchesPerLink;
         }
         if (!full) {
-            pending.deadlineMs = steadyNowMs() + kLiveTimeoutMs;
+            pending.deadlineMs = steadyMs() + kLiveTimeoutMs;
             if (!fileOp) pendingPerUser_[pending.userId] += 1;
             pending_[req] = std::move(pending);
         }
@@ -1332,7 +1331,7 @@ QString PlexusHubs::create(uint64_t actor, uint64_t creator, const QString& name
     std::lock_guard<std::mutex> lock(opMutex_);
     if (static_cast<int>(hostStore_.hubs().size()) >= config_.maxHosted) return QStringLiteral("HUBS_FULL");
 
-    const qint64 now = wallNowMs();
+    const qint64 now = nowMs();
     Hub hub{ newId(), name, description, creator, now, QString(), QJsonArray(), false };
     Channel lobby;
     lobby.id = newId();
@@ -1368,7 +1367,7 @@ QString PlexusHubs::invite(uint64_t actor, const QString& hubId, const QString& 
     // Invited ones count too: each may accept.
     if (static_cast<int>(rows.size()) >= config_.maxServers) return QStringLiteral("SERVERS_FULL");
 
-    if (!hostStore_.putServer(ServerRow{ hubId, route->fp, QStringLiteral("invited"), wallNowMs(), true })) return QStringLiteral("SERVER_ERROR");
+    if (!hostStore_.putServer(ServerRow{ hubId, route->fp, QStringLiteral("invited"), nowMs(), true })) return QStringLiteral("SERVER_ERROR");
     const QString error = enqueue(*route, kind::Invite, InviteItem{ hubId, hub->name, hub->description, counted }.body());
     if (!error.isEmpty()) {
         hostStore_.removeServer(hubId, route->fp);

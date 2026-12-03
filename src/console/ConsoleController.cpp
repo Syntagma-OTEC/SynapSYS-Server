@@ -1474,16 +1474,8 @@ void ConsoleController::poweroff(const QString& reason) {
 
     context.shuttingDown = true;
 
-    // Notify all clients
-    // Snapshot under the lock, send outside it. sendSecure blocks, and the
-    // accept thread needs this same mutex.
-    std::vector<std::shared_ptr<model::ClientChannel>> clientsSnapshot;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& [sock, channel] : context.channels) {
-            if (channel && channel->usable()) clientsSnapshot.push_back(channel);
-        }
-    }
+    // Every connection, signed in or not, snapshotted under the lock and told outside it: sendSecure blocks.
+    const auto clientsSnapshot = context.allConnections();
 
     QJsonObject msg;
     msg["message"] = reason.isEmpty() ? QStringLiteral("Server is shutting down.")
@@ -1680,20 +1672,8 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
 void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
     // Announcements are for the people on the server, not for connections
     // that have only completed the handshake.
-    std::vector<std::shared_ptr<model::ClientChannel>> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (!seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable())
-                snapshot.push_back(it->second);
-        }
-    }
-
-    for (auto& channel : snapshot)
-        channel->layer->sendSecure(channel->socket(), magic, 0, payload);
+    for (const auto& t : context.signedInSessions(model::everyone()))
+        t.channel->layer->sendSecure(t.channel->socket(), magic, 0, payload);
 }
 
 model::User ConsoleController::resolveUser(const QString& name) {
@@ -1913,16 +1893,7 @@ void ConsoleController::messageUser(const QStringList& args) {
     const QString target = args.first();
     const QString text = args.mid(1).join(' ');
 
-    std::vector<std::shared_ptr<model::ClientChannel>> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
-            if (c.user.username() != target) continue;
-            auto it = context.channels.find(c.socket);
-            if (it != context.channels.end() && it->second && it->second->usable())
-                targets.push_back(it->second);
-        }
-    }
+    const auto targets = context.signedInSessions([&target](const model::Client& c) { return c.user.username() == target; });
 
     if (targets.empty()) { logSensitive("[ERR] User not online: " + target.toStdString()); return; }
 
@@ -1930,8 +1901,8 @@ void ConsoleController::messageUser(const QStringList& args) {
     // which the client treats as control strings on this channel.
     QJsonObject payload;
     payload["message"] = "[SERVER]: " + text;
-    for (auto& channel : targets)
-        channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, payload);
+    for (const auto& t : targets)
+        t.channel->layer->sendSecure(t.channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, payload);
 
     log("[INFO] Sent a notice to a user");
     logSensitive("[INFO] Sent to " + target.toStdString() + ": " + text.toStdString());

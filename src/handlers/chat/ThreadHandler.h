@@ -25,8 +25,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief The thread requests: MAGIC_THREAD_*. */
     class ThreadHandler {
     public:

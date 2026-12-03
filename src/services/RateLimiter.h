@@ -23,6 +23,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include "src/utils/Clock.h"
 
 namespace synapsys::services {
     class RateLimiter {
@@ -126,7 +127,7 @@ namespace synapsys::services {
             if (refilling_) {
                 if (!entry.refilled) {
                     entry.tokens = maxAttempts_;
-                    entry.refilled = steadyMs();
+                    entry.refilled = utils::steadyMs();
                 }
                 refill(entry);
                 entry.tokens = std::max(0.0, entry.tokens - 1.0);
@@ -171,7 +172,7 @@ namespace synapsys::services {
             Entry& entry = *it;
             if (!entry.refilled) {
                 entry.tokens = maxAttempts_;
-                entry.refilled = steadyMs();
+                entry.refilled = utils::steadyMs();
             }
             refill(entry);
 
@@ -265,18 +266,12 @@ namespace synapsys::services {
         /** @brief How long after its last lockout a key's count of them is forgotten. */
         static constexpr qint64 kForgetLockoutsAfterSeconds = 24 * 60 * 60;
 
-        /** @return Milliseconds on a clock that only goes forward. */
-        static qint64 steadyMs() {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count();
-        }
-
         /** @return Requests a budget gets back in a second. */
         double perSecond() const { return static_cast<double>(maxAttempts_) / windowSeconds_; }
 
         /** @brief Gives a budget back what the time since it was last counted is worth, up to full. */
         void refill(Entry& entry) const {
-            const qint64 now = steadyMs();
+            const qint64 now = utils::steadyMs();
             if (entry.refilled == 0) {
                 entry.tokens = maxAttempts_;
             } else {

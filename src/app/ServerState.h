@@ -10,13 +10,16 @@
 #pragma once
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include <QSet>
 #include "src/shared/SecureLayer.h"
 #include "src/model/User.h"
 #include "src/model/DeviceState.h"
+#include "src/utils/SocketUtils.h"
 
 using synapsys::model::User;
 using synapsys::network::SecureLayer;
@@ -24,9 +27,6 @@ using synapsys::network::SecureLayer;
 namespace synapsys::network { class OutboundQueue; }
 
 namespace synapsys::model {
-    /** @brief Alias for socket descriptor type. */
-    using SocketType = int;
-
     /**
      * @brief Represents a connected client.
      *
@@ -89,6 +89,20 @@ namespace synapsys::model {
         bool usable() const { return layer && socket() >= 0; }
     };
 
+    /** @brief A signed-in session a fan-out reaches: its usable channel and its account. */
+    struct Recipient {
+        std::shared_ptr<ClientChannel> channel;
+        uint64_t userId = 0;
+    };
+
+    /** @brief The audience of every signed-in session, for ServerState::signedInSessions(). */
+    inline auto everyone() { return [](const Client&) { return true; }; }
+
+    /** @brief The audience of the sessions of @p ids, for ServerState::signedInSessions(). */
+    inline auto users(QSet<uint64_t> ids) {
+        return [ids = std::move(ids)](const Client& c) { return ids.contains(static_cast<uint64_t>(c.user.userId())); };
+    }
+
     /**
      * @brief Holds the global state of the server.
      *
@@ -138,6 +152,30 @@ namespace synapsys::model {
                 ++removed;
             }
             return removed;
+        }
+
+        /** @brief Each signed-in session @p pick takes, once per socket, with a usable channel; takes @ref mutex itself. */
+        template <typename Pick>
+        std::vector<Recipient> signedInSessions(Pick pick) {
+            std::vector<Recipient> out;
+            std::lock_guard<std::mutex> lock(mutex);
+            std::unordered_set<SocketType> seen;
+            for (const Client& c : clients) {
+                if (!pick(c) || !seen.insert(c.socket).second) continue;
+                const auto it = channels.find(c.socket);
+                if (it != channels.end() && it->second && it->second->usable())
+                    out.push_back({ it->second, static_cast<uint64_t>(c.user.userId()) });
+            }
+            return out;
+        }
+
+        /** @brief Every usable connection, signed in or not: for the shutdown notice only; takes @ref mutex itself. */
+        std::vector<std::shared_ptr<ClientChannel>> allConnections() {
+            std::vector<std::shared_ptr<ClientChannel>> out;
+            std::lock_guard<std::mutex> lock(mutex);
+            for (const auto& [socket, channel] : channels)
+                if (channel && channel->usable()) out.push_back(channel);
+            return out;
         }
 
         bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.

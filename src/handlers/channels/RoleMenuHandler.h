@@ -10,8 +10,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /**
      * @brief A Roles channel's requests: its page, saving it, and members picking roles there. MAGIC_ROLEMENU_*.
      *

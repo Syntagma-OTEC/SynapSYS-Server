@@ -18,7 +18,6 @@
 #include <cstring>
 
 using synapsys::controller::ClientConnection;
-using synapsys::model::SocketType;
 
 namespace synapsys::network {
 

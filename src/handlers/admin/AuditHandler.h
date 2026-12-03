@@ -26,8 +26,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Answers MAGIC_AUDIT_LOG_REQUEST. */
     class AuditHandler {
     public:

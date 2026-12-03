@@ -35,7 +35,6 @@
 
 using synapsys::model::ServerContext;
 using synapsys::model::ServerState;
-using synapsys::model::SocketType;
 using synapsys::services::InviteCodeService;
 
 namespace synapsys::controller {

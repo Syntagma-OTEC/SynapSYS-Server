@@ -10,6 +10,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"
 #include "src/rules/BoundedJson.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -28,7 +29,7 @@ namespace posts = synapsys::model::posts;
 namespace {
     using synapsys::json::idFrom;
 
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     QString jobKey(uint64_t id) { return QStringLiteral("post:") + QString::number(id); }
 

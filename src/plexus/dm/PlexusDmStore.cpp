@@ -3,6 +3,7 @@
 
 #include "src/security/integrity/RowSeal.h"
 #include "src/store/sql/UserDatabase.h"
+#include "src/utils/Clock.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -31,7 +32,7 @@ namespace {
 
     QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
 
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     QVariantMap pairBinds(uint64_t local, quint64 link, uint64_t remote) {
         return { { QStringLiteral(":seal_l"), u64(local) }, { QStringLiteral(":seal_k"), u64(link) },

@@ -10,6 +10,7 @@
 #include "src/model/Reflex.h"
 #include "src/model/SearchText.h"
 #include "src/model/User.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -33,7 +34,7 @@ namespace synapsys::controller::reflexes::detail {
     /** @brief The server setting the key of tagOf() is kept under, sealed. */
     inline constexpr const char* kTagKeySetting = "reflex_tag_key";
 
-    inline qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @return The reflex, for the audit log's details. */
     inline QJsonObject reflexDetail(uint64_t id, const QString& name) {

@@ -28,8 +28,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief What a login's mailbox delivery has sent and had acknowledged; see DMHandler.cpp. */
     struct MailboxDrain;
 

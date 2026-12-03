@@ -21,8 +21,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief The card requests: MAGIC_CARD_*. */
     class CardHandler {
     public:

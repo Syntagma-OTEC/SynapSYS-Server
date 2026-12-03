@@ -21,8 +21,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE. */
     class RoleHandler {
     public:

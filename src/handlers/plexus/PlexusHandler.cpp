@@ -266,18 +266,8 @@ void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown) {
 
 void plexusLinksChanged(ServerContext& ctx) {
     // Who is online and on which connections, under the lock; who may see the page, outside it.
-    std::vector<std::pair<uint64_t, std::shared_ptr<model::ClientChannel>>> online;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            const auto it = ctx.state.channels.find(c.socket);
-            if (it != ctx.state.channels.end() && it->second && it->second->usable())
-                online.emplace_back(static_cast<uint64_t>(c.user.userId()), it->second);
-        }
-    }
-
     QHash<uint64_t, bool> sees;
-    for (const auto& [userId, channel] : online) {
+    for (const auto& [channel, userId] : ctx.state.signedInSessions(model::everyone())) {
         auto it = sees.find(userId);
         if (it == sees.end())
             it = sees.insert(userId, ctx.roles.isOwner(userId) || hasServerPermission(ctx, userId, Administrator));

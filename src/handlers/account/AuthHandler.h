@@ -28,8 +28,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief Handles account entry and account self-service. */
     class AuthHandler {
     public:

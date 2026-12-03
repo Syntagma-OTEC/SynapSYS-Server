@@ -8,6 +8,7 @@
 #include "src/security/ServerIdentity.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/dotenv.h"
+#include "src/utils/Clock.h"
 
 #include <sodium.h>
 #include <unistd.h>
@@ -64,7 +65,7 @@ namespace {
     /** @brief The share of the live lane's budget this side keeps to when sending, so it never strikes the other. */
     constexpr double kLivePaceShare = 0.8;
 
-    qint64 wallMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     double unitRandom() { return static_cast<double>(randombytes_uniform(1000000)) / 1000000.0; }
 
@@ -349,7 +350,7 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
     row.alias = alias;
     row.address = address;
     row.state = QStringLiteral("connecting");
-    row.stateSinceMs = wallMs();
+    row.stateSinceMs = nowMs();
     row.txEpoch = randomBytes(kEpochBytes);
     row.txNextSeq = 1;
     row.createdAtMs = row.stateSinceMs;
@@ -447,7 +448,7 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
             link->failures = 0;
             link->nextDialMs = 0;
         }
-        noteState(*link, wallMs());
+        noteState(*link, nowMs());
         alias = link->row.alias;
         fingerprint = link->row.fingerprint;
     }
@@ -562,7 +563,7 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
         }
         link->failures = 0;
         link->nextDialMs = 0;
-        noteState(*link, wallMs());
+        noteState(*link, nowMs());
         changed_ = true;
         peersChanged_ = true;
         if (!keep) link->oldestStale = true;
@@ -622,7 +623,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
     }
 
     if (reseal) {
-        const BlockedRow row{ *fingerprint, alias, wallMs() };
+        const BlockedRow row{ *fingerprint, alias, nowMs() };
         if (!store_.insertBlocked(row)) return QStringLiteral("SERVER_ERROR");
         std::lock_guard<std::mutex> lock(mutex_);
         blocked_[*fingerprint] = row;
@@ -630,7 +631,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
     }
 
     if (blocked) {
-        const BlockedRow row{ *fingerprint, alias, wallMs() };
+        const BlockedRow row{ *fingerprint, alias, nowMs() };
         if (!store_.insertBlocked(row)) return QStringLiteral("SERVER_ERROR");
     } else if (!store_.deleteBlocked(*fingerprint)) {
         return QStringLiteral("SERVER_ERROR");
@@ -640,7 +641,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (blocked) {
-            blocked_[*fingerprint] = BlockedRow{ *fingerprint, alias, wallMs() };
+            blocked_[*fingerprint] = BlockedRow{ *fingerprint, alias, nowMs() };
         } else {
             blocked_.erase(*fingerprint);
         }
@@ -654,7 +655,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
                 linked->failures = 0;
                 linked->nextDialMs = 0;
             }
-            noteState(*linked, wallMs());
+            noteState(*linked, nowMs());
         }
 
         // Its hellos under way go too.
@@ -718,7 +719,7 @@ QJsonObject PlexusLinks::describe() const {
 
 QStringList PlexusLinks::statusLines(const QString& aliasText) const {
     const QString only = normalizedAlias(aliasText);
-    const qint64 now = wallMs();
+    const qint64 now = nowMs();
 
     const auto ago = [now](qint64 at) {
         const qint64 s = std::max<qint64>(0, (now - at) / 1000);
@@ -796,7 +797,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerp
         snapshot.txNextSeq = seq + 1;
     }
 
-    const qint64 now = wallMs();
+    const qint64 now = nowMs();
     QueueItem item;
     item.seq = seq;
     item.kind = kind;
@@ -848,7 +849,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueBatch(const QByteArray& fingerpri
         snapshot.txNextSeq = first + static_cast<quint64>(count);
     }
 
-    const qint64 now = wallMs();
+    const qint64 now = nowMs();
     const qint64 life = ttlMs > 0 ? ttlMs : config_.ttlMs;
     qint64 bytes = 0;
     if (!store_.enqueueBatch(snapshot, first, count, now, now + std::max<qint64>(1, life), ownerUserId, maxBytes, kMaxItemBodyBytes,
@@ -1271,7 +1272,7 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
             link->row.lastError.clear();
             link->dirty = true;
         }
-        noteState(*link, wallMs());
+        noteState(*link, nowMs());
         changed_ = true;
     }
     if (old && old != session) old->close();
@@ -1343,7 +1344,7 @@ void PlexusLinks::switchTo(const std::shared_ptr<Link>& link, const std::shared_
         old = std::move(link->active);
         link->challenger.reset();
         makeActive(*link, session);
-        noteState(*link, wallMs());
+        noteState(*link, nowMs());
     }
     if (old) old->close();
     wake();
@@ -1770,7 +1771,7 @@ void PlexusLinks::sessionClosed(const std::shared_ptr<Session>& session) {
 
             // Dialed again soon, not at once: a peer that cuts every connection is not dialed in a loop.
             link.nextDialMs = steadyMs() + backoffMs(1, unitRandom(), backoffBaseMs(), backoffCapMs());
-            noteState(link, wallMs());
+            noteState(link, nowMs());
             changed_ = true;
         }
     }
@@ -1795,7 +1796,7 @@ void PlexusLinks::strike(const std::shared_ptr<Link>& link, const char* why) {
             cut = std::move(link->active);
             cutStandby = std::move(link->challenger);
             resetSender(*link);
-            noteState(*link, wallMs());
+            noteState(*link, nowMs());
             link->dirty = true;
             changed_ = true;
         } else {
@@ -1909,7 +1910,7 @@ void PlexusLinks::finishDial(quint64 linkId, DialOutcome outcome) {
                 changed_ = true;
             }
         }
-        noteState(*link, wallMs());
+        noteState(*link, nowMs());
     }
 
     if (outcome.kind == DialOutcome::Kind::KeyChanged) {
@@ -1948,7 +1949,7 @@ void PlexusLinks::wake() {
 
 void PlexusLinks::tickOnce() {
     const qint64 now = steadyMs();
-    const qint64 wall = wallMs();
+    const qint64 wall = nowMs();
 
     std::vector<std::shared_ptr<Link>> toPump;
     std::vector<DialTarget> toDial;
@@ -2193,7 +2194,7 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
         }
     }
 
-    const qint64 wall = wallMs();
+    const qint64 wall = nowMs();
     for (QueueItem& item : items) {
         if (live && session->pendingBytes() > kLiveLowWaterBytes) return;
         const qint64 cost = wireCost(item.body.size());

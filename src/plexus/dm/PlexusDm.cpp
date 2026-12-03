@@ -7,6 +7,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/ServerIdentity.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -30,11 +31,9 @@ namespace {
     const char* const kReservedAnswerFields[] = { "server", "alias", "name", "status", "error", "witness", "consistency",
                                                   "witnessConsistency", "fromServer", "toServer", "mailboxId", "mailbox" };
 
-    qint64 steadyNowMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
-    qint64 wallNowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @brief The error of a refused enqueue, as the client is told. */
     QString enqueueError(PlexusLinks::Enqueued e) {
@@ -263,7 +262,7 @@ QString PlexusDm::ask(const Route& route, const Question& question) {
     p.alias = route.alias;
     p.question = question;
     p.witness = held;
-    p.deadlineMs = steadyNowMs() + kPendingTimeoutMs;
+    p.deadlineMs = steadyMs() + kPendingTimeoutMs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (pending_.size() >= kMaxPending || pendingPerUser_.value(question.userId) >= kMaxPendingPerUser)
@@ -304,7 +303,7 @@ QString PlexusDm::askConsistency(const Route& route, uint64_t userId, const QStr
     p.question.answerMagic = MAGIC_KEYLOG_CONSISTENCY_RESPONSE;
     p.from = from;
     p.to = to;
-    p.deadlineMs = steadyNowMs() + kPendingTimeoutMs;
+    p.deadlineMs = steadyMs() + kPendingTimeoutMs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (pending_.size() >= kMaxPending || pendingPerUser_.value(userId) >= kMaxPendingPerUser) return QStringLiteral("SERVER_BUSY");
@@ -373,7 +372,7 @@ bool PlexusDm::firstCopiesMade(uint64_t userId, const QByteArray& sendId) {
 }
 
 bool PlexusDm::burstSpends(const QString& key, const QString& deviceId) {
-    const qint64 now = steadyNowMs();
+    const qint64 now = steadyMs();
     std::lock_guard<std::mutex> lock(mutex_);
     return bursts_.spends(key, deviceId, now);
 }
@@ -660,7 +659,7 @@ void PlexusDm::refuse(const Route& route, const QByteArray& sendId, uint64_t fro
 
 QJsonObject PlexusDm::keysAnswer(Want want, uint64_t target, bool spendOneTimeKeys) {
     const QString userIdStr = QString::number(target);
-    const qint64 timestampMs = wallNowMs();
+    const qint64 timestampMs = nowMs();
 
     if (want == Want::Identity) {
         const auto identity = db_.getDmIdentityKeys(target);
@@ -1302,7 +1301,7 @@ bool PlexusDm::heardHead(const Route& route, const Sth& heard, const std::option
         if (s.heard && s.heard->size >= heard.size) return true;
         s.heard = heard;
         s.questionId = c.id;
-        s.askedAtMs = steadyNowMs();
+        s.askedAtMs = steadyMs();
         s.attempts = 1;
     }
     enqueue(route, kind::ConsQ, c.questionBody(), kHeadTtlMs);
@@ -1477,7 +1476,7 @@ void PlexusDm::linkDropping(quint64 linkId) {
 }
 
 void PlexusDm::tick() {
-    const qint64 now = steadyNowMs();
+    const qint64 now = steadyMs();
 
     // Questions past their wait: the other server did not answer in time.
     std::vector<Pending> late;
@@ -1566,12 +1565,12 @@ void PlexusDm::tick() {
     }
     if (prune) {
         // Never before the queue could still hold an item: its id, and a send waiting for an answer, outlive it by a day.
-        const qint64 before = wallNowMs() - links_.queueTtlMs() - kKeepPastQueueMs;
+        const qint64 before = nowMs() - links_.queueTtlMs() - kKeepPastQueueMs;
         store_.pruneSeen(before);
         store_.pruneSent(before);
 
         // Requests from other servers nobody answered in kPendingRemoteRequestMs.
-        store_.pruneRemoteRequests(wallNowMs() - kPendingRemoteRequestMs);
+        store_.pruneRemoteRequests(nowMs() - kPendingRemoteRequestMs);
     }
 }
 

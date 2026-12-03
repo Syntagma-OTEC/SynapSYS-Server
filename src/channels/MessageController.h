@@ -34,7 +34,6 @@ using synapsys::model::Message;
 using synapsys::network::SecureLayer;
 
 using ServerState = synapsys::model::ServerState;
-using SocketType = synapsys::model::SocketType;
 
 namespace synapsys::controller {
     /** @brief Defines supported channel management operations. */

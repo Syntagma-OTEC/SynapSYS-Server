@@ -1,4 +1,5 @@
 #include "src/plexus/hubs/PlexusHubSearch.h"
+#include "src/utils/Clock.h"
 
 #include <QDebug>
 
@@ -9,9 +10,7 @@
 namespace synapsys::services::plexushub {
 
 namespace {
-    qint64 steadyNowMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
     /** @brief Changes kept while an index is being built; past it, it is built again on the next search. */
     constexpr size_t kMaxPending = 20000;
@@ -73,7 +72,7 @@ void HubSearch::builder() {
             const auto it = hubs_.find(hub);
             if (it == hubs_.end()) continue;   // Dropped while it waited.
             idx = it->second;
-            lastBuild_[hub] = steadyNowMs();
+            lastBuild_[hub] = steadyMs();
         }
         {
             std::lock_guard<std::mutex> lock(idx->mutex);
@@ -93,7 +92,7 @@ HubSearch::Found HubSearch::search(const QString& hub, const SearchQuery& query,
         auto& slot = hubs_[hub];
         if (!slot) {
             slot = std::make_shared<Index>();
-            slot->lastUsed = steadyNowMs();
+            slot->lastUsed = steadyMs();
         }
         idx = slot;
     }
@@ -103,7 +102,7 @@ HubSearch::Found HubSearch::search(const QString& hub, const SearchQuery& query,
     {
         std::lock_guard<std::mutex> lock(idx->mutex);
         ready = idx->built && !idx->failed && idx->index;
-        if (ready) idx->lastUsed = steadyNowMs();
+        if (ready) idx->lastUsed = steadyMs();
     }
     if (!ready) {
         out.building = true;
@@ -116,7 +115,7 @@ HubSearch::Found HubSearch::search(const QString& hub, const SearchQuery& query,
             waiting = idx->building || idx->queued;
         }
         if (waiting) return out;
-        const qint64 now = steadyNowMs();
+        const qint64 now = steadyMs();
         const auto last = lastBuild_.find(hub);
         if (last != lastBuild_.end() && now - last->second < kRebuildGapMs) {
             out.retryAfterSeconds = static_cast<int>((kRebuildGapMs - (now - last->second)) / 1000) + 1;
@@ -213,7 +212,7 @@ bool HubSearch::build(const QString& hub, Index& idx) {
     idx.built = true;
     for (const Change& c : idx.pending) apply(idx, c);
     idx.pending.clear();
-    idx.lastUsed = steadyNowMs();
+    idx.lastUsed = steadyMs();
     return true;
 }
 

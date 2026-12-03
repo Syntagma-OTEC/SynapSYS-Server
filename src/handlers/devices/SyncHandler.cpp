@@ -4,6 +4,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/store/mongo/AttachmentDatabase.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QHash>
@@ -28,7 +29,7 @@ using sync::EntryResult;
 using sync::Kind;
 
 namespace {
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @brief One frame for one connection, sent once a lock is let go. */
     struct Outgoing {
@@ -45,15 +46,11 @@ namespace {
     /** @brief The connection a linked device of an account has open, if it has one. */
     std::pair<SocketType, std::shared_ptr<model::ClientChannel>> linkedConnection(ServerContext& ctx, uint64_t userId,
                                                                                 const QString& deviceId) {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId
-                || c.deviceState != DeviceState::Linked)
-                continue;
-            const auto it = ctx.state.channels.find(c.socket);
-            if (it != ctx.state.channels.end() && it->second && it->second->usable()) return { c.socket, it->second };
-        }
-        return { -1, nullptr };
+        const auto found = ctx.state.signedInSessions([&](const model::Client& c) {
+            return static_cast<uint64_t>(c.user.userId()) == userId && c.deviceId == deviceId && c.deviceState == DeviceState::Linked;
+        });
+        if (found.empty()) return { -1, nullptr };
+        return { found.front().channel->socket(), found.front().channel };
     }
 
     /** @brief The channel a connection has, or null once it is gone. */
@@ -174,19 +171,13 @@ namespace {
                 pending_.erase(it);
             }
 
-            std::vector<std::shared_ptr<model::ClientChannel>> targets;
-            {
-                std::lock_guard<std::mutex> lock(ctx.state.mutex);
-                for (const auto& c : ctx.state.clients) {
-                    if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceState != DeviceState::Linked) continue;
-                    if (p.writers.size() == 1 && p.writers.contains(c.deviceId)) continue;
-                    const auto it = ctx.state.channels.find(c.socket);
-                    if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-                }
-            }
+            const auto targets = ctx.state.signedInSessions([&](const model::Client& c) {
+                return static_cast<uint64_t>(c.user.userId()) == userId && c.deviceState == DeviceState::Linked
+                    && !(p.writers.size() == 1 && p.writers.contains(c.deviceId));
+            });
 
             const QJsonObject told{ {"seq", p.seq}, {"device", p.device} };
-            for (const auto& target : targets) target->layer->sendSecure(target->socket(), MAGIC_SYNC_APPENDED, 0, told);
+            for (const auto& t : targets) t.channel->layer->sendSecure(t.channel->socket(), MAGIC_SYNC_APPENDED, 0, told);
         }
 
         std::mutex mutex_;

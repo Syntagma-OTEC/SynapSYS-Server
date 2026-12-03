@@ -1,4 +1,5 @@
 #include "src/services/Scheduler.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -10,7 +11,7 @@
 using synapsys::services::Scheduler;
 
 namespace {
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 }
 
 Scheduler::Scheduler() : thread_([this] { run(); }) {}

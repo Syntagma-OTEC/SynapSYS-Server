@@ -11,6 +11,7 @@
 #include "src/services/RateLimiter.h"
 #include "src/voice/WatchSessions.h"
 #include "src/rules/BoundedJson.h"
+#include "src/utils/Clock.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -27,7 +28,7 @@ using services::WatchSessions;
 namespace {
     using synapsys::json::idFrom;
 
-    qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     /** @return Whether @p userId is in @p channelId's call, and it is a streaming channel's. */
     bool inStreamCall(ServerContext& ctx, uint64_t userId, uint64_t channelId) {
@@ -65,7 +66,7 @@ namespace {
      */
     QJsonObject stateFor(ServerContext& ctx, uint64_t channelId, const std::optional<WatchSessions::Session>& s, uint64_t viewer,
                          SharedItem* shared = nullptr) {
-        QJsonObject state{ {"channelId", QString::number(channelId)}, {"active", s.has_value()}, {"serverNowMs", now()} };
+        QJsonObject state{ {"channelId", QString::number(channelId)}, {"active", s.has_value()}, {"serverNowMs", nowMs()} };
         if (!s) return state;
 
         QJsonObject viewers;
@@ -230,7 +231,7 @@ void WatchHandler::handleStart(const std::string& message, SocketType clientSock
     s.itemId = item;
     s.hostId = userId;
     s.durationMs = static_cast<qint64>(duration);
-    s.atMs = now();
+    s.atMs = nowMs();
     s.playing = true;
     if (!ctx.watchSessions->start(s)) return fail("SESSION_EXISTS");
 
@@ -277,7 +278,7 @@ void WatchHandler::handleControl(const std::string& message, SocketType clientSo
     std::optional<bool> playing;
     if (action == QLatin1String("play")) playing = true;
     if (action == QLatin1String("pause")) playing = false;
-    if (!ctx.watchSessions->control(channel, playing, to, now())) return fail("NO_SESSION");
+    if (!ctx.watchSessions->control(channel, playing, to, nowMs())) return fail("NO_SESSION");
 
     secureLayer->sendSecure(clientSocket, MAGIC_WATCH_CONTROL_RESPONSE, 0,
                             {{"status", "success"}, {"channelId", QString::number(channel)}, {"action", action}});

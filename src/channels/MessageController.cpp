@@ -20,6 +20,7 @@
 #include "src/shared/NCCrypt.h"
 #include "src/model/Forward.h"
 #include "src/model/Post.h"
+#include "src/utils/Clock.h"
 #include <QRegularExpression>
 
 using synapsys::controller::MessageController;
@@ -1167,19 +1168,7 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
     // The whole channel, not the raw pointers inside it. The send happens after
     // the lock is dropped, and a connection ending in between would otherwise
     // free the SecureLayer and close the descriptor this is about to use.
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
-    std::vector<Target> targets;
-
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (!seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable())
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-        }
-    }
+    const auto targets = context.signedInSessions(model::everyone());
 
     // The same bytes for everyone: serialised once, sealed for each.
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
@@ -1187,7 +1176,7 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
     // Who may see it is decided after the lock is dropped. It is a permission
     // check per recipient, and the accept thread and every connection ending
     // need this mutex in the meantime.
-    for (const Target& t : targets) {
+    for (const auto& t : targets) {
         if (wanted && !wanted(t.userId)) continue;
         const auto& channel = t.channel;
         if (!channel->layer || !channel->layer->sendSecureJson(channel->socket(), magic, 0, json)) {
@@ -1198,26 +1187,14 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
 
 void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magic,
                                         const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide) {
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
-    std::vector<Target> targets;
+    const auto targets = context.signedInSessions(model::everyone());
     std::vector<uint64_t> users;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (!seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable()) {
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-                users.push_back(targets.back().userId);
-            }
-        }
-    }
+    for (const auto& t : targets) users.push_back(t.userId);
     if (targets.empty()) return;
 
     const QSet<uint64_t> to = decide(users);
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
-    for (const Target& t : targets) {
+    for (const auto& t : targets) {
         if (!to.contains(t.userId) || !t.channel->layer) continue;
         if (!t.channel->layer->sendSecureJson(t.channel->socket(), magic, 0, json))
             std::cerr << "Failed sending message to socket " << t.channel->socket() << std::endl;
@@ -1226,25 +1203,13 @@ void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magi
 
 void MessageController::broadcastToEach(quint32 magic,
                                         const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide) {
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
-    std::vector<Target> targets;
+    const auto targets = context.signedInSessions(model::everyone());
     std::vector<uint64_t> users;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (!seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable()) {
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-                users.push_back(targets.back().userId);
-            }
-        }
-    }
+    for (const auto& t : targets) users.push_back(t.userId);
     if (targets.empty()) return;
 
     const QHash<uint64_t, QByteArray> bodies = decide(users);
-    for (const Target& t : targets) {
+    for (const auto& t : targets) {
         const auto body = bodies.constFind(t.userId);
         if (body == bodies.constEnd() || !t.channel->layer) continue;
         if (!t.channel->layer->sendSecureJson(t.channel->socket(), magic, 0, *body))
@@ -1556,24 +1521,13 @@ void MessageController::runTreePushes() {
 }
 
 void MessageController::pushTreesNow() {
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
-    std::vector<Target> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (!seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable())
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-        }
-    }
+    const auto targets = context.signedInSessions(model::everyone());
     if (targets.empty()) return;
 
     const QJsonArray whole = wholeTree();
     if (!roles_) {
         const QByteArray json = QJsonDocument(QJsonObject{ {"channels", whole} }).toJson(QJsonDocument::Compact);
-        for (const Target& t : targets)
+        for (const auto& t : targets)
             if (t.channel->layer) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, json);
         return;
     }
@@ -1593,7 +1547,7 @@ void MessageController::pushTreesNow() {
 
     std::vector<uint64_t> users;
     users.reserve(targets.size());
-    for (const Target& t : targets) {
+    for (const auto& t : targets) {
         users.push_back(t.userId);
         keys.push_back(treeKey(t.userId));
         if (views.contains(keys.back())) continue;
@@ -1713,7 +1667,7 @@ void MessageController::pushTreesNow() {
     QHash<QString, QByteArray> serialised;
 
     for (size_t i = 0; i < targets.size(); ++i) {
-        const Target& t = targets[i];
+        const auto& t = targets[i];
         const QString& key = keys[i];
         const View& view = *views.constFind(key);
 
@@ -2128,24 +2082,13 @@ void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
     if (channelId == 0) return;
 
     // The sessions showing it, collected under the lock and told after it.
-    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
-    std::vector<Target> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (client.viewing != channelId || !seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable())
-                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
-        }
-    }
+    const auto targets = context.signedInSessions([channelId](const model::Client& c) { return c.viewing == channelId; });
     if (targets.empty()) return;
 
     // What a session says it shows is its own word: whether it may see the
     // channel is asked here, as for anything else sent there.
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
-    for (const Target& t : targets) {
+    for (const auto& t : targets) {
         if (!canView(t.userId, channelId) || !t.channel->layer) continue;
         t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_TYPING_INDICATOR, 0, json);
     }
@@ -2320,18 +2263,8 @@ void MessageController::broadcastRulesUpdate() {
 }
 
 void MessageController::sendChannelStructureToUser(uint64_t userId) {
-    std::vector<std::shared_ptr<model::ClientChannel>> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        std::unordered_set<SocketType> seen;
-        for (const auto& client : context.clients) {
-            if (static_cast<uint64_t>(client.user.userId()) != userId || !seen.insert(client.socket).second) continue;
-            auto it = context.channels.find(client.socket);
-            if (it != context.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
-        }
-    }
-
-    for (const auto& channel : targets) sendChannelStructureTo(channel->socket(), channel->layer.get(), userId);
+    const auto targets = context.signedInSessions([userId](const model::Client& c) { return static_cast<uint64_t>(c.user.userId()) == userId; });
+    for (const auto& t : targets) sendChannelStructureTo(t.channel->socket(), t.channel->layer.get(), userId);
 }
 
 services::MessageDatabase::PinResult MessageController::setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId) {
@@ -2606,9 +2539,7 @@ std::vector<uint64_t> MessageController::forumChannels() {
 // --- Docs ---
 
 namespace {
-    qint64 steadyNowMs() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
+    using synapsys::utils::steadyMs;
 
     /** @brief A docs channel's tree, by page, for working out where a page may go. */
     struct DocTree {
@@ -2686,7 +2617,7 @@ uint64_t MessageController::docLockHolder(uint64_t pageId) const {
     std::lock_guard<std::mutex> lock(docLocksMutex_);
 
     const auto it = docLocks_.constFind(pageId);
-    if (it == docLocks_.constEnd() || it->untilMs < steadyNowMs()) return 0;
+    if (it == docLocks_.constEnd() || it->untilMs < steadyMs()) return 0;
     return it->userId;
 }
 
@@ -2696,7 +2627,7 @@ bool MessageController::holdsDocPage(uint64_t pageId, uint64_t userId, SocketTyp
     const auto it = docLocks_.find(pageId);
     if (it == docLocks_.end() || it->userId != userId || it->socket != socket) return false;
 
-    if (renew) it->untilMs = steadyNowMs() + model::docs::kLockSeconds * 1000LL;
+    if (renew) it->untilMs = steadyMs() + model::docs::kLockSeconds * 1000LL;
     return true;
 }
 
@@ -2753,7 +2684,7 @@ MessageController::DocsResult MessageController::lockDocPage(uint64_t pageId, ui
 
     std::unique_lock<std::mutex> lock(docLocksMutex_);
     const auto it = docLocks_.constFind(pageId);
-    const bool held = it != docLocks_.constEnd() && it->untilMs >= steadyNowMs();
+    const bool held = it != docLocks_.constEnd() && it->untilMs >= steadyMs();
     const bool mine = held && it->userId == userId && it->socket == socket;
 
     if (!on) {
@@ -2773,13 +2704,13 @@ MessageController::DocsResult MessageController::lockDocPage(uint64_t pageId, ui
 
     // A new hold, while this connection has room for one; the ones it let run out count no more.
     if (!mine) {
-        const qint64 now = steadyNowMs();
+        const qint64 now = steadyMs();
         int holding = 0;
         for (const DocLock& l : std::as_const(docLocks_)) holding += l.socket == socket && l.untilMs >= now ? 1 : 0;
         if (holding >= model::docs::kMaxHeldPages) return DocsResult::HoldLimit;
     }
 
-    docLocks_.insert(pageId, DocLock{ userId, socket, channelId, steadyNowMs() + model::docs::kLockSeconds * 1000LL });
+    docLocks_.insert(pageId, DocLock{ userId, socket, channelId, steadyMs() + model::docs::kLockSeconds * 1000LL });
     lock.unlock();
 
     // Renewing says nothing new.
@@ -3159,7 +3090,7 @@ void MessageController::broadcastDocs(uint64_t channelId, const QString& change,
 namespace {
     namespace lists = synapsys::model::lists;
 
-    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+    using synapsys::utils::nowMs;
 
     lists::Activity activity(uint64_t by, const QString& kind, const QString& from = {}, const QString& to = {}) {
         lists::Activity a;

@@ -104,7 +104,7 @@ namespace synapsys::network {
          * @param socket The accepted socket.
          * @param peerAddress Its peer's address, as accept() saw it.
          */
-        void adopt(model::SocketType socket, const std::string& peerAddress);
+        void adopt(SocketType socket, const std::string& peerAddress);
 
         /**
          * @brief Takes over a connection this server dialed to a linked server, its hello done.
@@ -119,7 +119,7 @@ namespace synapsys::network {
          * @param leftover Bytes read past the hello, handled first.
          * @return false once the reactor has stopped; the socket is then the caller's.
          */
-        bool adoptOutbound(model::SocketType socket, std::shared_ptr<SecureLayer> layer,
+        bool adoptOutbound(SocketType socket, std::shared_ptr<SecureLayer> layer,
                            std::shared_ptr<services::plexus::Session> session, QByteArray leftover);
 
         /**
@@ -162,7 +162,7 @@ namespace synapsys::network {
     private:
         /** @brief One client, plus the bookkeeping that keeps a single worker on it. */
         struct Connection {
-            model::SocketType socket = -1;
+            SocketType socket = -1;
             std::unique_ptr<controller::ClientConnection> controller;
 
             /** @brief The controller's outbound queue, held here so the loop can flush it. */
@@ -230,11 +230,11 @@ namespace synapsys::network {
         void drainRequests();
 
         /** @brief Registers a newly accepted socket. Loop thread only. */
-        void adoptNow(model::SocketType socket, const std::string& peerAddress);
+        void adoptNow(SocketType socket, const std::string& peerAddress);
 
         /** @brief A dialed link connection waiting to be registered. */
         struct Outbound {
-            model::SocketType socket = -1;
+            SocketType socket = -1;
             std::shared_ptr<SecureLayer> layer;
             std::shared_ptr<services::plexus::Session> session;
             QByteArray leftover;
@@ -247,7 +247,7 @@ namespace synapsys::network {
         void sweepIdle();
 
         /** @brief Asks epoll for one more read event on this socket. Loop thread only. */
-        void rearm(model::SocketType socket);
+        void rearm(SocketType socket);
 
         /**
          * @brief Takes up a connection that was held back, once its peer has caught up.
@@ -282,7 +282,7 @@ namespace synapsys::network {
          * @param queue The queue asking, so a request from a connection that
          *        has since gone is not applied to whoever has its descriptor.
          */
-        void requestWrite(model::SocketType socket, const OutboundQueue* queue);
+        void requestWrite(SocketType socket, const OutboundQueue* queue);
 
         /** @brief Makes room for a new connection within the pre-login limits. Loop thread only. */
         void admitPreLogin(const std::string& address);
@@ -302,7 +302,7 @@ namespace synapsys::network {
         bool closeNowOrSoon(const std::shared_ptr<Connection>& conn);
 
         /** @brief Unregisters, closes and forgets a connection. Loop thread only. */
-        void teardown(model::SocketType socket);
+        void teardown(SocketType socket);
 
         /** @brief Nudges the loop out of epoll_wait. */
         void wake();
@@ -329,7 +329,7 @@ namespace synapsys::network {
         std::atomic<bool> running_{false};
 
         /** @brief Every live connection. Loop thread only; no lock needed. */
-        std::unordered_map<model::SocketType, std::shared_ptr<Connection>> connections_;
+        std::unordered_map<SocketType, std::shared_ptr<Connection>> connections_;
 
         /** @brief See setPreLoginTimeout. */
         int preLoginTimeoutSecs_ = 30;
@@ -353,14 +353,14 @@ namespace synapsys::network {
         std::chrono::steady_clock::time_point lastSweep_{};
 
         std::mutex requestMutex_;
-        std::vector<std::pair<model::SocketType, std::string>> toAdopt_;
+        std::vector<std::pair<SocketType, std::string>> toAdopt_;
         std::vector<Outbound> toAdoptOutbound_;
-        std::vector<model::SocketType> toRearm_;
-        std::vector<std::pair<model::SocketType, const OutboundQueue*>> toWrite_;
-        std::vector<model::SocketType> toClose_;
+        std::vector<SocketType> toRearm_;
+        std::vector<std::pair<SocketType, const OutboundQueue*>> toWrite_;
+        std::vector<SocketType> toClose_;
 
         /** @brief Connections a worker left ahead of their peers, with which connection it was. */
-        std::vector<std::pair<model::SocketType, const Connection*>> toHold_;
+        std::vector<std::pair<SocketType, const Connection*>> toHold_;
 
         /**
          * @brief Set by stop(), under requestMutex_, before the wakeup descriptor closes.

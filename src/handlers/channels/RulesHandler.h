@@ -20,8 +20,6 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    using SocketType = int;
-
     /** @brief The rules requests, and the post archive: MAGIC_RULES_*, MAGIC_POST_ARCHIVE. */
     class RulesHandler {
     public:
