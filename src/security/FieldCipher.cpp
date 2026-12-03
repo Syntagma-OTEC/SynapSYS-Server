@@ -1,4 +1,6 @@
 #include "src/security/FieldCipher.h"
+#include "src/security/KeyPurpose.h"
+#include "src/security/KeyRegistry.h"
 
 #include <sodium.h>
 
@@ -13,12 +15,8 @@
 using synapsys::services::FieldCipher;
 
 namespace {
-    /** @brief crypto_kdf context: exactly eight characters, and never changed. */
-    constexpr char kKdfContext[crypto_kdf_CONTEXTBYTES + 1] = "SynUsers";
-
-    constexpr uint64_t kSealSubkey  = 1;
-    constexpr uint64_t kIndexSubkey = 2;
-    constexpr uint64_t kTagSubkey   = 3;
+    [[maybe_unused]] const int g_wipeRegistered =
+        synapsys::security::KeyRegistry::add(synapsys::security::KeyHolder::Fields, [](void*) { FieldCipher::wipeAll(); });
 
     /** @brief The unlocked data key in a locked read-only page, from installDataKey() to forgetDataKey() or wipeAll(). */
     unsigned char* g_dataKey = nullptr;
@@ -63,9 +61,9 @@ FieldCipher::FieldCipher(const QByteArray& dataKey) : FieldCipher() {
 }
 
 void FieldCipher::derive(const unsigned char* master) {
-    crypto_kdf_derive_from_key(sealKey_, sizeof(sealKey_), kSealSubkey, kKdfContext, master);
-    crypto_kdf_derive_from_key(indexKey_, sizeof(indexKey_), kIndexSubkey, kKdfContext, master);
-    crypto_kdf_derive_from_key(tagKey_, sizeof(tagKey_), kTagSubkey, kKdfContext, master);
+    crypto_kdf_derive_from_key(sealKey_, sizeof(sealKey_), security::keyRow(security::KeyPurpose::UserSeal).subkey, security::keyRow(security::KeyPurpose::UserSeal).context, master);
+    crypto_kdf_derive_from_key(indexKey_, sizeof(indexKey_), security::keyRow(security::KeyPurpose::UserIndex).subkey, security::keyRow(security::KeyPurpose::UserIndex).context, master);
+    crypto_kdf_derive_from_key(tagKey_, sizeof(tagKey_), security::keyRow(security::KeyPurpose::UserTag).subkey, security::keyRow(security::KeyPurpose::UserTag).context, master);
 }
 
 void FieldCipher::installDataKey(const unsigned char* key) {

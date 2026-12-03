@@ -22,6 +22,7 @@
 #include "src/security/FieldCipher.h"
 #include "src/security/ServerKey.h"
 #include "src/security/StorageEraser.h"
+#include "src/security/KeyRegistry.h"
 #include <unordered_set>
 #include <sodium.h>
 #include <unistd.h>
@@ -1272,13 +1273,7 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
 
     // Then its copies in memory, now and not when the shutdown is through:
     // a worker stuck in a query could hold that off for as long as it likes.
-    synapsys::services::content::forget();
-    synapsys::services::FieldCipher::wipeAll();
-    synapsys::auth::wipeKeys();
-    synapsys::services::rowseal::wipeKeys();
-    synapsys::services::docseal::wipeKeys();
-    synapsys::services::anchor::wipeKeys();
-    if (ctx_.reflexes) ctx_.reflexes->wipeKeys();
+    synapsys::security::KeyRegistry::wipeAll();
 
     // And the identity: no handshake from here on proves this server is the one devices know.
     ctx_.services.identity.wipe();

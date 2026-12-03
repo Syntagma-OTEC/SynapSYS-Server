@@ -17,6 +17,7 @@
 #include "src/shared/NCCrypt.h"
 #include "src/shared/UsernamePolicy.h"
 #include "src/utils/dotenv.h"
+#include "src/security/KeyRegistry.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -158,9 +159,11 @@ namespace synapsys::controller {
         : ctx_(ctx), serverBudget_(services::RateLimiter::refilling(kServerRunsPerMinute, 60)),
           memberBudget_(services::RateLimiter::refilling(kMemberRunsPerMinute, 60)) {
         pool_.setMaxThreadCount(2);
+        keyRegistration_ = security::KeyRegistry::add(security::KeyHolder::Reflexes, [](void* self) { static_cast<ReflexEngine*>(self)->wipeKeys(); }, this);
     }
 
     ReflexEngine::~ReflexEngine() {
+        security::KeyRegistry::remove(keyRegistration_);
         stop();
     }
 

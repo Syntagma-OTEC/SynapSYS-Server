@@ -7,6 +7,7 @@
 #include "src/security/StorageEraser.h"
 #include "src/utils/PassphraseInput.h"
 #include "src/utils/dotenv.h"
+#include "src/security/KeyPurpose.h"
 
 #include <sodium.h>
 
@@ -39,8 +40,6 @@ namespace {
     // XChaCha20-Poly1305 under a key made from the data key, the magic bound in.
     constexpr const char* kSeedKey = "SERVER_IDENTITY_SEED_B64";
     constexpr std::array<unsigned char, 8> kIdentityMagic = { 'S', 'Y', 'N', 'I', 'D', 'T', 0x00, 0x01 };
-    constexpr char kIdentityContext[crypto_kdf_CONTEXTBYTES + 1] = "SynIdent";
-    constexpr std::uint64_t kIdentitySubkey = 1;
     constexpr std::size_t kSeedBytes = crypto_sign_SEEDBYTES;
     constexpr std::size_t kIdentityNonceBytes = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
     constexpr std::size_t kIdentitySealedBytes = kSeedBytes + crypto_aead_xchacha20poly1305_ietf_ABYTES;
@@ -416,7 +415,7 @@ bool identitySeedAtStart(SecretBuffer& seed) {
     }
 
     SecretBuffer wrapKey(kKeyBytes);
-    if (!FieldCipher::deriveFromDataKey(kIdentityContext, kIdentitySubkey, wrapKey.data())) {
+    if (!FieldCipher::deriveFromDataKey(security::keyRow(security::KeyPurpose::Identity).context, security::keyRow(security::KeyPurpose::Identity).subkey, wrapKey.data())) {
         std::cerr << "FATAL: the server identity was needed before the server key was open." << std::endl;
         return false;
     }

@@ -110,12 +110,7 @@ namespace synapsys::controller {
         /** @brief Lets the runs under way finish and takes no more; before the services they use go. */
         void stop();
 
-        /**
-         * @brief Zeroes the key accounts are tagged with, and its twin for post definitions.
-         *
-         * Safe from any thread and at any time; tags and definitions made after it are refused. Called by stop().
-         * The Second Apoptosis fire would call it beside the other wipes (FieldCipher::wipeAll()).
-         */
+        /** @brief Zeroes the tag and definition keys, from any thread; called by stop() and by Second Apoptosis (KeyRegistry). */
         void wipeKeys();
 
         // --- Events, from any thread, after the change is done ---
@@ -688,6 +683,7 @@ namespace synapsys::controller {
         mutable std::shared_mutex keysMutex_;                   ///< Held shared while a key below is used, alone while it is set or wiped.
         utils::SecretBuffer tagKey_{ crypto_generichash_KEYBYTES };   ///< For tagOf(); set once in load(); empty when none opens.
         utils::SecretBuffer defKey_{ crypto_generichash_KEYBYTES };   ///< For keepPostDefinition(): tagKey_, or one for this run without it.
+        int keyRegistration_ = 0;                               ///< Its wipeKeys() in KeyRegistry, for Second Apoptosis.
         std::atomic<bool> changedQueued_{ false };              ///< A broadcastNow() is on its way.
         std::mutex windowsMutex_;                               ///< Around the windows below.
         QHash<QString, std::deque<qint64>> floodWindows_;       ///< "reflex:member:channel" → message times.

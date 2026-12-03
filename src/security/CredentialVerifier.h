@@ -18,6 +18,7 @@
 
 #include "src/security/FieldCipher.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/security/DerivedKey.h"
 
 #include <sodium.h>
 
@@ -34,44 +35,14 @@
 namespace synapsys::auth {
 
     namespace verifier_detail {
-        /** @brief crypto_kdf context of everything here: exactly eight characters, never changed. */
-        constexpr char kContext[crypto_kdf_CONTEXTBYTES + 1] = "SynCreds";
-        constexpr uint64_t kVerifierSubkey = 1;
-        constexpr uint64_t kCookieSubkey   = 2;
-
-        /**
-         * @brief The two keys, derived once at start (prepareKeys()) and kept in locked memory.
-         *
-         * The data key itself is forgotten once the server is up; these stay
-         * until Second Apoptosis wipes them (wipeKeys()).
-         */
-        struct Keys {
-            std::shared_mutex mutex;
-            unsigned char* bytes = nullptr;  ///< Verifier key, then cookie key; null before prepareKeys().
-            bool wiped = false;
-        };
-        inline Keys& keys() { static Keys k; return k; }
-
-        /** @brief A keyed BLAKE2b-256 of @p message under the subkey, empty without a key. */
-        inline QByteArray keyed(uint64_t subkey, const QByteArray& message) {
-            constexpr size_t n = services::FieldCipher::kKeyBytes;
-            unsigned char derived[n];
-            const unsigned char* key = nullptr;
-
-            std::shared_lock<std::shared_mutex> lock(keys().mutex);
-            if (keys().wiped) return {};
-            if (keys().bytes) {
-                key = keys().bytes + (subkey == kVerifierSubkey ? 0 : n);
-            } else {
-                // Before prepareKeys(), straight from the data key: tests, and the start itself.
-                if (!services::FieldCipher::deriveFromDataKey(kContext, subkey, derived)) return {};
-                key = derived;
-            }
-            QByteArray out(crypto_generichash_BYTES, 0);
-            crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), out.size(),
-                               reinterpret_cast<const unsigned char*>(message.constData()), message.size(), key, n);
-            sodium_memzero(derived, sizeof(derived));
-            return out;
+        /** @brief The verifier key and the cookie key, derived once at start and wiped by Second Apoptosis. */
+        inline security::DerivedKey& verifierKey() {
+            static security::DerivedKey k(security::KeyPurpose::CredentialVerifier, security::KeyHolder::Credentials);
+            return k;
+        }
+        inline security::DerivedKey& cookieKey() {
+            static security::DerivedKey k(security::KeyPurpose::CredentialCookie, security::KeyHolder::Credentials);
+            return k;
         }
 
         inline QByteArray verifierInput(const QString& accountId, const QString& credentialHex) {
@@ -83,40 +54,16 @@ namespace synapsys::auth {
     }
 
     /** @brief Derives and keeps the keys while the data key is still there; call once at start. @return false without a data key. */
-    inline bool prepareKeys() {
-        constexpr size_t n = services::FieldCipher::kKeyBytes;
-        auto& k = verifier_detail::keys();
-        std::unique_lock<std::shared_mutex> lock(k.mutex);
-        if (k.bytes) return true;
-        auto* bytes = static_cast<unsigned char*>(sodium_malloc(2 * n));
-        if (!bytes) return false;
-        if (!services::FieldCipher::deriveFromDataKey(verifier_detail::kContext, verifier_detail::kVerifierSubkey, bytes)
-            || !services::FieldCipher::deriveFromDataKey(verifier_detail::kContext, verifier_detail::kCookieSubkey, bytes + n)) {
-            sodium_free(bytes);
-            return false;
-        }
-        sodium_mprotect_readonly(bytes);
-        k.bytes = bytes;
-        return true;
-    }
+    inline bool prepareKeys() { return verifier_detail::verifierKey().prepare() && verifier_detail::cookieKey().prepare(); }
 
     /** @brief Second Apoptosis: the keys are gone, and nothing is checked or issued any more. */
     inline void wipeKeys() {
-        auto& k = verifier_detail::keys();
-        std::unique_lock<std::shared_mutex> lock(k.mutex);
-        k.wiped = true;
-        if (k.bytes) {
-            sodium_free(k.bytes);  // Zeroed as it is freed.
-            k.bytes = nullptr;
-        }
+        verifier_detail::verifierKey().wipe();
+        verifier_detail::cookieKey().wipe();
     }
 
     /** @brief Whether Second Apoptosis wiped the keys: from then on no credential opens anything. */
-    inline bool keysWiped() {
-        auto& k = verifier_detail::keys();
-        std::shared_lock<std::shared_mutex> lock(k.mutex);
-        return k.wiped;
-    }
+    inline bool keysWiped() { return verifier_detail::verifierKey().wiped(); }
 
     /** @brief The prefix of a keyed verifier. */
     inline const QString kVerifierPrefix = QStringLiteral("k1:");
@@ -132,7 +79,7 @@ namespace synapsys::auth {
      * @throws std::runtime_error without a data key.
      */
     inline QString keyedVerifier(const QString& accountId, const QString& credentialHex) {
-        const QByteArray mac = verifier_detail::keyed(verifier_detail::kVerifierSubkey,
+        const QByteArray mac = verifier_detail::verifierKey().mac(
                                                       verifier_detail::verifierInput(accountId, credentialHex));
         if (mac.isEmpty()) throw std::runtime_error("No data key to keep a credential under");
         return kVerifierPrefix + QString::fromLatin1(mac.toHex());
@@ -144,7 +91,7 @@ namespace synapsys::auth {
      * The same work for every input, a match or not, and false for anything else stored.
      */
     inline bool keyedMatches(const QString& stored, const QString& accountId, const QString& credentialHex) {
-        const QByteArray mac = verifier_detail::keyed(verifier_detail::kVerifierSubkey,
+        const QByteArray mac = verifier_detail::verifierKey().mac(
                                                       verifier_detail::verifierInput(accountId, credentialHex));
         const QByteArray want = isKeyedVerifier(stored) ? QByteArray::fromHex(stored.mid(kVerifierPrefix.size()).toLatin1())
                                                         : QByteArray(crypto_generichash_BYTES, 0);
@@ -165,14 +112,14 @@ namespace synapsys::auth {
         inline QByteArray cookieMac(const QByteArray& payload) {
             QByteArray in = QByteArrayLiteral("SynapSYS-known-device-v1");
             network::appendFramed(in, payload);
-            return keyed(kCookieSubkey, in);
+            return cookieKey().mac(in);
         }
 
         /** @brief What a cookie remembers of the password it was handed out under. */
         inline QByteArray epochOf(const QString& storedPassword) {
             QByteArray in = QByteArrayLiteral("SynapSYS-known-device-epoch-v1");
             network::appendFramed(in, storedPassword.toUtf8());
-            return keyed(kCookieSubkey, in).left(kEpochBytes);
+            return cookieKey().mac(in).left(kEpochBytes);
         }
     }
 

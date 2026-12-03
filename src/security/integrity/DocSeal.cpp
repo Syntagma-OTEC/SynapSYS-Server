@@ -3,6 +3,7 @@
 #include "src/security/FieldCipher.h"
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/ServerKey.h"
+#include "src/security/DerivedKey.h"
 
 #include <sodium.h>
 
@@ -38,9 +39,6 @@ using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 
 namespace {
-    /** @brief crypto_kdf context of the seal's key, as RowSeal's; a subkey of its own. */
-    constexpr char kContext[crypto_kdf_CONTEXTBYTES + 1] = "SynInteg";
-    constexpr uint64_t kDocSubkey = 2;
     constexpr int kMaxAttempts = 32;
 
     /** @brief What of a collection's documents is outside the seal (loose) or in it by a hash (hashed). */
@@ -126,13 +124,8 @@ namespace {
         return it == policies().end() ? nullptr : &it->second;
     }
 
-    /** @brief The key, derived once at start; null before prepareKeys(). */
-    struct Key {
-        std::shared_mutex mutex;
-        unsigned char* bytes = nullptr;
-        bool wiped = false;
-    };
-    Key& key() { static Key k; return k; }
+    /** @brief The key, derived once at start and wiped by Second Apoptosis. */
+    security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Documents, security::KeyHolder::Documents); return k; }
 
     std::atomic<int> g_failures{0};
     std::mutex g_reportMutex;
@@ -277,10 +270,7 @@ namespace {
         return false;
     }
 
-    bool haveKey() {
-        std::shared_lock<std::shared_mutex> lock(key().mutex);
-        return !key().wiped;
-    }
+    bool haveKey() { return !key().wiped(); }
 
     /** @brief verify() under given lists; @p log reports a failure. */
     bool holds(std::string_view collection, const Doc& doc, const std::set<std::string>& loose,
@@ -895,52 +885,13 @@ std::string sealInput(const std::string& collection, const Doc& doc, const std::
     return out;
 }
 
-std::string mac(const std::string& input) {
-    constexpr size_t n = FieldCipher::kKeyBytes;
-    unsigned char derived[n];
-    const unsigned char* k = nullptr;
-
-    std::shared_lock<std::shared_mutex> lock(key().mutex);
-    if (key().wiped) return {};
-    if (key().bytes) {
-        k = key().bytes;
-    } else {
-        // Before prepareKeys(), straight from the data key: tests.
-        if (!FieldCipher::deriveFromDataKey(kContext, kDocSubkey, derived)) return {};
-        k = derived;
-    }
-    std::string out(crypto_generichash_BYTES, '\0');
-    crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), out.size(),
-                       reinterpret_cast<const unsigned char*>(input.data()), input.size(), k, n);
-    sodium_memzero(derived, sizeof(derived));
-    return out;
-}
+std::string mac(const std::string& input) { return key().mac(input); }
 
 } // namespace detail
 
-bool prepareKeys() {
-    constexpr size_t n = FieldCipher::kKeyBytes;
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    if (key().bytes) return true;
-    auto* bytes = static_cast<unsigned char*>(sodium_malloc(n));
-    if (!bytes) return false;
-    if (!FieldCipher::deriveFromDataKey(kContext, kDocSubkey, bytes)) {
-        sodium_free(bytes);
-        return false;
-    }
-    sodium_mprotect_readonly(bytes);
-    key().bytes = bytes;
-    return true;
-}
+bool prepareKeys() { return key().prepare(); }
 
-void wipeKeys() {
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    key().wiped = true;
-    if (key().bytes) {
-        sodium_free(key().bytes);
-        key().bytes = nullptr;
-    }
-}
+void wipeKeys() { key().wipe(); }
 
 void setMessagesCollection(const std::string& name) {
     std::unique_lock<std::shared_mutex> lock(g_nameMutex);

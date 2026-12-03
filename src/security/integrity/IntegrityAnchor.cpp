@@ -2,6 +2,7 @@
 
 #include "src/security/FieldCipher.h"
 #include "src/security/ServerKey.h"
+#include "src/security/DerivedKey.h"
 
 #include <sodium.h>
 
@@ -31,9 +32,6 @@
 namespace synapsys::services::anchor {
 
 namespace {
-    /** @brief crypto_kdf context of the anchor's key, as the seals'; a subkey of its own. */
-    constexpr char kContext[crypto_kdf_CONTEXTBYTES + 1] = "SynInteg";
-    constexpr uint64_t kAnchorSubkey = 3;
 
     constexpr auto kCheckpointEvery = std::chrono::seconds(60);
     constexpr auto kScrubEvery = std::chrono::hours(6);
@@ -47,32 +45,11 @@ namespace {
     // Key
     // ------------------------------------------------------------------
 
-    struct Key {
-        std::shared_mutex mutex;
-        unsigned char* bytes = nullptr;
-        bool wiped = false;
-    };
-    Key& key() { static Key k; return k; }
+    /** @brief The key, derived once at start and wiped by Second Apoptosis. */
+    security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Anchor, security::KeyHolder::Anchor); return k; }
 
     /** @brief A keyed BLAKE2b of @p input under the anchor's key; empty without one. */
-    std::string keyed(const std::string& input) {
-        constexpr size_t n = FieldCipher::kKeyBytes;
-        unsigned char derived[n];
-        const unsigned char* k = nullptr;
-        std::shared_lock<std::shared_mutex> lock(key().mutex);
-        if (key().wiped) return {};
-        if (key().bytes) {
-            k = key().bytes;
-        } else {
-            if (!FieldCipher::deriveFromDataKey(kContext, kAnchorSubkey, derived)) return {};
-            k = derived;
-        }
-        std::string out(crypto_generichash_BYTES, '\0');
-        crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), out.size(),
-                           reinterpret_cast<const unsigned char*>(input.data()), input.size(), k, n);
-        sodium_memzero(derived, sizeof(derived));
-        return out;
-    }
+    std::string keyed(const std::string& input) { return key().mac(input); }
 
     // ------------------------------------------------------------------
     // Bytes
@@ -1117,29 +1094,9 @@ QString Part::describe() const {
 // Keys and ids
 // ----------------------------------------------------------------------
 
-bool prepareKeys() {
-    constexpr size_t n = FieldCipher::kKeyBytes;
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    if (key().bytes) return true;
-    auto* bytes = static_cast<unsigned char*>(sodium_malloc(n));
-    if (!bytes) return false;
-    if (!FieldCipher::deriveFromDataKey(kContext, kAnchorSubkey, bytes)) {
-        sodium_free(bytes);
-        return false;
-    }
-    sodium_mprotect_readonly(bytes);
-    key().bytes = bytes;
-    return true;
-}
+bool prepareKeys() { return key().prepare(); }
 
-void wipeKeys() {
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    key().wiped = true;
-    if (key().bytes) {
-        sodium_free(key().bytes);
-        key().bytes = nullptr;
-    }
-}
+void wipeKeys() { key().wipe(); }
 
 std::string encodeSqlKey(const std::vector<std::pair<char, std::string>>& typedValues) {
     std::string out;
@@ -1369,7 +1326,7 @@ void stop() {
         std::lock_guard<std::mutex> lock(s.mutex);
         ready = s.ready;
     }
-    if (ready && !key().wiped && !s.stores.empty()) {
+    if (ready && !key().wiped() && !s.stores.empty()) {
         try {
             checkpoint();
         } catch (const std::exception&) {
@@ -1381,10 +1338,7 @@ void stop() {
 bool journal(const std::vector<Change>& changes, std::vector<uint64_t>* seqs) {
     if (seqs) seqs->clear();
     if (changes.empty()) return true;
-    {
-        std::shared_lock<std::shared_mutex> lock(key().mutex);
-        if (key().wiped) return false;
-    }
+    if (key().wiped()) return false;
     std::vector<Record> records;
     records.reserve(changes.size());
     for (const Change& c : changes) {

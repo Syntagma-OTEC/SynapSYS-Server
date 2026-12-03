@@ -1,4 +1,6 @@
 #include "src/security/ContentCipher.h"
+#include "src/security/KeyPurpose.h"
+#include "src/security/KeyRegistry.h"
 
 #include <sodium.h>
 
@@ -12,13 +14,12 @@
 namespace synapsys::services::content {
 
 namespace {
-    /** @brief crypto_kdf context: exactly eight characters, and never changed. */
-    constexpr char kKdfContext[crypto_kdf_CONTEXTBYTES + 1] = "SynMongo";
-    constexpr std::uint64_t kContentSubkey = 1;
 
     constexpr std::size_t kNonceBytes = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
     constexpr std::size_t kTagBytes   = crypto_aead_xchacha20poly1305_ietf_ABYTES;
     constexpr std::size_t kOverhead   = 1 + kNonceBytes + kTagBytes;
+
+    [[maybe_unused]] const int g_wipeRegistered = security::KeyRegistry::add(security::KeyHolder::Content, [](void*) { forget(); });
 
     /** @brief The content key, in a locked read-only page from install() on. */
     unsigned char* g_key = nullptr;
@@ -71,7 +72,7 @@ void install(const unsigned char* dataKey) {
 
     g_key = static_cast<unsigned char*>(sodium_malloc(crypto_aead_xchacha20poly1305_ietf_KEYBYTES));
     if (!g_key) throw std::bad_alloc();
-    crypto_kdf_derive_from_key(g_key, crypto_aead_xchacha20poly1305_ietf_KEYBYTES, kContentSubkey, kKdfContext, dataKey);
+    crypto_kdf_derive_from_key(g_key, crypto_aead_xchacha20poly1305_ietf_KEYBYTES, security::keyRow(security::KeyPurpose::Content).subkey, security::keyRow(security::KeyPurpose::Content).context, dataKey);
     sodium_mprotect_readonly(g_key);
 }
 

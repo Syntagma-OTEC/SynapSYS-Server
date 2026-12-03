@@ -4,6 +4,7 @@
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/ServerKey.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/security/DerivedKey.h"
 
 #include <sodium.h>
 
@@ -29,9 +30,6 @@
 namespace synapsys::services::rowseal {
 
 namespace {
-    /** @brief crypto_kdf context of the seal's key: exactly eight characters, never changed. */
-    constexpr char kContext[crypto_kdf_CONTEXTBYTES + 1] = "SynInteg";
-    constexpr uint64_t kRowSubkey = 1;
 
     /** @brief One sealed table: the columns that name a row, and the ones left out of its seal. */
     struct Spec {
@@ -129,13 +127,8 @@ namespace {
         return columns().byTable.value(table);
     }
 
-    /** @brief The key, derived once at start; null before prepareKeys(). */
-    struct Key {
-        std::shared_mutex mutex;
-        unsigned char* bytes = nullptr;
-        bool wiped = false;
-    };
-    Key& key() { static Key k; return k; }
+    /** @brief The key, derived once at start and wiped by Second Apoptosis. */
+    security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Rows, security::KeyHolder::Rows); return k; }
 
     std::atomic<int> g_failures{0};
 
@@ -206,53 +199,13 @@ QByteArray canonical(const QString& table, const QStringList& cols, const QSqlRe
     return out;
 }
 
-QByteArray mac(const QByteArray& canonicalBytes) {
-    constexpr size_t n = FieldCipher::kKeyBytes;
-    unsigned char derived[n];
-    const unsigned char* k = nullptr;
-
-    std::shared_lock<std::shared_mutex> lock(key().mutex);
-    if (key().wiped) return {};
-    if (key().bytes) {
-        k = key().bytes;
-    } else {
-        // Before prepareKeys(), straight from the data key: the start itself, and tests.
-        if (!FieldCipher::deriveFromDataKey(kContext, kRowSubkey, derived)) return {};
-        k = derived;
-    }
-    QByteArray out(crypto_generichash_BYTES, 0);
-    crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), out.size(),
-                       reinterpret_cast<const unsigned char*>(canonicalBytes.constData()),
-                       static_cast<unsigned long long>(canonicalBytes.size()), k, n);
-    sodium_memzero(derived, sizeof(derived));
-    return out;
-}
+QByteArray mac(const QByteArray& canonicalBytes) { return key().mac(canonicalBytes); }
 
 } // namespace detail
 
-bool prepareKeys() {
-    constexpr size_t n = FieldCipher::kKeyBytes;
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    if (key().bytes) return true;
-    auto* bytes = static_cast<unsigned char*>(sodium_malloc(n));
-    if (!bytes) return false;
-    if (!FieldCipher::deriveFromDataKey(kContext, kRowSubkey, bytes)) {
-        sodium_free(bytes);
-        return false;
-    }
-    sodium_mprotect_readonly(bytes);
-    key().bytes = bytes;
-    return true;
-}
+bool prepareKeys() { return key().prepare(); }
 
-void wipeKeys() {
-    std::unique_lock<std::shared_mutex> lock(key().mutex);
-    key().wiped = true;
-    if (key().bytes) {
-        sodium_free(key().bytes);
-        key().bytes = nullptr;
-    }
-}
+void wipeKeys() { key().wipe(); }
 
 bool isSealed(const QString& table) { return specs().contains(table); }
 
