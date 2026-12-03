@@ -185,6 +185,10 @@ model::ChannelType MessageController::channelType(uint64_t channelId) {
     return channels_.value(channelId).type;
 }
 
+bool MessageController::channelOfType(uint64_t channelId, model::ChannelType type) {
+    return channelId != 0 && channelExists(channelId) && parentOf(channelId) == 0 && channelType(channelId) == type;
+}
+
 std::vector<uint64_t> MessageController::allChannels() {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);

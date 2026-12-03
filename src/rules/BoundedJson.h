@@ -151,6 +151,12 @@ namespace synapsys::json {
         return true;
     }
 
+    /** @brief Text of at most @p max characters, empty only when @p mayBeEmpty; nothing for anything else. */
+    inline std::optional<QString> textIn(const QJsonValue& v, int max, bool mayBeEmpty = false) {
+        if (!v.isString() || (!mayBeEmpty && v.toString().isEmpty()) || v.toString().size() > max) return std::nullopt;
+        return v.toString();
+    }
+
     /** @brief A request body as a JSON object; an empty one for anything else. */
     inline QJsonObject parseObject(const std::string& message) {
         const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));

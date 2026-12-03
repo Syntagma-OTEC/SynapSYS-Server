@@ -26,28 +26,28 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief The events of a calendar that happen in a stretch of time, how many are going to each, and this account's answers. */
-        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleList(ClientRequest& r);
 
         /** @brief One occurrence of an event: its words, who said what, and this account's answer. */
-        void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleGet(ClientRequest& r);
 
         /** @brief Adds an event. */
-        void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCreate(ClientRequest& r);
 
         /** @brief Changes an event. */
-        void handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleEdit(ClientRequest& r);
 
         /** @brief Cancels an event, and what was said about it. */
-        void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDelete(ClientRequest& r);
 
         /** @brief Says, changes or takes back whether this account is going to one occurrence. */
-        void handleRsvp(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRsvp(ClientRequest& r);
 
         /** @brief What everyone answered about one occurrence, a page at a time, for its organiser and Manage Events. */
-        void handleAnswers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAnswers(ClientRequest& r);
 
         /** @brief An event's discussion: its thread, started by the first who asks and may write in its calendar. */
-        void handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleThread(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A calendar and a stretch of time; an event and an occurrence; a page.

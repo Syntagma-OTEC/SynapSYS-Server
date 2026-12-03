@@ -27,13 +27,13 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief Got it, from a reader of the post. */
-        void handleAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAck(ClientRequest& r);
 
         /** @brief How many got it, of how many; and who has not, for its author and managers. */
-        void handleAcks(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAcks(ClientRequest& r);
 
         /** @brief Reminds those who have not, once every 12 hours. */
-        void handleRemind(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRemind(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Ids, a version, an index, a flag.

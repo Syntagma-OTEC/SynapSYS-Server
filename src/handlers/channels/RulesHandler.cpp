@@ -20,19 +20,16 @@ namespace {
     using synapsys::json::idFrom;
 }
 
-void RulesHandler::handleGet(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
+void RulesHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_GET_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     const auto state = ctx.messageController.rulesState();
 
     // No rules channel, or one this account cannot see: no rules for it.
-    if (state.channel == 0 || !hasChannelPermission(ctx, userId, QString::number(state.channel), ViewChannel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RULES_GET_RESPONSE, 1, {{"error", "NO_RULES"}});
-        return;
-    }
+    if (state.channel == 0 || !hasChannelPermission(ctx, r.userId, QString::number(state.channel), ViewChannel))
+        return r.fail(ErrorCode::NoRules);
 
     const auto rules = ctx.messageController.rules();
     QJsonObject answer{
@@ -40,8 +37,8 @@ void RulesHandler::handleGet(const std::string&, SocketType clientSocket, Client
         {"channelId", QString::number(state.channel)},
         {"version", state.version},
         {"requiredVersion", state.required},
-        {"agreedVersion", ctx.messageController.agreedVersion(userId)},
-        {"mustAgree", ctx.messageController.mustAgreeToRules(userId)},
+        {"agreedVersion", ctx.messageController.agreedVersion(r.userId)},
+        {"mustAgree", ctx.messageController.mustAgreeToRules(r.userId)},
         {"agreed", ctx.messageController.agreedCount()},
     };
 
@@ -52,39 +49,31 @@ void RulesHandler::handleGet(const std::string&, SocketType clientSocket, Client
         answer["history"] = rules->history;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_RULES_GET_RESPONSE, 0, answer);
+    r.ok(answer);
 }
 
-void RulesHandler::handleSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RULES_SAVE_RESPONSE)) return;
+void RulesHandler::handleSave(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RULES_SAVE_RESPONSE, 1, {{"error", error}});
-    };
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_RULES_SAVE_RESPONSE)) return;
-
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const QString content = obj["content"].toString();
+    const uint64_t channel = idFrom(r.body["channelId"]);
+    const QString content = r.body["content"].toString();
     // Sealed words: the transform keeps two code points of its own.
-    if (channel == 0 || !obj["content"].isString() || !obj["reagree"].isBool()
-        || content.size() > rules::kMaxContentChars || content.toUcs4().size() < 3) {
-        fail("INVALID_FORMAT");
-        return;
-    }
+    if (channel == 0 || !r.body["content"].isString() || !r.body["reagree"].isBool()
+        || content.size() > rules::kMaxContentChars || content.toUcs4().size() < 3)
+        return r.fail(ErrorCode::InvalidFormat);
 
     const auto state = ctx.messageController.rulesState();
-    const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
-    if (state.channel != channel || !hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = channelPermissions(ctx, r.userId, QString::number(channel));
+    if (state.channel != channel || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
-    const bool reagree = obj["reagree"].toBool();
-    const auto saved = ctx.messageController.saveRules(channel, content, actorId, reagree);
-    secureLayer->sendSecure(clientSocket, MAGIC_RULES_SAVE_RESPONSE, 0, {{"status", "success"}, {"version", saved.version}});
+    const bool reagree = r.body["reagree"].toBool();
+    const auto saved = ctx.messageController.saveRules(channel, content, r.userId, reagree);
+    r.ok({{"status", "success"}, {"version", saved.version}});
 
-    recordAudit(ctx, actorId, audit::ChannelRules, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, audit::ChannelRules, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"version", saved.version}, {"reagree", reagree} });
 
     ctx.messageController.broadcastRulesUpdate();
@@ -93,58 +82,42 @@ void RulesHandler::handleSave(const std::string& message, SocketType clientSocke
     if (reagree) ctx.messageController.broadcastChannelStructure();
 }
 
-void RulesHandler::handleAgree(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RULES_AGREE_RESPONSE)) return;
+void RulesHandler::handleAgree(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RULES_AGREE_RESPONSE, 1, {{"error", error}});
-    };
-
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_RULES_AGREE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     const auto state = ctx.messageController.rulesState();
     if (state.channel == 0 || state.version == 0
-        || !hasChannelPermission(ctx, userId, QString::number(state.channel), ViewChannel)) {
-        fail("NO_RULES");
-        return;
-    }
+        || !hasChannelPermission(ctx, r.userId, QString::number(state.channel), ViewChannel))
+        return r.fail(ErrorCode::NoRules);
 
     // To what is there now, which the asker has in front of them; not to a version gone by.
-    if (!obj["version"].isDouble() || obj["version"].toInt(-1) != state.version) { fail("RULES_CHANGED"); return; }
+    if (!r.body["version"].isDouble() || r.body["version"].toInt(-1) != state.version) return r.fail(ErrorCode::RulesChanged);
 
-    const bool wasHeld = ctx.messageController.mustAgreeToRules(userId);
-    ctx.messageController.agreeToRules(userId, state.version);
-    secureLayer->sendSecure(clientSocket, MAGIC_RULES_AGREE_RESPONSE, 0, {{"status", "success"}, {"version", state.version}});
+    const bool wasHeld = ctx.messageController.mustAgreeToRules(r.userId);
+    ctx.messageController.agreeToRules(r.userId, state.version);
+    r.ok({{"status", "success"}, {"version", state.version}});
 
     // What they may do now, in every session they have.
-    if (wasHeld) ctx.messageController.sendChannelStructureToUser(userId);
+    if (wasHeld) ctx.messageController.sendChannelStructureToUser(r.userId);
 }
 
-void RulesHandler::handleArchive(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_ARCHIVE_RESPONSE)) return;
+void RulesHandler::handleArchive(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_ARCHIVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ARCHIVE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!ctx.messageController.channelExists(channel) || ctx.messageController.parentOf(channel) != 0
-        || ctx.messageController.channelType(channel) != ChannelType::Announcements
-        || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
-        fail("CHANNEL_NOT_FOUND");
-        return;
-    }
+    if (!ctx.messageController.channelOfType(channel, ChannelType::Announcements)
+        || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+        return r.fail(ErrorCode::ChannelNotFound);
 
     // Who may post here.
     const QJsonArray posters = rolesAllowedIn(ctx, channel, CreateAnnouncements);
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_ARCHIVE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messageController.postArchive(channel)},
         {"posters", posters}
     });

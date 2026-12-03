@@ -44,19 +44,10 @@ namespace {
     constexpr int kMaxOffset = 100000;
 
     using synapsys::json::idFrom;
+    using synapsys::json::textIn;
 
     /** @return An instant given as a whole number of milliseconds since 1970, before 2200; nothing for anything else. */
     std::optional<qint64> msFrom(const QJsonValue& v) { return synapsys::json::wholeNumber(v, 0, kLatestMs); }
-
-    /** @return Whether @p channel is a calendar: a channel of that kind, not a thread. */
-    bool isCalendar(ServerContext& ctx, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && ctx.messageController.channelType(channel) == ChannelType::Calendar;
-    }
-
-    bool isSealed(const QJsonValue& v, int max, bool mayBeEmpty) {
-        return v.isString() && (mayBeEmpty || !v.toString().isEmpty()) && v.toString().size() <= max;
-    }
 
     /** @return Where a write's budget is kept: the account's, apart from its messages'. */
     QString writeKey(uint64_t userId) {
@@ -68,22 +59,22 @@ namespace {
      * @param error Set to why, when the request is not one.
      * @return Whether it was one.
      */
-    bool readEvent(ServerContext& ctx, uint64_t actorId, const QJsonObject& o, EventRecord& r, QString* error) {
-        auto fail = [error](const char* why) { *error = QString::fromLatin1(why); return false; };
+    bool readEvent(ServerContext& ctx, uint64_t actorId, const QJsonObject& o, EventRecord& r, ErrorCode* error) {
+        auto fail = [error](ErrorCode why) { *error = why; return false; };
 
-        if (!isSealed(o["title"], events::kMaxSealedTitle, false) || !isSealed(o["content"], events::kMaxSealedContent, true))
-            return fail("INVALID_FORMAT");
+        if (!textIn(o["title"], events::kMaxSealedTitle) || !textIn(o["content"], events::kMaxSealedContent, true))
+            return fail(ErrorCode::InvalidFormat);
         const auto start = msFrom(o["start"]);
         const auto end = msFrom(o["end"]);
         const auto repeat = events::repeatFromKey(o["repeat"].toString());
         if (!start || !end || *end < *start || *end - *start > events::kMaxDurationMs || !o["allDay"].isBool() || !repeat)
-            return fail("INVALID_FORMAT");
+            return fail(ErrorCode::InvalidFormat);
 
         // Until when it repeats: after it starts, or not at all.
         qint64 until = 0;
         if (o.contains("until")) {
             const auto given = msFrom(o["until"]);
-            if (!given || *repeat == events::Repeat::None || *given < *start) return fail("INVALID_FORMAT");
+            if (!given || *repeat == events::Repeat::None || *given < *start) return fail(ErrorCode::InvalidFormat);
             until = *given;
         }
 
@@ -91,14 +82,14 @@ namespace {
         const double colour = o["colour"].toDouble(-1);
         if (!events::isZone(zone) || !o["colour"].isDouble() || colour != std::floor(colour) || colour < 0
             || colour >= lists::kColours)
-            return fail("INVALID_FORMAT");
+            return fail(ErrorCode::InvalidFormat);
 
         // A channel it happens in: one that is there, and that whoever says so can see.
         uint64_t place = 0;
         if (o.contains("placeChannelId")) {
             place = idFrom(o["placeChannelId"]);
             if (place == 0 || !ctx.messageController.channelExists(place) || !ctx.messageController.canView(actorId, place))
-                return fail("PLACE_NOT_FOUND");
+                return fail(ErrorCode::PlaceNotFound);
         }
 
         // And one of its rooms, when it is a voice channel: a permanent one, a temporary one being gone in minutes.
@@ -107,9 +98,9 @@ namespace {
             room = idFrom(o["placeRoomId"]);
             if (room == 0 || place == 0 || !ctx.calls || ctx.messageController.parentOf(place) != 0
                 || ctx.messageController.channelType(place) != ChannelType::Voice)
-                return fail("PLACE_NOT_FOUND");
+                return fail(ErrorCode::PlaceNotFound);
             const auto found = ctx.calls->rooms().room(place, room);
-            if (!found || found->temporary) return fail("PLACE_NOT_FOUND");
+            if (!found || found->temporary) return fail(ErrorCode::PlaceNotFound);
         }
 
         // What it asks whoever answers: a form's shape, or nothing.
@@ -118,7 +109,7 @@ namespace {
             bool ok = false;
             spec = o["spec"].toObject();
             cards::FormSpec::fromJson(spec, &ok);
-            if (!o["spec"].isObject() || !ok) return fail("INVALID_FORMAT");
+            if (!o["spec"].isObject() || !ok) return fail(ErrorCode::InvalidFormat);
             spec = cards::FormSpec::fromJson(spec, nullptr).toJson();
         }
 
@@ -147,7 +138,7 @@ namespace {
     EventAccess accessTo(ServerContext& ctx, uint64_t eventId, uint64_t userId) {
         EventAccess a;
         a.event = ctx.messageController.event(eventId);
-        if (!a.event || !isCalendar(ctx, a.event->info.channelId)) {
+        if (!a.event || !ctx.messageController.channelOfType(a.event->info.channelId, ChannelType::Calendar)) {
             a.event.reset();
             return a;
         }
@@ -172,38 +163,40 @@ namespace {
         none.occurrence = occurrence;
         return none;
     }
+
+    /** @brief The event an edit or a delete names: refused as malformed, over budget, missing or not theirs. */
+    std::optional<EventAccess> changeable(ClientRequest& r, uint64_t eventId) {
+        if (eventId == 0) { r.fail(ErrorCode::InvalidFormat); return std::nullopt; }
+        if (!r.budget(r.ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return std::nullopt;
+        const EventAccess access = accessTo(r.ctx, eventId, r.userId);
+        if (!access.event) { r.fail(ErrorCode::EventNotFound); return std::nullopt; }
+        if (!access.mayChange) { r.fail(ErrorCode::Forbidden); return std::nullopt; }
+        return access;
+    }
+
 }
 
-void EventsHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_LIST_RESPONSE)) return;
+void EventsHandler::handleList(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_LIST_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
 
     // A stretch of time no wider than a month and its edges.
-    const auto from = msFrom(obj["from"]);
-    const auto to = msFrom(obj["to"]);
-    if (channel == 0 || !from || !to || *to <= *from || *to - *from > events::kMaxRangeMs) {
-        fail("INVALID_FORMAT");
-        return;
-    }
+    const auto from = msFrom(r.body["from"]);
+    const auto to = msFrom(r.body["to"]);
+    if (channel == 0 || !from || !to || *to <= *from || *to - *from > events::kMaxRangeMs)
+        return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_LIST_RESPONSE)) return;
-    if (!isCalendar(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
-        fail("CHANNEL_NOT_FOUND");
-        return;
-    }
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    if (!ctx.messageController.channelOfType(channel, ChannelType::Calendar) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+        return r.fail(ErrorCode::ChannelNotFound);
 
     // Only those that do happen in it: a repeating one may have no occurrence there.
     QJsonArray listed;
     std::vector<uint64_t> ids;
     for (const events::EventInfo& e : ctx.messageController.eventsBetween(channel, *from, *to)) {
         if (events::occurrences(e, *from, *to, 1).isEmpty()) continue;
-        listed.append(eventFor(ctx, e, userId));
+        listed.append(eventFor(ctx, e, r.userId));
         ids.push_back(e.id);
     }
 
@@ -212,44 +205,39 @@ void EventsHandler::handleList(const std::string& message, SocketType clientSock
         counts.append(QJsonObject{ {"eventId", QString::number(c.eventId)}, {"occurrence", c.occurrence},
                                    {"going", c.going}, {"maybe", c.maybe}, {"cant", c.cant} });
     QJsonArray mine;
-    for (const auto& r : ctx.messageController.rsvpsBy(userId, ids, *from, *to))
-        mine.append(QJsonObject{ {"eventId", QString::number(r.eventId)}, {"occurrence", r.occurrence}, {"status", r.status} });
+    for (const auto& rsvp : ctx.messageController.rsvpsBy(r.userId, ids, *from, *to))
+        mine.append(QJsonObject{ {"eventId", QString::number(rsvp.eventId)}, {"occurrence", rsvp.occurrence}, {"status", rsvp.status} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_LIST_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"from", *from}, {"to", *to},
         {"events", listed}, {"rsvps", counts}, {"mine", mine}
     });
 }
 
-void EventsHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_GET_RESPONSE)) return;
+void EventsHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_GET_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
-    const auto occurrence = msFrom(obj["occurrence"]);
-    if (eventId == 0 || !occurrence) { fail("INVALID_FORMAT"); return; }
+    const uint64_t eventId = r.named("eventId");
+    const auto occurrence = msFrom(r.body["occurrence"]);
+    if (eventId == 0 || !occurrence) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_GET_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // One answer for an event that is not there and one this account may not see.
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail("EVENT_NOT_FOUND"); return; }
+    const EventAccess access = accessTo(ctx, eventId, r.userId);
+    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) return r.fail(ErrorCode::EventNotFound);
 
     // Who said what, the first so many of each named.
     int total = 0;
     QJsonArray going, maybe, cant;
-    for (const auto& r : ctx.messageController.rsvpsOf(eventId, *occurrence, 0, 3 * events::kMaxNamed, false, &total)) {
-        QJsonArray& into = r.status == QLatin1String("going") ? going : r.status == QLatin1String("maybe") ? maybe : cant;
-        if (into.size() < events::kMaxNamed) into.append(QString::number(r.userId));
+    for (const auto& rsvp : ctx.messageController.rsvpsOf(eventId, *occurrence, 0, 3 * events::kMaxNamed, false, &total)) {
+        QJsonArray& into = rsvp.status == QLatin1String("going") ? going : rsvp.status == QLatin1String("maybe") ? maybe : cant;
+        if (into.size() < events::kMaxNamed) into.append(QString::number(rsvp.userId));
     }
     const auto counts = countsFor(ctx, eventId, *occurrence);
 
     QJsonObject answer{
-        {"status", "success"}, {"event", eventFor(ctx, access.event->info, userId)}, {"content", access.event->content},
+        {"status", "success"}, {"event", eventFor(ctx, access.event->info, r.userId)}, {"content", access.event->content},
         {"occurrence", *occurrence}, {"going", going}, {"maybe", maybe}, {"cant", cant},
         {"counts", QJsonObject{ {"going", counts.going}, {"maybe", counts.maybe}, {"cant", counts.cant} }},
         {"mayReadAnswers", access.mayChange}
@@ -257,128 +245,97 @@ void EventsHandler::handleGet(const std::string& message, SocketType clientSocke
     if (access.event->info.threadId != 0)
         if (const auto thread = ctx.messageController.thread(access.event->info.threadId))
             answer["threadReplies"] = thread->messageCount;
-    for (const auto& r : ctx.messageController.rsvpsBy(userId, { eventId }, *occurrence, *occurrence + 1))
-        if (r.occurrence == *occurrence) answer["mine"] = QJsonObject{ {"status", r.status}, {"answers", r.answers} };
+    for (const auto& rsvp : ctx.messageController.rsvpsBy(r.userId, { eventId }, *occurrence, *occurrence + 1))
+        if (rsvp.occurrence == *occurrence) answer["mine"] = QJsonObject{ {"status", rsvp.status}, {"answers", rsvp.answers} };
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_GET_RESPONSE, 0, answer);
+    r.ok(answer);
 }
 
-void EventsHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_CREATE_RESPONSE)) return;
+void EventsHandler::handleCreate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_CREATE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail(QStringLiteral("INVALID_FORMAT")); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_CREATE_RESPONSE)) return;
-    const quint64 perms = isCalendar(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail(QStringLiteral("CHANNEL_NOT_FOUND")); return; }
-    if (!hasPermission(perms, CreateEvents)) { fail(QStringLiteral("FORBIDDEN")); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Calendar) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, CreateEvents)) return r.fail(ErrorCode::Forbidden);
 
     EventRecord record;
-    QString error;
-    if (!readEvent(ctx, userId, obj, record, &error)) { fail(error); return; }
+    ErrorCode error{};
+    if (!readEvent(ctx, r.userId, r.body, record, &error)) return r.fail(error);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     record.info.channelId = channel;
-    record.info.organizerId = userId;
+    record.info.organizerId = r.userId;
     record.info.createdAtMs = now;
     record.info.updatedAtMs = now;
 
     const uint64_t id = ctx.messageController.createEvent(record);
-    if (id == 0) { fail(QStringLiteral("EVENT_LIMIT")); return; }
+    if (id == 0) return r.fail(ErrorCode::EventLimit);
     record.info.id = id;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_CREATE_RESPONSE, 0,
-                            {{"status", "success"}, {"channelId", QString::number(channel)}, {"eventId", QString::number(id)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"eventId", QString::number(id)}});
     ctx.messageController.broadcastEvent(record.info);
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 }
 
-void EventsHandler::handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_EDIT_RESPONSE)) return;
+void EventsHandler::handleEdit(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_EDIT_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
-    if (eventId == 0) { fail(QStringLiteral("INVALID_FORMAT")); return; }
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_EDIT_RESPONSE)) return;
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
-    if (!access.mayChange) { fail(QStringLiteral("FORBIDDEN")); return; }
+    const uint64_t eventId = r.named("eventId");
+    const auto access = changeable(r, eventId);
+    if (!access) return;
 
     // Who organised it and when stay; everything else is as now said.
-    EventRecord record = *access.event;
-    QString error;
-    if (!readEvent(ctx, userId, obj, record, &error)) { fail(error); return; }
+    EventRecord record = *access->event;
+    ErrorCode error{};
+    if (!readEvent(ctx, r.userId, r.body, record, &error)) return r.fail(error);
     record.info.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-    if (!ctx.messageController.editEvent(record)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
+    if (!ctx.messageController.editEvent(record)) return r.fail(ErrorCode::EventNotFound);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_EDIT_RESPONSE, 0, {{"status", "success"}, {"eventId", QString::number(eventId)}});
+    r.ok({{"status", "success"}, {"eventId", QString::number(eventId)}});
     ctx.messageController.broadcastEvent(record.info);
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
     // Somebody else's, changed by whoever manages events, is something to account for.
-    if (record.info.organizerId != userId)
-        recordAudit(ctx, userId, audit::EventEdit, AuditTarget::Channel, record.info.channelId,
+    if (record.info.organizerId != r.userId)
+        recordAudit(ctx, r.userId, audit::EventEdit, AuditTarget::Channel, record.info.channelId,
                     { {"name", ctx.messageController.itemName(record.info.channelId, false)} });
 }
 
-void EventsHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_DELETE_RESPONSE)) return;
+void EventsHandler::handleDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_DELETE_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
-    if (eventId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t eventId = r.named("eventId");
+    const auto access = changeable(r, eventId);
+    if (!access) return;
+    if (!ctx.messageController.removeEvent(eventId)) return r.fail(ErrorCode::EventNotFound);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_DELETE_RESPONSE)) return;
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
-    if (!ctx.messageController.removeEvent(eventId)) { fail("EVENT_NOT_FOUND"); return; }
-
-    const uint64_t channel = access.event->info.channelId;
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_DELETE_RESPONSE, 0, {{"status", "success"}, {"eventId", QString::number(eventId)}});
+    const uint64_t channel = access->event->info.channelId;
+    r.ok({{"status", "success"}, {"eventId", QString::number(eventId)}});
     ctx.messageController.broadcastEvents(channel, QStringLiteral("deleted"), QJsonObject{ {"eventId", QString::number(eventId)} });
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
-    if (access.event->info.organizerId != userId)
-        recordAudit(ctx, userId, audit::EventDelete, AuditTarget::Channel, channel,
+    if (access->event->info.organizerId != r.userId)
+        recordAudit(ctx, r.userId, audit::EventDelete, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
-void EventsHandler::handleRsvp(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_RSVP_RESPONSE)) return;
+void EventsHandler::handleRsvp(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_RSVP_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
-    const auto occurrence = msFrom(obj["occurrence"]);
-    const QString status = obj["status"].toString();
-    if (eventId == 0 || !occurrence || !obj["status"].isString() || (!status.isEmpty() && !events::rsvpFromKey(status))
-        || (obj.contains("answers") && !obj["answers"].isArray())) {
-        fail(QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const uint64_t eventId = r.named("eventId");
+    const auto occurrence = msFrom(r.body["occurrence"]);
+    const QString status = r.body["status"].toString();
+    if (eventId == 0 || !occurrence || !r.body["status"].isString() || (!status.isEmpty() && !events::rsvpFromKey(status))
+        || (r.body.contains("answers") && !r.body["answers"].isArray()))
+        return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_RSVP_RESPONSE)) return;
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
-    if (!hasPermission(access.perms, SendMessages)) { fail(QStringLiteral("FORBIDDEN")); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
+    const EventAccess access = accessTo(ctx, eventId, r.userId);
+    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) return r.fail(ErrorCode::EventNotFound);
+    if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
     // An answer is a row per occurrence, with its form answers. A repeating
     // event takes them for its last kMaxOccurrences occurrences and up to a
@@ -388,102 +345,85 @@ void EventsHandler::handleRsvp(const std::string& message, SocketType clientSock
     if (!status.isEmpty() && info.repeat != events::Repeat::None) {
         static constexpr qint64 kYearMs = 366ll * 24 * 3600 * 1000;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (*occurrence > now + kYearMs) {
-            fail(QStringLiteral("TOO_SOON"));
-            return;
-        }
+        if (*occurrence > now + kYearMs) return r.fail(ErrorCode::TooSoon);
         if (*occurrence < now && events::occurrences(info, *occurrence + 1, now, events::kMaxOccurrences + 1).size()
-                                     > events::kMaxOccurrences) {
-            fail(QStringLiteral("EVENT_NOT_FOUND"));
-            return;
-        }
+                                     > events::kMaxOccurrences)
+            return r.fail(ErrorCode::EventNotFound);
     }
 
     // Answers go with going or maybe, and fit what the event asks; nothing goes with not going.
-    const QJsonArray answers = obj["answers"].toArray();
+    const QJsonArray answers = r.body["answers"].toArray();
     const bool coming = status == QLatin1String("going") || status == QLatin1String("maybe");
-    if (!coming && !answers.isEmpty()) { fail(QStringLiteral("INVALID_FORMAT")); return; }
+    if (!coming && !answers.isEmpty()) return r.fail(ErrorCode::InvalidFormat);
     if (coming && !access.event->info.spec.isEmpty()) {
         const cards::FormSpec spec = cards::FormSpec::fromJson(access.event->info.spec, nullptr);
         QString why;
-        if (!cards::checkResponse(spec, answers, &why)) { fail(why); return; }
+        if (!cards::checkResponse(spec, answers, &why)) return r.fail(why);
     } else if (!answers.isEmpty()) {
-        fail(QStringLiteral("INVALID_FORMAT"));
-        return;
+        return r.fail(ErrorCode::InvalidFormat);
     }
 
     const uint64_t channel = access.event->info.channelId;
-    ctx.messageController.setRsvp(eventId, channel, *occurrence, userId, status, answers);
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_RSVP_RESPONSE, 0,
-                            {{"status", "success"}, {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}});
+    ctx.messageController.setRsvp(eventId, channel, *occurrence, r.userId, status, answers);
+    r.ok({{"status", "success"}, {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}});
 
     const auto counts = countsFor(ctx, eventId, *occurrence);
     ctx.messageController.broadcastEvents(channel, QStringLiteral("rsvp"), QJsonObject{
         {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}, {"going", counts.going}, {"maybe", counts.maybe},
-        {"cant", counts.cant}, {"userId", QString::number(userId)}, {"status", status} });
+        {"cant", counts.cant}, {"userId", QString::number(r.userId)}, {"status", status} });
 }
 
-void EventsHandler::handleAnswers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_ANSWERS_RESPONSE)) return;
+void EventsHandler::handleAnswers(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_ANSWERS_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
-    const auto occurrence = msFrom(obj["occurrence"]);
-    const int offset = obj["offset"].toInt(0);
-    if (eventId == 0 || !occurrence || offset < 0 || offset > kMaxOffset) { fail("INVALID_FORMAT"); return; }
+    const uint64_t eventId = r.named("eventId");
+    const auto occurrence = msFrom(r.body["occurrence"]);
+    const int offset = r.body["offset"].toInt(0);
+    if (eventId == 0 || !occurrence || offset < 0 || offset > kMaxOffset) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_EVENT_ANSWERS_RESPONSE)) return;
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail("EVENT_NOT_FOUND"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    const EventAccess access = accessTo(ctx, eventId, r.userId);
+    if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) return r.fail(ErrorCode::EventNotFound);
+    if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
     int total = 0;
     QJsonArray responses;
-    for (const auto& r : ctx.messageController.rsvpsOf(eventId, *occurrence, offset, events::kAnswersPage, true, &total))
-        responses.append(QJsonObject{ {"userId", QString::number(r.userId)}, {"status", r.status}, {"answers", r.answers},
-                                      {"at", r.atMs} });
+    for (const auto& rsvp : ctx.messageController.rsvpsOf(eventId, *occurrence, offset, events::kAnswersPage, true, &total))
+        responses.append(QJsonObject{ {"userId", QString::number(rsvp.userId)}, {"status", rsvp.status}, {"answers", rsvp.answers},
+                                      {"at", rsvp.atMs} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_ANSWERS_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}, {"offset", offset},
         {"responses", responses}, {"total", total}
     });
 }
 
-void EventsHandler::handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
+void EventsHandler::handleThread(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t eventId = idFrom(obj["eventId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_THREAD_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
-    };
+    const uint64_t eventId = r.named("eventId");
 
-    const QString name = cleanName(obj["name"].toString());
-    if (eventId == 0 || name.isEmpty() || name.size() > kThreadNameMax) { fail("INVALID_FORMAT"); return; }
+    const QString name = cleanName(r.body["name"].toString());
+    if (eventId == 0 || name.isEmpty() || name.size() > kThreadNameMax) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
-    const EventAccess access = accessTo(ctx, eventId, userId);
-    if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
+    const EventAccess access = accessTo(ctx, eventId, r.userId);
+    if (!access.event) return r.fail(ErrorCode::EventNotFound);
 
     // One that has started is read by everyone who sees the calendar; the first is started by whoever may write in it.
     uint64_t threadId = access.event->info.threadId;
     if (threadId == 0) {
-        if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-        if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
+        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
-        switch (ctx.messageController.eventThread(eventId, name, userId, &threadId)) {
-            case MessageController::EventThreadResult::TooMany:  fail("THREAD_LIMIT");    return;
-            case MessageController::EventThreadResult::NotFound: fail("EVENT_NOT_FOUND"); return;
+        switch (ctx.messageController.eventThread(eventId, name, r.userId, &threadId)) {
+            case MessageController::EventThreadResult::TooMany:  return r.fail(ErrorCode::ThreadLimit);
+            case MessageController::EventThreadResult::NotFound: return r.fail(ErrorCode::EventNotFound);
             case MessageController::EventThreadResult::Done:     break;
         }
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_THREAD_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"eventId", QString::number(eventId)}, {"threadId", QString::number(threadId)}
     });
 }

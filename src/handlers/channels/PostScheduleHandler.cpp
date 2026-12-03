@@ -39,19 +39,13 @@ namespace {
     /** @brief The most posts waiting in one channel that one author has: the rest of its places are for others. */
     constexpr int kMaxScheduledPerAuthor = 5;
 
-    /** @return Whether @p channel is an announcements channel at the top, not a thread of one. */
-    bool isAnnouncements(ServerContext& ctx, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && ctx.messageController.channelType(channel) == ChannelType::Announcements;
-    }
-
     /** @return Why @p userId may not post in @p channel now; empty when they may. */
     QString postRefusal(ServerContext& ctx, uint64_t userId, uint64_t channel) {
-        const quint64 perms = isAnnouncements(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-        if (!hasPermission(perms, ViewChannel)) return QStringLiteral("CHANNEL_NOT_FOUND");
-        if (ctx.messageController.mustAgreeToRules(userId)) return QStringLiteral("RULES_NOT_AGREED");
+        const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+        if (!hasPermission(perms, ViewChannel)) return text(ErrorCode::ChannelNotFound);
+        if (ctx.messageController.mustAgreeToRules(userId)) return text(ErrorCode::RulesNotAgreed);
         if (const QString refused = interactionRefusal(ctx, userId, QString::number(channel)); !refused.isEmpty()) return refused;
-        if (!hasPermission(perms, CreateAnnouncements)) return QStringLiteral("FORBIDDEN");
+        if (!hasPermission(perms, CreateAnnouncements)) return text(ErrorCode::Forbidden);
         return {};
     }
 
@@ -103,7 +97,7 @@ namespace {
         };
 
         const User author = ctx.userDatabase.getUsersByIds(QSet<uint64_t>{ post->authorId }).value(post->authorId);
-        if (author.userId() == 0) { failed(QStringLiteral("FORBIDDEN")); return; }
+        if (author.userId() == 0) { failed(text(ErrorCode::Forbidden)); return; }
         if (const QString refused = postRefusal(ctx, post->authorId, channel); !refused.isEmpty()) { failed(refused); return; }
 
         // The roles it pings, as the author may ping now.
@@ -123,7 +117,7 @@ namespace {
         msg.setMentionRoles(mentionRoles);
 
         uint64_t made = 0;
-        if (!ctx.messageController.publishPost(msg, id, &made)) { failed(QStringLiteral("ACTION_FAILED")); return; }
+        if (!ctx.messageController.publishPost(msg, id, &made)) { failed(text(ErrorCode::ActionFailed)); return; }
         if (post->confirm) ctx.messageController.createPostAck(made, channel, post->authorId);
         ctx.messageController.announceScheduled(channel);
         if (ctx.reflexes) ctx.reflexes->postPublished(post->authorId, channel, made, post->content);
@@ -139,64 +133,56 @@ void scheduleWaitingPosts(ServerContext& ctx) {
     for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(0)) scheduleOne(ctx, post);
 }
 
-void PostScheduleHandler::handleSchedule(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_SCHEDULE_RESPONSE)) return;
-
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    auto fail = [&](const QString& error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULE_RESPONSE, 1, {{"error", error}});
-    };
+void PostScheduleHandler::handleSchedule(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Each copy whole, one per channel, the first and at most kMaxAlsoPostIn more.
-    const QJsonArray given = obj["posts"].toArray();
-    if (!obj["posts"].isArray() || given.isEmpty() || given.size() > 1 + posts::kMaxAlsoPostIn) { fail("INVALID_FORMAT"); return; }
+    const QJsonArray given = r.body["posts"].toArray();
+    if (!r.body["posts"].isArray() || given.isEmpty() || given.size() > 1 + posts::kMaxAlsoPostIn) return r.fail(ErrorCode::InvalidFormat);
     std::vector<Copy> copies;
     QSet<uint64_t> channels;
     for (const QJsonValue& v : given) {
         const auto copy = copyFrom(v);
-        if (!copy || channels.contains(copy->channel)) { fail("INVALID_FORMAT"); return; }
+        if (!copy || channels.contains(copy->channel)) return r.fail(ErrorCode::InvalidFormat);
         channels.insert(copy->channel);
         copies.push_back(*copy);
     }
 
     // A minute from now at the soonest, a year at the latest.
-    const qint64 at = obj["publishAt"].toInteger(0);
-    if (at < nowMs() + posts::kMinScheduleAheadMs || at > nowMs() + posts::kMaxScheduleAheadMs) { fail("INVALID_TIME"); return; }
+    const qint64 at = r.body["publishAt"].toInteger(0);
+    if (at < nowMs() + posts::kMinScheduleAheadMs || at > nowMs() + posts::kMaxScheduleAheadMs) return r.fail(ErrorCode::InvalidTime);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
     for (const Copy& c : copies)
-        if (const QString refused = postRefusal(ctx, userId, c.channel); !refused.isEmpty()) { fail(refused); return; }
+        if (const QString refused = postRefusal(ctx, r.userId, c.channel); !refused.isEmpty()) return r.fail(refused);
 
     // A change: its author's own, to the same channels, with no files it did not have.
-    uint64_t groupId = idFrom(obj["groupId"]);
+    uint64_t groupId = idFrom(r.body["groupId"]);
     std::vector<posts::ScheduledPost> before;
-    if (obj.contains("groupId")) {
+    if (r.body.contains("groupId")) {
         before = groupId != 0 ? ctx.messageController.scheduledGroup(groupId) : before;
-        if (before.empty()) { fail("SCHEDULE_NOT_FOUND"); return; }
-        if (before.front().authorId != userId) { fail("FORBIDDEN"); return; }
+        if (before.empty()) return r.fail(ErrorCode::ScheduleNotFound);
+        if (before.front().authorId != r.userId) return r.fail(ErrorCode::Forbidden);
         QSet<uint64_t> had;
         for (const auto& b : before) had.insert(b.channelId);
-        if (had != channels) { fail("INVALID_FORMAT"); return; }
+        if (had != channels) return r.fail(ErrorCode::InvalidFormat);
         for (const Copy& c : copies)
             for (const auto& b : before)
                 if (b.channelId == c.channel)
                     for (const QString& a : c.attachments)
-                        if (!b.attachments.contains(a)) { fail("ATTACHMENT_INVALID"); return; }
+                        if (!b.attachments.contains(a)) return r.fail(ErrorCode::AttachmentInvalid);
     } else {
         QVector<QString> uploads;
         for (const Copy& c : copies) for (const QString& a : c.attachments) uploads << a;
-        if (!ctx.messageController.attachments().areUnsentChannelUploads(uploads, userId)) { fail("ATTACHMENT_INVALID"); return; }
+        if (!ctx.messageController.attachments().areUnsentChannelUploads(uploads, r.userId)) return r.fail(ErrorCode::AttachmentInvalid);
     }
 
     // So many in a channel, and so many of them one author's: one announcer cannot take every place.
     for (const Copy& c : copies) {
         if (ctx.messageController.scheduledCount(c.channel, groupId) >= posts::kMaxScheduledPerChannel
-            || ctx.messageController.scheduledCount(c.channel, groupId, userId) >= kMaxScheduledPerAuthor) {
-            fail("SCHEDULE_LIMIT");
-            return;
-        }
+            || ctx.messageController.scheduledCount(c.channel, groupId, r.userId) >= kMaxScheduledPerAuthor)
+            return r.fail(ErrorCode::ScheduleLimit);
     }
 
     // Kept, each copy's cover held for it from now on, and set to go.
@@ -206,7 +192,7 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
         posts::ScheduledPost post;
         post.groupId = groupId;
         post.channelId = c.channel;
-        post.authorId = userId;
+        post.authorId = r.userId;
         post.publishAtMs = at;
         post.content = c.content;
         post.attachments = c.attachments;
@@ -219,20 +205,19 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
             post.id = old->id;
             QVector<QString> dropped;
             for (const QString& a : old->attachments) if (!c.attachments.contains(a)) dropped << a;
-            if (!dropped.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropped, userId, post.id);
+            if (!dropped.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropped, r.userId, post.id);
         } else {
             post.id = generateSnowflake();
-            if (!ctx.messageController.attachments().bindToMessage(QVector<QString>(c.attachments.begin(), c.attachments.end()), userId, post.id)) {
+            if (!ctx.messageController.attachments().bindToMessage(QVector<QString>(c.attachments.begin(), c.attachments.end()), r.userId, post.id)) {
                 for (const auto& k : kept) {
                     ctx.messageController.removeScheduledPost(k.id);
                     ctx.messageController.attachments().removeForMessages({ k.id });
                 }
-                fail("ATTACHMENT_INVALID");
-                return;
+                return r.fail(ErrorCode::AttachmentInvalid);
             }
         }
         // A change lands only on a post still waiting; one sent or cancelled meanwhile is not made again.
-        if (!ctx.messageController.saveScheduledPost(post, old != before.end())) { fail("SCHEDULE_NOT_FOUND"); return; }
+        if (!ctx.messageController.saveScheduledPost(post, old != before.end())) return r.fail(ErrorCode::ScheduleNotFound);
         kept.push_back(post);
     }
     for (const auto& post : kept) {
@@ -240,34 +225,29 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
         ctx.messageController.announceScheduled(post.channelId);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULE_RESPONSE, 0, {{"status", "success"}, {"groupId", QString::number(groupId)}});
+    r.ok({{"status", "success"}, {"groupId", QString::number(groupId)}});
 }
 
-void PostScheduleHandler::handleScheduled(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_SCHEDULED_RESPONSE)) return;
+void PostScheduleHandler::handleScheduled(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULED_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULED_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const quint64 perms = isAnnouncements(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Every copy of one, for its author to change: each sealed under its own channel's key.
-    if (obj.contains("groupId")) {
-        const uint64_t groupId = idFrom(obj["groupId"]);
+    if (r.body.contains("groupId")) {
+        const uint64_t groupId = idFrom(r.body["groupId"]);
         const auto group = groupId != 0 ? ctx.messageController.scheduledGroup(groupId) : std::vector<posts::ScheduledPost>();
         const bool here = std::any_of(group.begin(), group.end(), [channel](const auto& p) { return p.channelId == channel; });
-        if (!here || group.front().authorId != userId) { fail("SCHEDULE_NOT_FOUND"); return; }
+        if (!here || group.front().authorId != r.userId) return r.fail(ErrorCode::ScheduleNotFound);
         QJsonArray copies;
         for (const auto& post : group) copies.append(post.toJson());
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULED_RESPONSE, 0, {
+        r.ok({
             {"status", "success"}, {"channelId", QString::number(channel)}, {"groupId", QString::number(groupId)}, {"posts", copies}
         });
         return;
@@ -277,53 +257,48 @@ void PostScheduleHandler::handleScheduled(const std::string& message, SocketType
     const bool manager = hasPermission(perms, ManageAnnouncements);
     QJsonArray out;
     for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(channel)) {
-        if (post.authorId != userId && !manager) continue;
+        if (post.authorId != r.userId && !manager) continue;
         QJsonArray copies;
         // Only the channels they see: the ids of private ones are not theirs to learn.
         for (const auto& other : ctx.messageController.scheduledGroup(post.groupId))
-            if (ctx.messageController.canView(userId, other.channelId)) copies.append(QString::number(other.channelId));
+            if (ctx.messageController.canView(r.userId, other.channelId)) copies.append(QString::number(other.channelId));
         QJsonObject o = post.toJson();
         o["channels"] = copies;
         out.append(o);
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULED_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"posts", out}
     });
 }
 
-void PostScheduleHandler::handleCancel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE)) return;
+void PostScheduleHandler::handleCancel(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t groupId = idFrom(obj["groupId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 1, {{"groupId", QString::number(groupId)}, {"error", error}});
-    };
-    if (groupId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t groupId = r.named("groupId");
+    if (groupId == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
     // Its author; or whoever manages posts in every channel it goes to, over an author they outrank.
     const auto group = ctx.messageController.scheduledGroup(groupId);
-    if (group.empty()) { fail("SCHEDULE_NOT_FOUND"); return; }
+    if (group.empty()) return r.fail(ErrorCode::ScheduleNotFound);
     const uint64_t author = group.front().authorId;
-    bool sees = true, manages = mayModerateAuthor(ctx, userId, author);
+    bool sees = true, manages = mayModerateAuthor(ctx, r.userId, author);
     for (const auto& post : group) {
-        const quint64 perms = isAnnouncements(ctx, post.channelId) ? channelPermissions(ctx, userId, QString::number(post.channelId)) : 0;
+        const quint64 perms = ctx.messageController.channelOfType(post.channelId, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(post.channelId)) : 0;
         sees = sees && hasPermission(perms, ViewChannel);
         manages = manages && hasPermission(perms, ManageAnnouncements);
     }
-    if (author != userId && !sees) { fail("SCHEDULE_NOT_FOUND"); return; }
-    if (author != userId && !manages) { fail("FORBIDDEN"); return; }
+    if (author != r.userId && !sees) return r.fail(ErrorCode::ScheduleNotFound);
+    if (author != r.userId && !manages) return r.fail(ErrorCode::Forbidden);
 
     for (const auto& post : group) ctx.services.scheduler.cancel(jobKey(post.id));
     ctx.messageController.cancelScheduledGroup(groupId);
     for (const auto& post : group) ctx.messageController.announceScheduled(post.channelId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 0, {{"status", "success"}, {"groupId", QString::number(groupId)}});
-    if (author != userId)
-        recordAudit(ctx, userId, audit::MessagePostScheduleCancel, AuditTarget::Channel, group.front().channelId,
+    r.ok({{"status", "success"}, {"groupId", QString::number(groupId)}});
+    if (author != r.userId)
+        recordAudit(ctx, r.userId, audit::MessagePostScheduleCancel, AuditTarget::Channel, group.front().channelId,
                     { {"name", ctx.messageController.itemName(group.front().channelId, false)}, {"copies", static_cast<int>(group.size())} });
 }
 }

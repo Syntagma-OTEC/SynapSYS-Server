@@ -632,7 +632,7 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
 
     // Its handler, by its row.
     if (route)
-        return route->spec->run(route->owner, Request{ magic, route->spec->response, messageStr, socket, client, secureLayer.get(), peerIp });
+        return route->spec->run(route->owner, Request{ context, magic, route->spec->response, messageStr, socket, client, secureLayer.get(), peerIp });
 
     if (++unknownMagics_ > kMaxUnknownMagics) {
         if (mayWarn())

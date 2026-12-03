@@ -31,16 +31,16 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief A page of a media channel's items, newest first, perhaps of one kind. */
-        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleList(ClientRequest& r);
 
         /** @brief A media channel's albums: what each is called and holds, by count. */
-        void handleAlbums(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAlbums(ClientRequest& r);
 
         /** @brief One album, and its items as messages. */
-        void handleAlbum(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAlbum(ClientRequest& r);
 
         /** @brief Makes, changes or deletes an album. */
-        void handleAlbumEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAlbumEdit(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A media channel, a kind and an item; an album.

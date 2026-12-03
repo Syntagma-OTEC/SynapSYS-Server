@@ -26,16 +26,16 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief The rules, and where the asker stands with them. */
-        void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleGet(ClientRequest& r);
 
         /** @brief Saves a new version of the rules. */
-        void handleSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSave(ClientRequest& r);
 
         /** @brief Agrees to the current version. */
-        void handleAgree(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAgree(ClientRequest& r);
 
         /** @brief An announcements channel's posts per month. */
-        void handleArchive(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleArchive(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Nothing, a version, or a channel id.

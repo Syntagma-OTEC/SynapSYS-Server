@@ -24,16 +24,7 @@ using ListResult = MessageController::ListResult;
 
 namespace {
     using synapsys::json::idFrom;
-
-    /** @return Whether @p channel is a list: a channel of that kind, not a thread. */
-    bool isList(ServerContext& ctx, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && ctx.messageController.channelType(channel) == ChannelType::List;
-    }
-
-    bool isSealed(const QJsonValue& v, int max) {
-        return v.isString() && !v.toString().isEmpty() && v.toString().size() <= max;
-    }
+    using synapsys::json::textIn;
 
     /** @return Which checklist entries are done, if @p v is a list of at most as many as an item has; nothing otherwise. */
     std::optional<QVector<bool>> checksFrom(const QJsonValue& v) {
@@ -66,18 +57,18 @@ namespace {
     }
 
     /** @return The error a refused change answers with. */
-    const char* errorFor(ListResult result) {
+    ErrorCode errorFor(ListResult result) {
         switch (result) {
             case ListResult::Done:            break;
-            case ListResult::NotFound:        return "ITEM_NOT_FOUND";
-            case ListResult::ColumnInvalid:   return "COLUMN_NOT_FOUND";
-            case ListResult::LabelInvalid:    return "LABEL_NOT_FOUND";
-            case ListResult::AssigneeInvalid: return "ASSIGNEE_INVALID";
-            case ListResult::IndexInvalid:    return "INVALID_FORMAT";
-            case ListResult::TooMany:         return "ITEM_LIMIT";
-            case ListResult::DueRequired:     return "DUE_REQUIRED";
+            case ListResult::NotFound:        return ErrorCode::ItemNotFound;
+            case ListResult::ColumnInvalid:   return ErrorCode::ColumnNotFound;
+            case ListResult::LabelInvalid:    return ErrorCode::LabelNotFound;
+            case ListResult::AssigneeInvalid: return ErrorCode::AssigneeInvalid;
+            case ListResult::IndexInvalid:    return ErrorCode::InvalidFormat;
+            case ListResult::TooMany:         return ErrorCode::ItemLimit;
+            case ListResult::DueRequired:     return ErrorCode::DueRequired;
         }
-        return "INVALID_FORMAT";
+        return ErrorCode::InvalidFormat;
     }
 
     /** @return Where a write's budget is kept: the account's, apart from its messages'. */
@@ -95,14 +86,13 @@ namespace {
     ItemAccess accessTo(ServerContext& ctx, uint64_t itemId, uint64_t userId) {
         ItemAccess a;
         a.item = ctx.messageController.listItem(itemId, false, userId);
-        if (!a.item || !isList(ctx, a.item->channelId)) {
+        if (!a.item || !ctx.messageController.channelOfType(a.item->channelId, ChannelType::List)) {
             a.item.reset();
             return a;
         }
         a.perms = channelPermissions(ctx, userId, QString::number(a.item->channelId));
 
-        // Its maker or the one it is assigned to, while they write here; or whoever manages list items
-        // here and outranks its maker.
+        // Its maker or assignee, while they write here; or whoever manages list items here and outranks its maker.
         const bool own = a.item->info.createdBy == userId || a.item->info.assignee == userId;
         const bool writes = hasPermission(a.perms, CreateListItems) || hasPermission(a.perms, SendMessages);
         const bool manages = hasPermission(a.perms, ManageListItems) && mayModerateAuthor(ctx, userId, a.item->info.createdBy);
@@ -111,29 +101,22 @@ namespace {
     }
 }
 
-void ListsHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_GET_RESPONSE)) return;
+void ListsHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_GET_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_GET_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!isList(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
-        fail("CHANNEL_NOT_FOUND");
-        return;
-    }
+    if (!ctx.messageController.channelOfType(channel, ChannelType::List) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+        return r.fail(ErrorCode::ChannelNotFound);
 
     const auto settings = ctx.messageController.listSettings(channel);
     QJsonArray items;
-    for (const lists::ItemInfo& i : ctx.messageController.listItems(channel, userId)) items.append(i.toJson());
+    for (const lists::ItemInfo& i : ctx.messageController.listItems(channel, r.userId)) items.append(i.toJson());
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_GET_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)},
         {"settings", settings ? settings->content : QString()},
         {"columnIds", QJsonArray::fromStringList(ctx.messageController.listColumns(channel))},
@@ -142,73 +125,59 @@ void ListsHandler::handleGet(const std::string& message, SocketType clientSocket
     });
 }
 
-void ListsHandler::handleItem(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_ITEM_RESPONSE)) return;
+void ListsHandler::handleItem(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_ITEM_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
-    if (itemId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t itemId = r.named("itemId");
+    if (itemId == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_ITEM_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // One answer for an item that is not there and one this account may not see.
-    const auto item = ctx.messageController.listItem(itemId, true, userId);
-    if (!item || !isList(ctx, item->channelId)
-        || !hasChannelPermission(ctx, userId, QString::number(item->channelId), ViewChannel)) {
-        fail("ITEM_NOT_FOUND");
-        return;
-    }
+    const auto item = ctx.messageController.listItem(itemId, true, r.userId);
+    if (!item || !ctx.messageController.channelOfType(item->channelId, ChannelType::List)
+        || !hasChannelPermission(ctx, r.userId, QString::number(item->channelId), ViewChannel))
+        return r.fail(ErrorCode::ItemNotFound);
 
     QJsonArray activity;
     for (const lists::Activity& a : item->activity) activity.append(a.toJson());
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_ITEM_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(item->channelId)}, {"item", item->info.toJson()},
         {"content", item->content}, {"activity", activity}
     });
 }
 
-void ListsHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_CREATE_RESPONSE)) return;
+void ListsHandler::handleCreate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_CREATE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
 
     // No column given: the list's first, wherever that is now.
-    const QString column = obj["column"].toString().isEmpty() && channel != 0 && isList(ctx, channel)
-                         ? ctx.messageController.listColumns(channel).value(0) : obj["column"].toString();
-    const auto checks = checksFrom(obj["checks"]);
-    const auto label = obj.contains("label") ? labelFrom(obj["label"]) : std::optional<QString>(QString());
-    const auto assignee = obj.contains("assignee") ? assigneeFrom(ctx, obj["assignee"]) : std::optional<uint64_t>(0);
-    const QString due = obj["due"].toString();
-    const int repeat = obj["repeat"].toInt(lists::NoRepeat);
-    if (repeat < lists::NoRepeat || repeat >= lists::kRepeats) { fail("INVALID_FORMAT"); return; }
-    if (repeat != lists::NoRepeat && due.isEmpty()) { fail("DUE_REQUIRED"); return; }
+    const QString column = r.body["column"].toString().isEmpty() && channel != 0 && ctx.messageController.channelOfType(channel, ChannelType::List)
+                         ? ctx.messageController.listColumns(channel).value(0) : r.body["column"].toString();
+    const auto checks = checksFrom(r.body["checks"]);
+    const auto label = r.body.contains("label") ? labelFrom(r.body["label"]) : std::optional<QString>(QString());
+    const auto assignee = r.body.contains("assignee") ? assigneeFrom(ctx, r.body["assignee"]) : std::optional<uint64_t>(0);
+    const QString due = r.body["due"].toString();
+    const int repeat = r.body["repeat"].toInt(lists::NoRepeat);
+    if (repeat < lists::NoRepeat || repeat >= lists::kRepeats) return r.fail(ErrorCode::InvalidFormat);
+    if (repeat != lists::NoRepeat && due.isEmpty()) return r.fail(ErrorCode::DueRequired);
     if (channel == 0 || !lists::isId(column) || !checks || !label || !lists::isDue(due)
-        || !isSealed(obj["title"], lists::kMaxSealedTitleChars) || !isSealed(obj["content"], lists::kMaxSealedContentChars)) {
-        fail("INVALID_FORMAT");
-        return;
-    }
-    if (!assignee) { fail("ASSIGNEE_INVALID"); return; }
+        || !textIn(r.body["title"], lists::kMaxSealedTitleChars) || !textIn(r.body["content"], lists::kMaxSealedContentChars))
+        return r.fail(ErrorCode::InvalidFormat);
+    if (!assignee) return r.fail(ErrorCode::AssigneeInvalid);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CREATE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreateListItems)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!hasPermission(perms, CreateListItems)) return r.fail(ErrorCode::Forbidden);
 
     lists::ItemInfo item;
     item.column = column;
-    item.title = obj["title"].toString();
+    item.title = r.body["title"].toString();
     item.checks = *checks;
     item.label = *label;
     item.assignee = *assignee;
@@ -216,308 +185,265 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     item.repeat = repeat;
 
     uint64_t itemId = 0;
-    const ListResult result = ctx.messageController.createListItem(channel, item, obj["content"].toString(), userId, &itemId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.createListItem(channel, item, r.body["content"].toString(), r.userId, &itemId);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_CREATE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"itemId", QString::number(itemId)}
     });
 
     // Added by hand: what reflexes listen for. One a reflex adds sets nothing off.
-    if (ctx.reflexes) ctx.reflexes->listItem(model::reflex::Trigger::ListItemAdded, userId, channel, itemId, column);
+    if (ctx.reflexes) ctx.reflexes->listItem(model::reflex::Trigger::ListItemAdded, r.userId, channel, itemId, column);
 }
 
-void ListsHandler::handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_EDIT_RESPONSE)) return;
+void ListsHandler::handleEdit(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_EDIT_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
-    if (itemId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t itemId = r.named("itemId");
+    if (itemId == 0) return r.fail(ErrorCode::InvalidFormat);
 
     // Only what is given changes; what is given must be whole and well formed.
     services::MessageDatabase::ListEdit edit;
     bool ok = true;
-    if (obj.contains("title")) {
-        ok = ok && isSealed(obj["title"], lists::kMaxSealedTitleChars);
-        edit.title = obj["title"].toString();
+    if (r.body.contains("title")) {
+        ok = ok && textIn(r.body["title"], lists::kMaxSealedTitleChars);
+        edit.title = r.body["title"].toString();
     }
-    if (obj.contains("content") || obj.contains("checks")) {
-        const auto checks = checksFrom(obj["checks"]);
-        ok = ok && isSealed(obj["content"], lists::kMaxSealedContentChars) && checks.has_value();
-        edit.content = obj["content"].toString();
+    if (r.body.contains("content") || r.body.contains("checks")) {
+        const auto checks = checksFrom(r.body["checks"]);
+        ok = ok && textIn(r.body["content"], lists::kMaxSealedContentChars) && checks.has_value();
+        edit.content = r.body["content"].toString();
         if (checks) edit.checks = *checks;
     }
-    if (obj.contains("label")) {
-        edit.label = labelFrom(obj["label"]);
+    if (r.body.contains("label")) {
+        edit.label = labelFrom(r.body["label"]);
         ok = ok && edit.label.has_value();
     }
-    if (obj.contains("due")) {
-        ok = ok && obj["due"].isString() && lists::isDue(obj["due"].toString());
-        edit.due = obj["due"].toString();
+    if (r.body.contains("due")) {
+        ok = ok && r.body["due"].isString() && lists::isDue(r.body["due"].toString());
+        edit.due = r.body["due"].toString();
     }
-    if (obj.contains("repeat")) {
-        const int repeat = obj["repeat"].toInt(-1);
-        ok = ok && obj["repeat"].isDouble() && repeat >= lists::NoRepeat && repeat < lists::kRepeats;
+    if (r.body.contains("repeat")) {
+        const int repeat = r.body["repeat"].toInt(-1);
+        ok = ok && r.body["repeat"].isDouble() && repeat >= lists::NoRepeat && repeat < lists::kRepeats;
         edit.repeat = repeat;
     }
-    const QString threadName = cleanName(obj["threadName"].toString());
+    const QString threadName = cleanName(r.body["threadName"].toString());
     ok = ok && threadName.size() <= kThreadNameMax;
-    if (!ok) { fail("INVALID_FORMAT"); return; }
+    if (!ok) return r.fail(ErrorCode::InvalidFormat);
 
-    if (obj.contains("assignee")) {
-        edit.assignee = assigneeFrom(ctx, obj["assignee"]);
-        if (!edit.assignee) { fail("ASSIGNEE_INVALID"); return; }
+    if (r.body.contains("assignee")) {
+        edit.assignee = assigneeFrom(ctx, r.body["assignee"]);
+        if (!edit.assignee) return r.fail(ErrorCode::AssigneeInvalid);
     }
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_EDIT_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
-    const ListResult result = ctx.messageController.editListItem(itemId, edit, threadName, userId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.editListItem(itemId, edit, threadName, r.userId);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_EDIT_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+    r.ok({{"status", "success"}, {"itemId", QString::number(itemId)}});
 
-    // Somebody else's words, rewritten by a manager: on the record. Moving
-    // and ticking items is a board's daily work and is not.
-    if (access.item->info.createdBy != userId && access.item->info.assignee != userId)
-        recordAudit(ctx, userId, audit::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
+    // Somebody else's words, rewritten by a manager, go on the record; moving and ticking items do not.
+    if (access.item->info.createdBy != r.userId && access.item->info.assignee != r.userId)
+        recordAudit(ctx, r.userId, audit::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
                     { {"name", ctx.messageController.itemName(access.item->channelId, false)}, {"itemId", QString::number(itemId)} });
 }
 
-void ListsHandler::handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_MOVE_RESPONSE)) return;
+void ListsHandler::handleMove(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_MOVE_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
+    const uint64_t itemId = r.named("itemId");
 
-    const QString column = obj["column"].toString();
-    const int index = obj["index"].toInt(-1);
-    if (itemId == 0 || !lists::isId(column) || index < 0 || index > lists::kMaxItems) { fail("INVALID_FORMAT"); return; }
+    const QString column = r.body["column"].toString();
+    const int index = r.body["index"].toInt(-1);
+    if (itemId == 0 || !lists::isId(column) || index < 0 || index > lists::kMaxItems) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_MOVE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
-    const ListResult result = ctx.messageController.moveListItem(itemId, column, index, userId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.moveListItem(itemId, column, index, r.userId);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_MOVE_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+    r.ok({{"status", "success"}, {"itemId", QString::number(itemId)}});
 
     // Into another column by hand, and done when that is the last.
     if (ctx.reflexes && access.item->info.column != column) {
-        ctx.reflexes->listItem(model::reflex::Trigger::ListItemMoved, userId, access.item->channelId, itemId, column);
+        ctx.reflexes->listItem(model::reflex::Trigger::ListItemMoved, r.userId, access.item->channelId, itemId, column);
         if (column == ctx.messageController.listColumns(access.item->channelId).last())
-            ctx.reflexes->listItem(model::reflex::Trigger::ListItemDone, userId, access.item->channelId, itemId, column);
+            ctx.reflexes->listItem(model::reflex::Trigger::ListItemDone, r.userId, access.item->channelId, itemId, column);
     }
 }
 
-void ListsHandler::handleCheck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_CHECK_RESPONSE)) return;
+void ListsHandler::handleCheck(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_CHECK_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
+    const uint64_t itemId = r.named("itemId");
 
-    const int index = obj["index"].toInt(-1);
-    if (itemId == 0 || index < 0 || index >= lists::kMaxChecklist || !obj["done"].isBool()) { fail("INVALID_FORMAT"); return; }
+    const int index = r.body["index"].toInt(-1);
+    if (itemId == 0 || index < 0 || index >= lists::kMaxChecklist || !r.body["done"].isBool()) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_CHECK_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
-    const ListResult result = ctx.messageController.checkListItem(itemId, index, obj["done"].toBool(), userId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.checkListItem(itemId, index, r.body["done"].toBool(), r.userId);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_CHECK_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+    r.ok({{"status", "success"}, {"itemId", QString::number(itemId)}});
 }
 
-void ListsHandler::handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_VOTE_RESPONSE)) return;
+void ListsHandler::handleVote(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_VOTE_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
-    if (itemId == 0 || !obj["on"].isBool()) { fail("INVALID_FORMAT"); return; }
+    const uint64_t itemId = r.named("itemId");
+    if (itemId == 0 || !r.body["on"].isBool()) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_VOTE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
-    const bool on = obj["on"].toBool();
+    const bool on = r.body["on"].toBool();
     int votes = 0;
-    const ListResult result = ctx.messageController.voteListItem(itemId, userId, on, &votes);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.voteListItem(itemId, r.userId, on, &votes);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_VOTE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"itemId", QString::number(itemId)}, {"votes", votes}, {"on", on}
     });
 }
 
-void ListsHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_DELETE_RESPONSE)) return;
+void ListsHandler::handleDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_DELETE_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
-    if (itemId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t itemId = r.named("itemId");
+    if (itemId == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_DELETE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
-    if (!access.mayChange) { fail("FORBIDDEN"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
+    if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
     // Deleting is its maker's, not its assignee's: being given an item to do
     // is not being given it to throw away. Its comments go with it, so its
     // maker deletes it alone only while every comment is theirs too; past
     // either, it is moderation, and goes on the record.
     const bool moderator = hasPermission(access.perms, ManageListItems)
-                        && mayModerateAuthor(ctx, userId, access.item->info.createdBy);
-    const bool maker = access.item->info.createdBy == userId;
+                        && mayModerateAuthor(ctx, r.userId, access.item->info.createdBy);
+    const bool maker = access.item->info.createdBy == r.userId;
     const uint64_t threadId = access.item->info.threadId;
     std::vector<model::Thread> comments;
     if (threadId != 0)
         if (auto t = ctx.messageController.thread(threadId)) comments.push_back(std::move(*t));
-    const bool othersComments = ctx.messageController.othersWroteIn(comments, userId);
-    if (!moderator && (!maker || othersComments)) { fail("FORBIDDEN"); return; }
+    const bool othersComments = ctx.messageController.othersWroteIn(comments, r.userId);
+    if (!moderator && (!maker || othersComments)) return r.fail(ErrorCode::Forbidden);
 
     // The comments go with it: only if the deleter outranks every author in
     // them. Whoever only opened the thread and wrote nothing has nothing in it.
     if (!comments.empty()) {
         for (const uint64_t writer : ctx.messageController.authorsIn(threadId))
-            if (!mayModerateAuthor(ctx, userId, writer)) { fail("FORBIDDEN"); return; }
+            if (!mayModerateAuthor(ctx, r.userId, writer)) return r.fail(ErrorCode::Forbidden);
     }
 
     const ListResult result = ctx.messageController.deleteListItem(itemId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_DELETE_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+    r.ok({{"status", "success"}, {"itemId", QString::number(itemId)}});
 
     // Somebody else's item, or others' comments, gone: on the record.
     if (!maker || othersComments)
-        recordAudit(ctx, userId, audit::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
+        recordAudit(ctx, r.userId, audit::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
                     { {"name", ctx.messageController.itemName(access.item->channelId, false)} });
 }
 
-void ListsHandler::handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_THREAD_RESPONSE)) return;
+void ListsHandler::handleThread(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t itemId = idFrom(obj["itemId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_THREAD_RESPONSE, 1, {{"itemId", QString::number(itemId)}, {"error", error}});
-    };
+    const uint64_t itemId = r.named("itemId");
 
-    const QString name = cleanName(obj["name"].toString());
-    if (itemId == 0 || name.isEmpty() || name.size() > kThreadNameMax) { fail("INVALID_FORMAT"); return; }
+    const QString name = cleanName(r.body["name"].toString());
+    if (itemId == 0 || name.isEmpty() || name.size() > kThreadNameMax) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_THREAD_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const ItemAccess access = accessTo(ctx, itemId, userId);
-    if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
+    const ItemAccess access = accessTo(ctx, itemId, r.userId);
+    if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
 
     // One that has comments is read by everyone; the first is written by whoever may write in it.
     uint64_t threadId = access.item->info.threadId;
     if (threadId == 0) {
-        if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-        if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
+        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
-        const ListResult result = ctx.messageController.listItemThread(itemId, name, userId, &threadId);
-        if (result == ListResult::TooMany) { fail("THREAD_LIMIT"); return; }
-        if (result != ListResult::Done) { fail(errorFor(result)); return; }
+        const ListResult result = ctx.messageController.listItemThread(itemId, name, r.userId, &threadId);
+        if (result == ListResult::TooMany) return r.fail(ErrorCode::ThreadLimit);
+        if (result != ListResult::Done) return r.fail(errorFor(result));
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_THREAD_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"itemId", QString::number(itemId)}, {"threadId", QString::number(threadId)}
     });
 }
 
-void ListsHandler::handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_SETTINGS_SAVE_RESPONSE)) return;
+void ListsHandler::handleSettingsSave(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_SETTINGS_SAVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
 
     // At least one column, for what is in the list to be somewhere.
-    const auto columnIds = lists::idsFrom(obj.value("columnIds"), 1, lists::kMaxColumns);
-    const auto labelIds = lists::idsFrom(obj.value("labelIds"), 0, lists::kMaxLabels);
-    if (channel == 0 || !columnIds || !labelIds || !isSealed(obj["content"], lists::kMaxSealedSettingsChars)) {
-        fail("INVALID_FORMAT");
-        return;
-    }
+    const auto columnIds = lists::idsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
+    const auto labelIds = lists::idsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
+    if (channel == 0 || !columnIds || !labelIds || !textIn(r.body["content"], lists::kMaxSealedSettingsChars))
+        return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(actorId), clientSocket, secureLayer, MAGIC_LIST_SETTINGS_SAVE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     services::MessageDatabase::ListSettingsRecord settings;
-    settings.content = obj["content"].toString();
+    settings.content = r.body["content"].toString();
     settings.columnIds = *columnIds;
     settings.labelIds = *labelIds;
-    ctx.messageController.saveListSettings(channel, settings, actorId);
+    ctx.messageController.saveListSettings(channel, settings, r.userId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_SETTINGS_SAVE_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
-    recordAudit(ctx, actorId, audit::ChannelList, AuditTarget::Channel, channel,
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
+    recordAudit(ctx, r.userId, audit::ChannelList, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
 }
 
 // --- Templates --------------------------------------------------------------------------
 
-void ListsHandler::handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
+void ListsHandler::handleTemplates(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATES_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // For whoever may set a list up: they are what it is set up from.
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     QJsonArray templates;
     for (const auto& t : ctx.messageController.listTemplates()) {
@@ -525,102 +451,84 @@ void ListsHandler::handleTemplates(const std::string& message, SocketType client
         if (!content) continue;
         templates.append(QJsonObject{ {"id", QString::number(t.id)}, {"template", *content}, {"createdBy", QString::number(t.createdBy)} });
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATES_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"templates", templates}
     });
 }
 
-void ListsHandler::handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
+void ListsHandler::handleTemplateSave(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
 
     // Whole and well formed, and no longer than one is kept.
-    const auto content = lists::templateFrom(obj["template"].toObject());
+    const auto content = lists::templateFrom(r.body["template"].toObject());
     const QString written = content ? QString::fromUtf8(QJsonDocument(*content).toJson(QJsonDocument::Compact)) : QString();
-    if (channel == 0 || !content || written.size() > lists::kMaxTemplateChars) { fail("INVALID_FORMAT"); return; }
+    if (channel == 0 || !content || written.size() > lists::kMaxTemplateChars) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
-    services::MessageDatabase::ListTemplateRecord record{ generateSnowflake(), written, userId };
-    if (!ctx.messageController.addListTemplate(record)) { fail("TEMPLATE_LIMIT"); return; }
+    services::MessageDatabase::ListTemplateRecord record{ generateSnowflake(), written, r.userId };
+    if (!ctx.messageController.addListTemplate(record)) return r.fail(ErrorCode::TemplateLimit);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"templateId", QString::number(record.id)}
     });
-    recordAudit(ctx, userId, audit::ListTemplateSave, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, audit::ListTemplateSave, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"template", (*content)["name"].toString()} });
 }
 
-void ListsHandler::handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
+void ListsHandler::handleTemplateDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const uint64_t templateId = idFrom(obj["templateId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 1, {{"templateId", QString::number(templateId)}, {"error", error}});
-    };
-    if (channel == 0 || templateId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = idFrom(r.body["channelId"]);
+    const uint64_t templateId = r.named("templateId");
+    if (channel == 0 || templateId == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     // The whole server's: its maker, or whoever manages channels across the server.
     const auto kept = ctx.messageController.listTemplate(templateId);
-    if (!kept) { fail("TEMPLATE_NOT_FOUND"); return; }
-    if (kept->createdBy != userId && !hasPermission(ctx.roles.serverPermissions(userId), ManageChannels)) { fail("FORBIDDEN"); return; }
-    if (!ctx.messageController.removeListTemplate(templateId)) { fail("TEMPLATE_NOT_FOUND"); return; }
+    if (!kept) return r.fail(ErrorCode::TemplateNotFound);
+    if (kept->createdBy != r.userId && !hasPermission(ctx.roles.serverPermissions(r.userId), ManageChannels)) return r.fail(ErrorCode::Forbidden);
+    if (!ctx.messageController.removeListTemplate(templateId)) return r.fail(ErrorCode::TemplateNotFound);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"templateId", QString::number(templateId)}
     });
     const auto content = lists::templateFrom(QJsonDocument::fromJson(kept->content.toUtf8()).object());
-    recordAudit(ctx, userId, audit::ListTemplateDelete, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, audit::ListTemplateDelete, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"template", content ? (*content)["name"].toString() : QString()} });
 }
 
-void ListsHandler::handleTemplateApply(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
+void ListsHandler::handleTemplateApply(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
 
     // The settings as a settings save takes them; each sample as a new item, at most a template's worth.
-    const auto columnIds = lists::idsFrom(obj.value("columnIds"), 1, lists::kMaxColumns);
-    const auto labelIds = lists::idsFrom(obj.value("labelIds"), 0, lists::kMaxLabels);
-    const QJsonArray samples = obj["items"].toArray();
-    if (channel == 0 || !columnIds || !labelIds || !isSealed(obj["content"], lists::kMaxSealedSettingsChars)
-        || !obj["items"].isArray() || samples.size() > lists::kMaxTemplateItems) {
-        fail("INVALID_FORMAT");
-        return;
-    }
+    const auto columnIds = lists::idsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
+    const auto labelIds = lists::idsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
+    const QJsonArray samples = r.body["items"].toArray();
+    if (channel == 0 || !columnIds || !labelIds || !textIn(r.body["content"], lists::kMaxSealedSettingsChars)
+        || !r.body["items"].isArray() || samples.size() > lists::kMaxTemplateItems)
+        return r.fail(ErrorCode::InvalidFormat);
 
     std::vector<MessageController::TemplateItem> items;
     for (const QJsonValue& v : samples) {
         const QJsonObject o = v.toObject();
         const auto checks = checksFrom(o["checks"]);
         const auto label = o.contains("label") ? labelFrom(o["label"]) : std::optional<QString>(QString());
-        if (!lists::isId(o["column"].toString()) || !checks || !label || !isSealed(o["title"], lists::kMaxSealedTitleChars)
-            || !isSealed(o["content"], lists::kMaxSealedContentChars)) {
-            fail("INVALID_FORMAT");
-            return;
-        }
+        if (!lists::isId(o["column"].toString()) || !checks || !label || !textIn(o["title"], lists::kMaxSealedTitleChars)
+            || !textIn(o["content"], lists::kMaxSealedContentChars))
+            return r.fail(ErrorCode::InvalidFormat);
         MessageController::TemplateItem t;
         t.info.column = o["column"].toString();
         t.info.label = *label;
@@ -630,23 +538,22 @@ void ListsHandler::handleTemplateApply(const std::string& message, SocketType cl
         items.push_back(t);
     }
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, ManageChannels) || (!items.empty() && !hasPermission(perms, CreateListItems))) { fail("FORBIDDEN"); return; }
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (!hasPermission(perms, ManageChannels) || (!items.empty() && !hasPermission(perms, CreateListItems))) return r.fail(ErrorCode::Forbidden);
 
     services::MessageDatabase::ListSettingsRecord settings;
-    settings.content = obj["content"].toString();
+    settings.content = r.body["content"].toString();
     settings.columnIds = *columnIds;
     settings.labelIds = *labelIds;
-    const ListResult result = ctx.messageController.applyListTemplate(channel, settings, items, userId);
-    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+    const ListResult result = ctx.messageController.applyListTemplate(channel, settings, items, r.userId);
+    if (result != ListResult::Done) return r.fail(errorFor(result));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
-    recordAudit(ctx, userId, audit::ChannelListTemplateApply, AuditTarget::Channel, channel,
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
+    recordAudit(ctx, r.userId, audit::ChannelListTemplateApply, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"items", static_cast<int>(items.size())} });
 }

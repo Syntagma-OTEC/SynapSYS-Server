@@ -27,22 +27,22 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief Makes a poll or a form in a channel or a thread. */
-        void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCreate(ClientRequest& r);
 
         /** @brief Votes on a poll, changes the vote, or takes it back. */
-        void handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVote(ClientRequest& r);
 
         /** @brief Closes a card: its author, or Manage Messages. */
-        void handleClose(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleClose(ClientRequest& r);
 
         /** @brief Answers a form, or changes the answers. */
-        void handleSubmit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSubmit(ClientRequest& r);
 
         /** @brief What the asker answered on a form, to change it. */
-        void handleMine(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMine(ClientRequest& r);
 
         /** @brief A page of a form's responses: its author, or Manage Messages. */
-        void handleAnswers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAnswers(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A card: its sealed words, a message's worth at most, beside its shape.

@@ -149,19 +149,13 @@ services::RateLimiter& rolePickLimiter() {
     return limiter;
 }
 
-void RoleMenuHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLEMENU_GET_RESPONSE)) return;
+void RoleMenuHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_ROLEMENU_GET_RESPONSE)) return;
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!ctx.roleMenus || !seesRolesChannel(ctx, userId, channel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_GET_RESPONSE, 1,
-                                {{"channelId", QString::number(channel)}, {"error", "CHANNEL_NOT_FOUND"}});
-        return;
-    }
+    if (!ctx.roleMenus || !seesRolesChannel(ctx, r.userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     const RoleMenu menu = ctx.roleMenus->menu(channel);
     QJsonObject answer = pageJson(ctx, menu);
@@ -170,51 +164,44 @@ void RoleMenuHandler::handleGet(const std::string& message, SocketType clientSoc
     answer["counts"] = countsOf(ctx, menu.roleIds());
 
     // What the asker may do: pick once they agreed and while not timed out; edit with both permissions.
-    answer["mayPick"] = !ctx.messageController.mustAgreeToRules(userId) && !ctx.roles.isTimedOut(userId);
-    answer["canEdit"] = hasPermission(channelPermissions(ctx, userId, QString::number(channel)), ManageChannels)
-                        && hasPermission(serverPermissions(ctx, userId), ManageRoles);
-    secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_GET_RESPONSE, 0, answer);
+    answer["mayPick"] = !ctx.messageController.mustAgreeToRules(r.userId) && !ctx.roles.isTimedOut(r.userId);
+    answer["canEdit"] = hasPermission(channelPermissions(ctx, r.userId, QString::number(channel)), ManageChannels)
+                        && hasPermission(serverPermissions(ctx, r.userId), ManageRoles);
+    r.ok(answer);
 }
 
-void RoleMenuHandler::handleSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLEMENU_SAVE_RESPONSE)) return;
+void RoleMenuHandler::handleSave(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const QString& error, quint64 roleId = 0) {
-        QJsonObject refusal{ {"channelId", QString::number(channel)}, {"error", error} };
-        if (roleId != 0) refusal["roleId"] = QString::number(roleId);
-        secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_SAVE_RESPONSE, 1, refusal);
-    };
+    const uint64_t channel = r.named("channelId");
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLEMENU_SAVE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    if (!ctx.roleMenus || !seesRolesChannel(ctx, actorId, channel)) return fail(QStringLiteral("CHANNEL_NOT_FOUND"));
+    if (!ctx.roleMenus || !seesRolesChannel(ctx, r.userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Which roles members may hand themselves is a roles decision as much as a channel one.
-    const quint64 actorPerms = serverPermissions(ctx, actorId);
-    if (!hasPermission(channelPermissions(ctx, actorId, QString::number(channel)), ManageChannels)
+    const quint64 actorPerms = serverPermissions(ctx, r.userId);
+    if (!hasPermission(channelPermissions(ctx, r.userId, QString::number(channel)), ManageChannels)
         || !hasPermission(actorPerms, ManageRoles))
-        return fail(QStringLiteral("FORBIDDEN"));
+        return r.fail(ErrorCode::Forbidden);
 
     QString error;
-    const RoleMenu menu = RoleMenu::fromJson(obj, error, [](const QString& text) { return cleanName(text); });
-    if (!error.isEmpty()) return fail(error);
+    const RoleMenu menu = RoleMenu::fromJson(r.body, error, [](const QString& text) { return cleanName(text); });
+    if (!error.isEmpty()) return r.fail(error);
 
     // Each role there, one members may pick now; one added here also one the actor could give by hand.
     const RoleMenu before = ctx.roleMenus->menu(channel);
-    const bool owner = ctx.roles.isOwner(actorId);
-    const int top = ctx.roles.topPosition(actorId);
+    const bool owner = ctx.roles.isOwner(r.userId);
+    const int top = ctx.roles.topPosition(r.userId);
     for (quint64 roleId : menu.roleIds()) {
         const auto role = ctx.roles.role(roleId);
-        if (!role) return fail(QStringLiteral("ROLE_NOT_FOUND"), roleId);
-        if (!ctx.roles.pickable(roleId)) return fail(QStringLiteral("NOT_SELF_ASSIGNABLE"), roleId);
-        if (before.groupOf(roleId) < 0 && !canManageRole(top, owner, *role)) return fail(QStringLiteral("FORBIDDEN"), roleId);
+        if (!role) return r.fail(ErrorCode::RoleNotFound, QJsonObject{{"roleId", QString::number(roleId)}});
+        if (!ctx.roles.pickable(roleId)) return r.fail(ErrorCode::NotSelfAssignable, QJsonObject{{"roleId", QString::number(roleId)}});
+        if (before.groupOf(roleId) < 0 && !canManageRole(top, owner, *role)) return r.fail(ErrorCode::Forbidden, QJsonObject{{"roleId", QString::number(roleId)}});
     }
 
-    if (const QString saved = ctx.roleMenus->save(channel, menu); !saved.isEmpty()) return fail(saved);
-    secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_SAVE_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    if (const QString saved = ctx.roleMenus->save(channel, menu); !saved.isEmpty()) return r.fail(saved);
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
 
     // What changed, by role: added and taken off the page.
     QJsonArray added;
@@ -223,7 +210,7 @@ void RoleMenuHandler::handleSave(const std::string& message, SocketType clientSo
         if (before.groupOf(roleId) < 0) added.append(QString::number(roleId));
     for (quint64 roleId : before.roleIds())
         if (menu.groupOf(roleId) < 0) removed.append(QString::number(roleId));
-    recordAudit(ctx, actorId, audit::ChannelRolesPage, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, audit::ChannelRolesPage, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"groups", static_cast<int>(menu.groups.size())},
                   {"roles", static_cast<int>(menu.roleIds().size())}, {"added", added}, {"removed", removed} });
 
@@ -231,27 +218,23 @@ void RoleMenuHandler::handleSave(const std::string& message, SocketType clientSo
     ctx.messageController.broadcastToChannel(QJsonObject{ {"channelId", QString::number(channel)} }, MAGIC_ROLEMENU_UPDATE, channel);
 }
 
-void RoleMenuHandler::handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLEMENU_PICK_RESPONSE)) return;
+void RoleMenuHandler::handlePick(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const quint64 roleId = idFrom(obj["roleId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_PICK_RESPONSE, 1,
-                                {{"channelId", QString::number(channel)}, {"roleId", QString::number(roleId)}, {"error", error}});
-    };
-    if (channel == 0 || roleId == 0 || !obj["on"].isBool()) return fail("INVALID_FORMAT");
-    const bool on = obj["on"].toBool();
+    const uint64_t channel = idFrom(r.body["channelId"]);
+    const quint64 roleId = idFrom(r.body["roleId"]);
+    r.echo("channelId", QString::number(channel));
+    r.echo("roleId", QString::number(roleId));
+    if (channel == 0 || roleId == 0 || !r.body["on"].isBool()) return r.fail(ErrorCode::InvalidFormat);
+    const bool on = r.body["on"].toBool();
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(rolePickLimiter(), QString::number(userId), clientSocket, secureLayer, MAGIC_ROLEMENU_PICK_RESPONSE)) return;
+    if (!r.budget(rolePickLimiter())) return;
 
-    if (!ctx.roleMenus || !seesRolesChannel(ctx, userId, channel)) return fail("CHANNEL_NOT_FOUND");
+    if (!ctx.roleMenus || !seesRolesChannel(ctx, r.userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Like voting: a member looks, but picks only once they have agreed to the rules.
-    if (ctx.messageController.mustAgreeToRules(userId)) return fail("RULES_NOT_AGREED");
-    if (ctx.roles.isTimedOut(userId)) return fail("TIMED_OUT");
+    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.roles.isTimedOut(r.userId)) return r.fail(ErrorCode::TimedOut);
 
     // Checked against one generation of the roles, and written only if nothing moved since. Anyone else's role change
     // moves it, a busy page's picks included, so a refusal for that alone is tried again with everything checked afresh.
@@ -261,15 +244,15 @@ void RoleMenuHandler::handlePick(const std::string& message, SocketType clientSo
         const uint64_t checkedAt = ctx.roles.generation();
         const RoleMenu menu = ctx.roleMenus->menu(channel);
         const int g = menu.groupOf(roleId);
-        if (g < 0 || !ctx.roles.role(roleId)) return QStringLiteral("ROLE_NOT_FOUND");
+        if (g < 0 || !ctx.roles.role(roleId)) return text(ErrorCode::RoleNotFound);
 
-        const QVector<quint64> held = ctx.roles.rolesOf(userId);
+        const QVector<quint64> held = ctx.roles.rolesOf(r.userId);
         if (on) {
-            if (held.contains(roleId)) return QStringLiteral("ALREADY_HELD");
+            if (held.contains(roleId)) return text(ErrorCode::AlreadyHeld);
 
             // Asked now, whatever the flag said when the page was saved; and never one a lock leaves a channel open to.
-            if (!ctx.roles.pickable(roleId)) return QStringLiteral("NOT_SELF_ASSIGNABLE");
-            if (exemptFromALock(ctx, roleId)) return QStringLiteral("LOCK_EXEMPT");
+            if (!ctx.roles.pickable(roleId)) return text(ErrorCode::NotSelfAssignable);
+            if (exemptFromALock(ctx, roleId)) return text(ErrorCode::LockExempt);
 
             // Pick one: the new pick replaces what was held in the group. Up to N: no more than N.
             QVector<quint64> inGroup;
@@ -277,46 +260,45 @@ void RoleMenuHandler::handlePick(const std::string& message, SocketType clientSo
                 if (held.contains(e.roleId)) inGroup.append(e.roleId);
             const int limit = menu.limitOf(g);
             if (limit == 1) dropped = inGroup;
-            else if (limit > 1 && inGroup.size() >= limit) return QStringLiteral("GROUP_FULL");
+            else if (limit > 1 && inGroup.size() >= limit) return text(ErrorCode::GroupFull);
         } else if (!held.contains(roleId)) {
-            return QStringLiteral("NOT_HELD");
+            return text(ErrorCode::NotHeld);
         }
 
         // The old one goes and the new one comes as one change: a refusal changes nothing, and nobody is left with neither.
-        return on ? ctx.roles.swapRoles(userId, dropped, roleId, checkedAt)
-                  : ctx.roles.swapRoles(userId, { roleId }, std::nullopt, checkedAt);
+        return on ? ctx.roles.swapRoles(r.userId, dropped, roleId, checkedAt)
+                  : ctx.roles.swapRoles(r.userId, { roleId }, std::nullopt, checkedAt);
     };
 
     QString result;
     for (int tries = 0; tries < kPickTries; ++tries) {
         result = attempt();
-        if (result != QLatin1String("ROLE_CHANGED")) break;
+        if (result != text(ErrorCode::RoleChanged)) break;
     }
-    if (!result.isEmpty()) return fail(result.toLatin1().constData());
+    if (!result.isEmpty()) return r.fail(result);
 
     QJsonArray droppedJson;
     for (quint64 old : std::as_const(dropped)) droppedJson.append(QString::number(old));
-    secureLayer->sendSecure(clientSocket, MAGIC_ROLEMENU_PICK_RESPONSE, 0,
-                            {{"status", "success"}, {"channelId", QString::number(channel)}, {"roleId", QString::number(roleId)},
-                             {"on", on}, {"dropped", droppedJson}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"roleId", QString::number(roleId)},
+          {"on", on}, {"dropped", droppedJson}});
 
     // In the log under picks, one entry per role that changed, as a role given by hand would be; repeats fold.
-    for (quint64 old : std::as_const(dropped)) notePick(ctx, userId, old, false, channel);
-    notePick(ctx, userId, roleId, on, channel);
+    for (quint64 old : std::as_const(dropped)) notePick(ctx, r.userId, old, false, channel);
+    notePick(ctx, r.userId, roleId, on, channel);
 
     // A picked role is a role like any other to reflexes, and also a pick.
     if (ctx.reflexes) {
         for (quint64 old : std::as_const(dropped)) {
-            ctx.reflexes->roleChanged(userId, old, false);
-            ctx.reflexes->rolePicked(userId, old, channel, false);
+            ctx.reflexes->roleChanged(r.userId, old, false);
+            ctx.reflexes->rolePicked(r.userId, old, channel, false);
         }
-        ctx.reflexes->roleChanged(userId, roleId, on);
-        ctx.reflexes->rolePicked(userId, roleId, channel, on);
+        ctx.reflexes->roleChanged(r.userId, roleId, on);
+        ctx.reflexes->rolePicked(r.userId, roleId, channel, on);
     }
 
     // Every session of theirs holds the new roles and sees what they let them see; everyone's list shows them.
-    syncRolesToLiveClients(ctx, userId);
-    ctx.messageController.sendChannelStructureToUser(userId);
+    syncRolesToLiveClients(ctx, r.userId);
+    ctx.messageController.sendChannelStructureToUser(r.userId);
     if (ctx.presence) ctx.presence->refreshUserList();
 
     // Those looking at the page see the new counts.

@@ -31,13 +31,13 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief A post set for later, in one channel or several; or one waiting, changed. */
-        void handleSchedule(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSchedule(ClientRequest& r);
 
         /** @brief The posts waiting in a channel that this account may see. */
-        void handleScheduled(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleScheduled(ClientRequest& r);
 
         /** @brief A waiting post cancelled, every copy of it. */
-        void handleCancel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCancel(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A post's copies, each sealed as a message at its longest, with their covers and roles.

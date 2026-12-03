@@ -23,13 +23,13 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief The page, how many hold each role, and what the asker may do there. */
-        void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleGet(ClientRequest& r);
 
         /** @brief Replaces the page: Manage Channels there and Manage Roles. */
-        void handleSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSave(ClientRequest& r);
 
         /** @brief Picks or drops a role for oneself. */
-        void handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePick(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A channel id, or that and a role; one word for a hand.

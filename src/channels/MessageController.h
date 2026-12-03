@@ -248,6 +248,9 @@ namespace synapsys::controller {
         /** @brief What kind a channel is. @return Its kind; text for an unknown channel, which no check lets through anyway. */
         model::ChannelType channelType(uint64_t channelId);
 
+        /** @return Whether @p channelId is a top-level channel of @p type. */
+        bool channelOfType(uint64_t channelId, model::ChannelType type);
+
         /**
          * @brief Whether a user's channel tree shows a category.
          *

@@ -33,37 +33,37 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief A page of a forum's posts, in an order, perhaps of one tag, perhaps matching words. */
-        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleList(ClientRequest& r);
 
         /** @brief One post: its message, its thread, who wrote in it. */
-        void handlePost(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePost(ClientRequest& r);
 
         /** @brief Marks the reply that solved a post, or reopens it. */
-        void handleSolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSolve(ClientRequest& r);
 
         /** @brief Gives a post other tags. */
-        void handleTags(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTags(ClientRequest& r);
 
         /** @brief A forum's guidelines and tags, and how many posts it has. */
-        void handleSettingsGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSettingsGet(ClientRequest& r);
 
         /** @brief Keeps a forum's guidelines, tags and mode. */
-        void handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSettingsSave(ClientRequest& r);
 
         /** @brief Votes a reply of a question and answer post up, or takes the vote back. */
-        void handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVote(ClientRequest& r);
 
         /** @brief Locks a post against new replies, or unlocks it. */
-        void handleLock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleLock(ClientRequest& r);
 
         /** @brief Closes a post as a duplicate of another of its forum, or reopens it. */
-        void handleDuplicate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDuplicate(ClientRequest& r);
 
         /** @brief Moves a post's replies and followers into another post of its forum, and deletes it. */
-        void handleMerge(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMerge(ClientRequest& r);
 
         /** @brief The posts of a forum most like a title being typed. */
-        void handleSimilar(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSimilar(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // A forum, an order, a tag and words; a post and a reply, a vote or five tags; a title being typed.

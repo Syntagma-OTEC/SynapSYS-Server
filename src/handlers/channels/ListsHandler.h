@@ -27,46 +27,46 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief A list's settings and all its items, without their words. */
-        void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleGet(ClientRequest& r);
 
         /** @brief One item with its words and activity. */
-        void handleItem(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleItem(ClientRequest& r);
 
         /** @brief A new item. */
-        void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCreate(ClientRequest& r);
 
         /** @brief Changes to an item: its words, label, assignee or due date. */
-        void handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleEdit(ClientRequest& r);
 
         /** @brief An item moved to another place on the board. */
-        void handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMove(ClientRequest& r);
 
         /** @brief One of an item's checklist entries done or not. */
-        void handleCheck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCheck(ClientRequest& r);
 
         /** @brief A vote for an item, given or taken back. */
-        void handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVote(ClientRequest& r);
 
         /** @brief An item deleted, with its comments. */
-        void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDelete(ClientRequest& r);
 
         /** @brief The thread an item's comments go in, made with the first. */
-        void handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleThread(ClientRequest& r);
 
         /** @brief A list's columns and labels. */
-        void handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSettingsSave(ClientRequest& r);
 
         /** @brief MAGIC_LIST_TEMPLATES: the server's list templates, for whoever manages a list. */
-        void handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplates(ClientRequest& r);
 
         /** @brief MAGIC_LIST_TEMPLATE_SAVE: keeps a template for the whole server. */
-        void handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplateSave(ClientRequest& r);
 
         /** @brief MAGIC_LIST_TEMPLATE_DELETE: removes one, by its maker or whoever manages channels server-wide. */
-        void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplateDelete(ClientRequest& r);
 
         /** @brief MAGIC_LIST_TEMPLATE_APPLY: a template's columns, labels and sample items, sealed, into a list. */
-        void handleTemplateApply(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplateApply(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Ids, a column, an index, a flag, a thread's name.

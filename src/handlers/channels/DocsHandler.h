@@ -31,61 +31,61 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief A channel's pages, without their words, and the roles that write there. */
-        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleList(ClientRequest& r);
 
         /** @brief One page with its words and its newest versions. */
-        void handlePage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePage(ClientRequest& r);
 
         /** @brief A new page. */
-        void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCreate(ClientRequest& r);
 
         /** @brief A page's new version, from whoever holds it. */
-        void handleSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSave(ClientRequest& r);
 
         /** @brief Takes, renews or lets go of the hold on a page. */
-        void handleLock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleLock(ClientRequest& r);
 
         /** @brief Moves a page in the tree. */
-        void handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMove(ClientRequest& r);
 
         /** @brief A page of a page's versions, newest first. */
-        void handleHistory(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleHistory(ClientRequest& r);
 
         /** @brief One version's title and words. */
-        void handleVersion(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVersion(ClientRequest& r);
 
         /** @brief Brings an old version back as the newest. */
-        void handleRestore(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRestore(ClientRequest& r);
 
         /** @brief Deletes a page and what is inside it. */
-        void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDelete(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_ACCESS: sets a page's own access rows, with Manage Channels. */
-        void handleAccess(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAccess(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_TEMPLATES: a channel's templates, for whoever may write pages. */
-        void handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplates(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_TEMPLATE_SAVE: keeps a template, with Manage Channels. */
-        void handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplateSave(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_TEMPLATE_DELETE: removes a template, with Manage Channels. */
-        void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTemplateDelete(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_COMMENTS: a page's comments and suggestions, for whoever reads it. */
-        void handleComments(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleComments(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_COMMENT_ADD: a new thread, suggestion or reply, from a reader with Send Messages. */
-        void handleCommentAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCommentAdd(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_COMMENT_RESOLVE: resolves a thread or opens it again, by its author or the page's editors. */
-        void handleCommentResolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCommentResolve(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_COMMENT_DELETE: removes a comment, by its author or whoever manages pages and outranks them. */
-        void handleCommentDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleCommentDelete(ClientRequest& r);
 
         /** @brief MAGIC_DOCS_SUGGESTION_SETTLE: accepts or rejects a suggestion, by the page's editors. */
-        void handleSuggestionSettle(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSuggestionSettle(ClientRequest& r);
 
     private:
         /**

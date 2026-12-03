@@ -104,59 +104,55 @@ namespace {
         static services::RateLimiter budget = services::RateLimiter::refilling(kRemindsPer12Hours, 12 * 3600);
         return budget;
     }
+
+    /** @brief The post an ack or a reminder names, with its ack: refused as malformed, over budget, missing or unasked. */
+    std::optional<Found> asked(ClientRequest& r, uint64_t messageId) {
+        if (messageId == 0) { r.fail(ErrorCode::InvalidFormat); return std::nullopt; }
+        if (!r.budget(r.ctx.services.limiters[app::Limit::Chat])) return std::nullopt;
+        Found f = find(r.ctx, messageId, r.userId);
+        if (!f.post) { r.fail(ErrorCode::MessageNotFound); return std::nullopt; }
+        if (!f.ack) { r.fail(ErrorCode::NotAsked); return std::nullopt; }
+        return f;
+    }
+
 }
 
-void PostAckHandler::handleAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_ACK_RESPONSE)) return;
+void PostAckHandler::handleAck(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t messageId = idFrom(obj["messageId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_ACK_RESPONSE, 1, {{"messageId", QString::number(messageId)}, {"error", error}});
-    };
-    if (messageId == 0) { fail("INVALID_FORMAT"); return; }
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACK_RESPONSE)) return;
-
-    const Found f = find(ctx, messageId, userId);
-    if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
-    if (!f.ack) { fail("NOT_ASKED"); return; }
+    const uint64_t messageId = r.named("messageId");
+    const auto f = asked(r, messageId);
+    if (!f) return;
 
     // Once each. The count is read again after the press, from what is kept, so two presses at once are both in
     // it, and counts only those who still see the channel, as the list of who read does.
-    const bool added = f.post->userId() != userId && ctx.messageController.addPostAcker(messageId, userId);
-    const auto now = added ? ctx.messageController.postAck(messageId) : f.ack;
-    const int count = countAmong(readersOf(ctx, f.channel, f.post->userId()), (now ? now : f.ack)->ackers);
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_ACK_RESPONSE, 0, {
+    const bool added = f->post->userId() != r.userId && ctx.messageController.addPostAcker(messageId, r.userId);
+    const auto now = added ? ctx.messageController.postAck(messageId) : f->ack;
+    const int count = countAmong(readersOf(ctx, f->channel, f->post->userId()), (now ? now : f->ack)->ackers);
+    r.ok({
         {"status", "success"}, {"messageId", QString::number(messageId)}, {"count", count}
     });
-    if (added) announceAckSoon(ctx, f.channel, messageId, f.post->userId());
+    if (added) announceAckSoon(ctx, f->channel, messageId, f->post->userId());
 }
 
-void PostAckHandler::handleAcks(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_ACKS_RESPONSE)) return;
+void PostAckHandler::handleAcks(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t messageId = idFrom(obj["messageId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_ACKS_RESPONSE, 1, {{"messageId", QString::number(messageId)}, {"error", error}});
-    };
-    if (messageId == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t messageId = r.named("messageId");
+    if (messageId == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_ACKS_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const Found f = find(ctx, messageId, userId);
-    if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
-    if (!f.ack) { fail("NOT_ASKED"); return; }
+    const Found f = find(ctx, messageId, r.userId);
+    if (!f.post) return r.fail(ErrorCode::MessageNotFound);
+    if (!f.ack) return r.fail(ErrorCode::NotAsked);
 
     // Of those who could, how many did: those who no longer see the channel count for neither.
     const Readers readers = readersOf(ctx, f.channel, f.post->userId());
     const int count = countAmong(readers, f.ack->ackers);
 
     QJsonObject answer{ {"status", "success"}, {"messageId", QString::number(messageId)}, {"channelId", QString::number(f.channel)},
-                        {"count", count}, {"total", readers.size()}, {"mine", f.ack->ackers.contains(userId)} };
+                        {"count", count}, {"total", readers.size()}, {"mine", f.ack->ackers.contains(r.userId)} };
 
     // Who has not, for its author and managers, and when they were last reminded.
     if (f.manages) {
@@ -169,66 +165,50 @@ void PostAckHandler::handleAcks(const std::string& message, SocketType clientSoc
         answer["missing"] = missing;
         answer["remindedAt"] = f.ack->remindedAtMs;
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_ACKS_RESPONSE, 0, answer);
+    r.ok(answer);
 }
 
-void PostAckHandler::handleRemind(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_POST_REMIND_RESPONSE)) return;
+void PostAckHandler::handleRemind(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t messageId = idFrom(obj["messageId"]);
-    auto fail = [&](const char* error, QJsonObject extra = {}) {
-        extra["messageId"] = QString::number(messageId);
-        extra["error"] = error;
-        secureLayer->sendSecure(clientSocket, MAGIC_POST_REMIND_RESPONSE, 1, extra);
-    };
-    if (messageId == 0) { fail("INVALID_FORMAT"); return; }
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_POST_REMIND_RESPONSE)) return;
-
-    const Found f = find(ctx, messageId, userId);
-    if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
-    if (!f.ack) { fail("NOT_ASKED"); return; }
-    if (!f.manages) { fail("FORBIDDEN"); return; }
+    const uint64_t messageId = r.named("messageId");
+    const auto f = asked(r, messageId);
+    if (!f) return;
+    if (!f->manages) return r.fail(ErrorCode::Forbidden);
 
     // Once every 12 hours, whoever asks.
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (f.ack->remindedAtMs + posts::kRemindEveryMs > now) {
-        const qint64 wait = std::max<qint64>(1, (f.ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
-        fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(wait)} });
-        return;
+    if (f->ack->remindedAtMs + posts::kRemindEveryMs > now) {
+        const qint64 wait = std::max<qint64>(1, (f->ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
+        return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(wait)} });
     }
 
     // And each account a few times in 12 hours over all its posts: every post has its own turn, and one announcer
     // with many of them could otherwise remind everyone for each, back to back.
     int budgetWait = 0;
-    if (!reminds().trySpend(QString::number(userId), 1.0, &budgetWait)) {
-        fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(std::max(1, budgetWait))} });
-        return;
-    }
+    if (!reminds().trySpend(QString::number(r.userId), 1.0, &budgetWait))
+        return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(std::max(1, budgetWait))} });
 
     if (!ctx.messageController.takeRemindTurn(messageId, now, posts::kRemindEveryMs)) {
-        const qint64 wait = std::max<qint64>(1, (f.ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
-        fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(wait)} });
-        return;
+        const qint64 wait = std::max<qint64>(1, (f->ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
+        return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(wait)} });
     }
 
     // Each who has not: kept for their inbox, and told now if they are here.
     QVector<uint64_t> missing;
-    const Readers readers = readersOf(ctx, f.channel, f.post->userId());
+    const Readers readers = readersOf(ctx, f->channel, f->post->userId());
     for (uint64_t reader : *readers.ids)
-        if (readers.contains(reader) && !f.ack->ackers.contains(reader)) missing.append(reader);
-    ctx.messageController.addPostReminders(messageId, f.channel, missing, now);
+        if (readers.contains(reader) && !f->ack->ackers.contains(reader)) missing.append(reader);
+    ctx.messageController.addPostReminders(messageId, f->channel, missing, now);
 
     std::vector<std::pair<uint64_t, QJsonObject>> notes;
-    const QJsonObject note{ {"channelId", QString::number(f.channel)}, {"messageId", QString::number(messageId)},
-                            {"authorId", QString::number(f.post->userId())}, {"content", f.post->content()} };
+    const QJsonObject note{ {"channelId", QString::number(f->channel)}, {"messageId", QString::number(messageId)},
+                            {"authorId", QString::number(f->post->userId())}, {"content", f->post->content()} };
     notes.reserve(static_cast<size_t>(missing.size()));
     for (uint64_t reader : missing) notes.emplace_back(reader, note);
     sendToUsers(ctx, MAGIC_POST_REMINDER, notes);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_POST_REMIND_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"messageId", QString::number(messageId)}, {"reminded", static_cast<int>(missing.size())}
     });
 }

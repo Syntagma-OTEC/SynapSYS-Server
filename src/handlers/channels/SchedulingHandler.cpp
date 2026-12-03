@@ -31,12 +31,7 @@ namespace {
     using synapsys::json::idFrom;
 
     using synapsys::json::intIn;
-
-    /** @return Whether @p channel is a scheduling channel: a channel of that kind, not a thread. */
-    bool isScheduling(ServerContext& ctx, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && ctx.messageController.channelType(channel) == ChannelType::Scheduling;
-    }
+    using synapsys::json::textIn;
 
     /** @return Where a write's budget is kept: the same as a calendar's, apart from the account's messages. */
     QString writeKey(uint64_t userId) {
@@ -58,7 +53,7 @@ namespace {
     PollAccess accessTo(ServerContext& ctx, uint64_t pollId, uint64_t userId) {
         PollAccess a;
         a.poll = ctx.messageController.poll(pollId);
-        if (!a.poll || !isScheduling(ctx, a.poll->channelId)) {
+        if (!a.poll || !ctx.messageController.channelOfType(a.poll->channelId, ChannelType::Scheduling)) {
             a.poll.reset();
             return a;
         }
@@ -66,32 +61,35 @@ namespace {
         if (!hasPermission(a.perms, ViewChannel)) a.poll.reset();
         return a;
     }
+
+    /** @brief The poll a close or a reminder names: refused as malformed, over budget, missing or not theirs. */
+    std::optional<PollAccess> changeable(ClientRequest& r, uint64_t pollId) {
+        if (pollId == 0) { r.fail(ErrorCode::InvalidFormat); return std::nullopt; }
+        if (!r.budget(r.ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return std::nullopt;
+        const PollAccess access = accessTo(r.ctx, pollId, r.userId);
+        if (!access.poll) { r.fail(ErrorCode::PollNotFound); return std::nullopt; }
+        if (!mayChange(r.ctx, *access.poll, r.userId, access.perms)) { r.fail(ErrorCode::Forbidden); return std::nullopt; }
+        return access;
+    }
+
 }
 
-void SchedulingHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_GET_RESPONSE)) return;
+void SchedulingHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_GET_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_SCHED_GET_RESPONSE)) return;
-    const quint64 perms = isScheduling(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
 
     QJsonArray history;
     for (const sc::PastPoll& p : ctx.messageController.pastPolls(channel)) history.append(p.toJson());
     QJsonObject answer{ {"status", "success"}, {"channelId", QString::number(channel)}, {"history", history} };
 
     const std::optional<sc::PollInfo> poll = ctx.messageController.currentPoll(channel);
-    if (!poll) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_GET_RESPONSE, 0, answer);
-        return;
-    }
+    if (!poll) return r.ok(answer);
 
     // How many are free in each slot, from every answer; the answers themselves up to a point.
     const int total = sc::slotCount(poll->runs);
@@ -103,7 +101,7 @@ void SchedulingHandler::handleGet(const std::string& message, SocketType clientS
         answered.insert(a.userId);
         for (int i = 0; i < total; ++i)
             if (sc::isSet(a.free, i)) ++counts[i];
-        if (a.userId == userId) answer["mine"] = sc::bitmapToString(a.free);
+        if (a.userId == r.userId) answer["mine"] = sc::bitmapToString(a.free);
         if (answers.size() < sc::kMaxAnswersListed)
             answers.append(QJsonObject{ {"userId", QString::number(a.userId)}, {"free", sc::bitmapToString(a.free)} });
     }
@@ -135,170 +133,136 @@ void SchedulingHandler::handleGet(const std::string& message, SocketType clientS
     answer["answered"] = static_cast<int>(answered.size());
     answer["notYet"] = notYet;
     answer["notYetCount"] = notYetCount;
-    answer["mayChange"] = mayChange(ctx, *poll, userId, perms);
-    secureLayer->sendSecure(clientSocket, MAGIC_SCHED_GET_RESPONSE, 0, answer);
+    answer["mayChange"] = mayChange(ctx, *poll, r.userId, perms);
+    r.ok(answer);
 }
 
-void SchedulingHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_CREATE_RESPONSE)) return;
+void SchedulingHandler::handleCreate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_CREATE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+    const uint64_t channel = r.named("channelId");
+    if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CREATE_RESPONSE)) return;
-    const quint64 perms = isScheduling(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, CreateEvents)) { fail("FORBIDDEN"); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
+    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!hasPermission(perms, CreateEvents)) return r.fail(ErrorCode::Forbidden);
 
     // What it asks, sealed; and which days, between which times, where.
-    const QJsonValue title = obj["title"];
-    if (!title.isString() || title.toString().isEmpty() || title.toString().size() > sc::kMaxSealedTitle) { fail("INVALID_FORMAT"); return; }
-    const QString zone = obj["zone"].toString();
-    const QString dayText = obj["firstDay"].toString();
+    const QJsonValue title = r.body["title"];
+    if (!textIn(title, sc::kMaxSealedTitle)) return r.fail(ErrorCode::InvalidFormat);
+    const QString zone = r.body["zone"].toString();
+    const QString dayText = r.body["firstDay"].toString();
     const QDate firstDay = dayText.size() == 10 ? QDate::fromString(dayText, Qt::ISODate) : QDate();
     const QDate today = QDateTime::currentDateTimeUtc().date();
-    const auto days = intIn(obj["days"], 1, sc::kMaxDays);
-    const auto from = intIn(obj["from"], 0, 24 * 60);
-    const auto to = intIn(obj["to"], 0, 24 * 60);
+    const auto days = intIn(r.body["days"], 1, sc::kMaxDays);
+    const auto from = intIn(r.body["from"], 0, 24 * 60);
+    const auto to = intIn(r.body["to"], 0, 24 * 60);
     if (!events::isZone(zone) || !firstDay.isValid() || firstDay < today.addDays(kEarliestDay) || firstDay > today.addDays(kLatestDay)
-        || !days || !from || !to) {
-        fail("INVALID_FORMAT");
-        return;
-    }
+        || !days || !from || !to)
+        return r.fail(ErrorCode::InvalidFormat);
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     qint64 closesAt = 0;
-    if (obj.contains("closesAt")) {
-        const QJsonValue v = obj["closesAt"];
+    if (r.body.contains("closesAt")) {
+        const QJsonValue v = r.body["closesAt"];
         const double d = v.toDouble();
-        if (!v.isDouble() || !std::isfinite(d) || d != std::floor(d) || d <= double(now) || d > double(now + sc::kMaxOpenMs)) {
-            fail("INVALID_FORMAT");
-            return;
-        }
+        if (!v.isDouble() || !std::isfinite(d) || d != std::floor(d) || d <= double(now) || d > double(now + sc::kMaxOpenMs))
+            return r.fail(ErrorCode::InvalidFormat);
         closesAt = static_cast<qint64>(d);
     }
 
     sc::PollInfo poll;
     poll.runs = sc::runsFor(firstDay, *days, *from, *to, QTimeZone(zone.toUtf8()));
-    if (poll.runs.isEmpty() || sc::slotCount(poll.runs) > sc::kMaxSlots) { fail("INVALID_FORMAT"); return; }
+    if (poll.runs.isEmpty() || sc::slotCount(poll.runs) > sc::kMaxSlots) return r.fail(ErrorCode::InvalidFormat);
     poll.channelId = channel;
     poll.title = title.toString();
     poll.zone = zone;
     poll.closesAtMs = closesAt;
-    poll.createdBy = userId;
+    poll.createdBy = r.userId;
     poll.createdAtMs = now;
 
     // The one before goes, if it is over or this account may end it.
     std::optional<sc::PollInfo> replaced;
     const uint64_t id = ctx.messageController.startPoll(poll, [&](const sc::PollInfo& current) {
-        return !current.open(now) || mayChange(ctx, current, userId, perms);
+        return !current.open(now) || mayChange(ctx, current, r.userId, perms);
     }, &replaced);
-    if (id == 0) { fail("FORBIDDEN"); return; }
+    if (id == 0) return r.fail(ErrorCode::Forbidden);
     poll.id = id;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SCHED_CREATE_RESPONSE, 0,
-                            {{"status", "success"}, {"channelId", QString::number(channel)}, {"pollId", QString::number(id)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"pollId", QString::number(id)}});
     ctx.messageController.broadcastScheduling(channel, QStringLiteral("poll"), QJsonObject{ {"poll", poll.toJson()} });
 
     // Somebody else's, still open, ended by whoever manages events, is something to account for.
-    if (replaced && replaced->createdBy != userId && replaced->open(now))
-        recordAudit(ctx, userId, audit::EventPollReplace, AuditTarget::Channel, channel,
+    if (replaced && replaced->createdBy != r.userId && replaced->open(now))
+        recordAudit(ctx, r.userId, audit::EventPollReplace, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
-void SchedulingHandler::handleAnswer(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_ANSWER_RESPONSE)) return;
+void SchedulingHandler::handleAnswer(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t pollId = idFrom(obj["pollId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_ANSWER_RESPONSE, 1, {{"pollId", QString::number(pollId)}, {"error", error}});
-    };
-    if (pollId == 0 || !obj["free"].isString()) { fail("INVALID_FORMAT"); return; }
+    const uint64_t pollId = r.named("pollId");
+    if (pollId == 0 || !r.body["free"].isString()) return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_ANSWER_RESPONSE)) return;
-    const PollAccess access = accessTo(ctx, pollId, userId);
-    if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
-    if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
+    const PollAccess access = accessTo(ctx, pollId, r.userId);
+    if (!access.poll) return r.fail(ErrorCode::PollNotFound);
+    if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
     // Only the channel's poll, while it is open.
     const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access.poll->channelId);
-    if (!current || current->id != pollId || !current->open(QDateTime::currentMSecsSinceEpoch())) { fail("POLL_CLOSED"); return; }
+    if (!current || current->id != pollId || !current->open(QDateTime::currentMSecsSinceEpoch())) return r.fail(ErrorCode::PollClosed);
 
     bool ok = false;
-    const QByteArray free = sc::bitmapFrom(obj["free"].toString(), sc::slotCount(current->runs), &ok);
-    if (!ok) { fail("INVALID_FORMAT"); return; }
+    const QByteArray free = sc::bitmapFrom(r.body["free"].toString(), sc::slotCount(current->runs), &ok);
+    if (!ok) return r.fail(ErrorCode::InvalidFormat);
 
-    ctx.messageController.setPollAnswer(pollId, current->channelId, userId, free);
-    secureLayer->sendSecure(clientSocket, MAGIC_SCHED_ANSWER_RESPONSE, 0, {{"status", "success"}, {"pollId", QString::number(pollId)}});
+    ctx.messageController.setPollAnswer(pollId, current->channelId, r.userId, free);
+    r.ok({{"status", "success"}, {"pollId", QString::number(pollId)}});
     ctx.messageController.broadcastScheduling(current->channelId, QStringLiteral("answer"), QJsonObject{
-        {"pollId", QString::number(pollId)}, {"userId", QString::number(userId)}, {"free", sc::bitmapToString(free)} });
+        {"pollId", QString::number(pollId)}, {"userId", QString::number(r.userId)}, {"free", sc::bitmapToString(free)} });
 }
 
-void SchedulingHandler::handleClose(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
+void SchedulingHandler::handleClose(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t pollId = idFrom(obj["pollId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_CLOSE_RESPONSE, 1, {{"pollId", QString::number(pollId)}, {"error", error}});
-    };
-    if (pollId == 0) { fail("INVALID_FORMAT"); return; }
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
-    const PollAccess access = accessTo(ctx, pollId, userId);
-    if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
-    if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
+    const uint64_t pollId = r.named("pollId");
+    const auto access = changeable(r, pollId);
+    if (!access) return;
 
     // Closed already is closed.
-    sc::PollInfo poll = *access.poll;
+    sc::PollInfo poll = *access->poll;
     const bool wasOpen = poll.open(QDateTime::currentMSecsSinceEpoch());
-    if (!poll.closed && !ctx.messageController.closePoll(pollId)) { fail("POLL_NOT_FOUND"); return; }
+    if (!poll.closed && !ctx.messageController.closePoll(pollId)) return r.fail(ErrorCode::PollNotFound);
     poll.closed = true;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SCHED_CLOSE_RESPONSE, 0, {{"status", "success"}, {"pollId", QString::number(pollId)}});
+    r.ok({{"status", "success"}, {"pollId", QString::number(pollId)}});
     if (!wasOpen) return;
     ctx.messageController.broadcastScheduling(poll.channelId, QStringLiteral("poll"), QJsonObject{ {"poll", poll.toJson()} });
 
-    if (poll.createdBy != userId)
-        recordAudit(ctx, userId, audit::EventPollClose, AuditTarget::Channel, poll.channelId,
+    if (poll.createdBy != r.userId)
+        recordAudit(ctx, r.userId, audit::EventPollClose, AuditTarget::Channel, poll.channelId,
                     { {"name", ctx.messageController.itemName(poll.channelId, false)} });
 }
 
-void SchedulingHandler::handleRemind(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
+void SchedulingHandler::handleRemind(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t pollId = idFrom(obj["pollId"]);
-    auto fail = [&](const char* error, qint64 retryAt = 0) {
-        QJsonObject o{ {"pollId", QString::number(pollId)}, {"error", error} };
-        if (retryAt > 0) o["retryAt"] = retryAt;
-        secureLayer->sendSecure(clientSocket, MAGIC_SCHED_REMIND_RESPONSE, 1, o);
-    };
-    if (pollId == 0) { fail("INVALID_FORMAT"); return; }
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
-    const PollAccess access = accessTo(ctx, pollId, userId);
-    if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
-    if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
+    const uint64_t pollId = r.named("pollId");
+    const auto access = changeable(r, pollId);
+    if (!access) return;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access.poll->channelId);
-    if (!current || current->id != pollId || !current->open(now)) { fail("POLL_CLOSED"); return; }
+    const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access->poll->channelId);
+    if (!current || current->id != pollId || !current->open(now)) return r.fail(ErrorCode::PollClosed);
 
     // Once in twelve hours, however many ask at once.
     if (!ctx.messageController.markPollReminded(pollId, now, sc::kRemindEveryMs)) {
         const std::optional<sc::PollInfo> latest = ctx.messageController.poll(pollId);
-        fail("TOO_SOON", latest ? latest->remindedAtMs + sc::kRemindEveryMs : 0);
-        return;
+        const qint64 retryAt = latest ? latest->remindedAtMs + sc::kRemindEveryMs : 0;
+        if (retryAt > 0) return r.fail(ErrorCode::TooSoon, QJsonObject{{"retryAt", retryAt}});
+        return r.fail(ErrorCode::TooSoon);
     }
 
     QSet<uint64_t> answered;
@@ -307,8 +271,7 @@ void SchedulingHandler::handleRemind(const std::string& message, SocketType clie
         {"channelId", QString::number(current->channelId)}, {"pollId", QString::number(pollId)}, {"title", current->title},
         {"askedBy", QString::number(current->createdBy)} }, answered);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SCHED_REMIND_RESPONSE, 0,
-                            {{"status", "success"}, {"pollId", QString::number(pollId)}, {"remindedAt", now}});
+    r.ok({{"status", "success"}, {"pollId", QString::number(pollId)}, {"remindedAt", now}});
 }
 
 }
