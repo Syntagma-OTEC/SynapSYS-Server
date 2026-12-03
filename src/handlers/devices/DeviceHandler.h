@@ -29,14 +29,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A device id; an account id; nothing; a reason; a link's id and platform.
-            { MAGIC_DEVICE_HELLO,        MAGIC_DEVICE_HELLO_RESPONSE,        4 * KiB, Access::LoggedIn },
-            { MAGIC_DEVICE_LIST_FETCH,   MAGIC_DEVICE_LIST_FETCH_RESPONSE,   4 * KiB, Access::LoggedIn },
-            // A signed list of five devices and those that leave it.
-            { MAGIC_DEVICE_LIST_PUBLISH, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 8 * KiB, Access::LoggedIn },
-        };
-
         /**
          * @brief Binds the connection to the device it names: linked, first or unlinked.
          *
@@ -80,6 +72,12 @@ namespace synapsys::controller {
          */
         bool bindHello(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer,
                        const QByteArray& nonce, const QString& nextNonce);
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // A device id; an account id; nothing; a reason; a link's id and platform.
+            { MAGIC_DEVICE_LIST_FETCH, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 4 * KiB, Access::LoggedIn, on<&DeviceHandler::handleFetch>, Remote::Taken },
+        };
     };
 
     /**

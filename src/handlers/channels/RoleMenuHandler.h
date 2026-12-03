@@ -22,14 +22,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A channel id, or that and a role; one word for a hand.
-            { MAGIC_ROLEMENU_GET,  MAGIC_ROLEMENU_GET_RESPONSE,  4 * KiB,   Access::LoggedIn },
-            { MAGIC_ROLEMENU_PICK, MAGIC_ROLEMENU_PICK_RESPONSE, 4 * KiB,   Access::LoggedIn },
-            // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
-            { MAGIC_ROLEMENU_SAVE, MAGIC_ROLEMENU_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn },
-        };
-
         /** @brief The page, how many hold each role, and what the asker may do there. */
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -38,6 +30,14 @@ namespace synapsys::controller {
 
         /** @brief Picks or drops a role for oneself. */
         void handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A channel id, or that and a role; one word for a hand.
+            { MAGIC_ROLEMENU_GET,  MAGIC_ROLEMENU_GET_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handleGet> },
+            { MAGIC_ROLEMENU_PICK, MAGIC_ROLEMENU_PICK_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handlePick> },
+            // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
+            { MAGIC_ROLEMENU_SAVE, MAGIC_ROLEMENU_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn, on<&RoleMenuHandler::handleSave> },
+        };
     };
 
     /**

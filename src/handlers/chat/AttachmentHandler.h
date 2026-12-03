@@ -95,19 +95,7 @@ namespace synapsys::controller {
     /** @brief Begins, receives, serves and releases attachments for one connection. */
     class AttachmentHandler : public FramesOf<AttachmentHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
-
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_ATTACH_BEGIN,   MAGIC_ATTACH_BEGIN_RESPONSE, kAnyBody,  Access::LoggedIn },
-            { MAGIC_ATTACH_FETCH,   MAGIC_ATTACH_FETCH_RESPONSE, kAnyBody,  Access::LoggedIn },
-            { MAGIC_ATTACH_RELEASE, 0,                           kAnyBody,  Access::LoggedIn },
-            // One kAttachmentChunkBytes chunk, in base64, and its id and index.
-            { MAGIC_ATTACH_CHUNK,   MAGIC_ATTACH_CHUNK_RESPONSE, 512 * KiB, Access::LoggedIn },
-        };
 
         /** @brief Deletes what arrived of any upload left unfinished. */
         ~AttachmentHandler();
@@ -220,6 +208,15 @@ namespace synapsys::controller {
         /** @brief Bytes announced per user across every connection, and its lock. */
         static QHash<uint64_t, qint64> announcedByUser_;
         static std::mutex announcedMutex_;
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_ATTACH_BEGIN,   MAGIC_ATTACH_BEGIN_RESPONSE, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleBegin> },
+            { MAGIC_ATTACH_FETCH,   MAGIC_ATTACH_FETCH_RESPONSE, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleFetch> },
+            { MAGIC_ATTACH_RELEASE, 0,                           kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleRelease> },
+            // One kAttachmentChunkBytes chunk, in base64, and its id and index.
+            { MAGIC_ATTACH_CHUNK,   MAGIC_ATTACH_CHUNK_RESPONSE, 512 * KiB, Access::LoggedIn, on<&AttachmentHandler::handleChunk> },
+        };
     };
 
 }

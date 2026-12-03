@@ -12,7 +12,7 @@ namespace synapsys::controller {
         explicit FrameHandler(model::ServerContext& context) : ctx(context) {}
         virtual ~FrameHandler() = default;
 
-        virtual void routes(FrameTable& table) const = 0;
+        virtual void routes(FrameTable& table) = 0;
 
     protected:
         model::ServerContext& ctx;
@@ -24,7 +24,7 @@ namespace synapsys::controller {
     public:
         using FrameHandler::FrameHandler;
 
-        void routes(FrameTable& table) const override { table.add(Handler::kFrames); }
+        void routes(FrameTable& table) override { table.add(Handler::kFrames, static_cast<Handler*>(this)); }
     };
 
 }

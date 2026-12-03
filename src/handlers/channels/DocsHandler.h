@@ -30,32 +30,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Ids, a version, an index, a flag.
-            { MAGIC_DOCS_LIST,              MAGIC_DOCS_LIST_RESPONSE,              4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_PAGE,              MAGIC_DOCS_PAGE_RESPONSE,              4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_LOCK,              MAGIC_DOCS_LOCK_RESPONSE,              4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_MOVE,              MAGIC_DOCS_MOVE_RESPONSE,              4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_HISTORY,           MAGIC_DOCS_HISTORY_RESPONSE,           4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_VERSION,           MAGIC_DOCS_VERSION_RESPONSE,           4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_RESTORE,           MAGIC_DOCS_RESTORE_RESPONSE,           4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_DELETE,            MAGIC_DOCS_DELETE_RESPONSE,            4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_TEMPLATES,         MAGIC_DOCS_TEMPLATES_RESPONSE,         4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_TEMPLATE_DELETE,   MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE,   4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_COMMENTS,          MAGIC_DOCS_COMMENTS_RESPONSE,          4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_COMMENT_RESOLVE,   MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE,   4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_COMMENT_DELETE,    MAGIC_DOCS_COMMENT_DELETE_RESPONSE,    4 * KiB,    Access::LoggedIn },
-            { MAGIC_DOCS_SUGGESTION_SETTLE, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 4 * KiB,    Access::LoggedIn },
-            // A page's sealed title and words at their longest, four bytes a character, and its new files' ids.
-            { MAGIC_DOCS_CREATE,            MAGIC_DOCS_CREATE_RESPONSE,            1536 * KiB, Access::LoggedIn },
-            { MAGIC_DOCS_SAVE,              MAGIC_DOCS_SAVE_RESPONSE,              1536 * KiB, Access::LoggedIn },
-            { MAGIC_DOCS_TEMPLATE_SAVE,     MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE,     1536 * KiB, Access::LoggedIn },
-            // A page's rows: twenty-five roles, each an id and two numbers.
-            { MAGIC_DOCS_ACCESS,            MAGIC_DOCS_ACCESS_RESPONSE,            8 * KiB,    Access::LoggedIn },
-            // A comment: its sealed words, quote and new text, and its place.
-            { MAGIC_DOCS_COMMENT_ADD,       MAGIC_DOCS_COMMENT_ADD_RESPONSE,       32 * KiB,   Access::LoggedIn },
-        };
-
         /** @brief A channel's pages, without their words, and the roles that write there. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -120,5 +94,32 @@ namespace synapsys::controller {
          */
         model::docs::Rights rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
                                      std::vector<model::docs::PageInfo>* pagesOut = nullptr);
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // Ids, a version, an index, a flag.
+            { MAGIC_DOCS_LIST,              MAGIC_DOCS_LIST_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleList> },
+            { MAGIC_DOCS_PAGE,              MAGIC_DOCS_PAGE_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handlePage> },
+            { MAGIC_DOCS_LOCK,              MAGIC_DOCS_LOCK_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleLock> },
+            { MAGIC_DOCS_MOVE,              MAGIC_DOCS_MOVE_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleMove> },
+            { MAGIC_DOCS_HISTORY,           MAGIC_DOCS_HISTORY_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleHistory> },
+            { MAGIC_DOCS_VERSION,           MAGIC_DOCS_VERSION_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleVersion> },
+            { MAGIC_DOCS_RESTORE,           MAGIC_DOCS_RESTORE_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleRestore> },
+            { MAGIC_DOCS_DELETE,            MAGIC_DOCS_DELETE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleDelete> },
+            { MAGIC_DOCS_TEMPLATES,         MAGIC_DOCS_TEMPLATES_RESPONSE,         4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplates> },
+            { MAGIC_DOCS_TEMPLATE_DELETE,   MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplateDelete> },
+            { MAGIC_DOCS_COMMENTS,          MAGIC_DOCS_COMMENTS_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleComments> },
+            { MAGIC_DOCS_COMMENT_RESOLVE,   MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentResolve> },
+            { MAGIC_DOCS_COMMENT_DELETE,    MAGIC_DOCS_COMMENT_DELETE_RESPONSE,    4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentDelete> },
+            { MAGIC_DOCS_SUGGESTION_SETTLE, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleSuggestionSettle> },
+            // A page's sealed title and words at their longest, four bytes a character, and its new files' ids.
+            { MAGIC_DOCS_CREATE,            MAGIC_DOCS_CREATE_RESPONSE,            1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleCreate> },
+            { MAGIC_DOCS_SAVE,              MAGIC_DOCS_SAVE_RESPONSE,              1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleSave> },
+            { MAGIC_DOCS_TEMPLATE_SAVE,     MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE,     1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleTemplateSave> },
+            // A page's rows: twenty-five roles, each an id and two numbers.
+            { MAGIC_DOCS_ACCESS,            MAGIC_DOCS_ACCESS_RESPONSE,            8 * KiB,    Access::LoggedIn, on<&DocsHandler::handleAccess> },
+            // A comment: its sealed words, quote and new text, and its place.
+            { MAGIC_DOCS_COMMENT_ADD,       MAGIC_DOCS_COMMENT_ADD_RESPONSE,       32 * KiB,   Access::LoggedIn, on<&DocsHandler::handleCommentAdd> },
+        };
     };
 }

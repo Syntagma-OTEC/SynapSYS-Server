@@ -27,12 +27,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Nothing; two sizes (and the server they are of).
-            { MAGIC_KEYLOG_HEAD,        MAGIC_KEYLOG_HEAD_RESPONSE,        4 * KiB, Access::LoggedIn },
-            { MAGIC_KEYLOG_CONSISTENCY, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 4 * KiB, Access::LoggedIn },
-        };
-
         /** @brief {} → {status, sth:{size, root, timestamp, signature}}; NO_HEAD while the log is empty. */
         void handleHead(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -43,6 +37,12 @@ namespace synapsys::controller {
          * INVALID_FORMAT otherwise, OUT_OF_RANGE past the latest head.
          */
         void handleConsistency(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Nothing; two sizes (and the server they are of).
+            { MAGIC_KEYLOG_HEAD,        MAGIC_KEYLOG_HEAD_RESPONSE,        4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleHead>, Remote::Taken },
+            { MAGIC_KEYLOG_CONSISTENCY, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleConsistency>, Remote::Taken },
+        };
     };
 
 } // namespace synapsys::controller

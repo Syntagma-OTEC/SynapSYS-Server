@@ -1,4 +1,5 @@
 #include "src/handlers/admin/ModerationHandler.h"
+#include "src/services/PresenceController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/plexus/calls/PlexusCalls.h"
@@ -17,6 +18,10 @@
 #include <cmath>
 
 namespace synapsys::controller {
+
+void ModerationHandler::handleUserManagement(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (handleUserManagementAction(message, clientSocket, client, secureLayer) && ctx.presence) ctx.presence->refreshUserList();
+}
 
 bool ModerationHandler::handleUserManagementAction(
     const std::string& message,

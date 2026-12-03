@@ -30,20 +30,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
-            { MAGIC_THREAD_CREATE,   MAGIC_THREAD_CREATE_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_LIST,     MAGIC_THREAD_LIST_RESPONSE,     4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_RENAME,   MAGIC_THREAD_RENAME_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_DELETE,   MAGIC_THREAD_DELETE_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_FOLLOW,   MAGIC_THREAD_FOLLOW_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_LOCK,     MAGIC_THREAD_LOCK_RESPONSE,     4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_ARCHIVE,  MAGIC_THREAD_ARCHIVE_RESPONSE,  4 * KiB, Access::LoggedIn },
-            { MAGIC_THREAD_TO_FORUM, MAGIC_THREAD_TO_FORUM_RESPONSE, 4 * KiB, Access::LoggedIn },
-            // A private thread's people: a hundred ids and five roles.
-            { MAGIC_THREAD_AUDIENCE, MAGIC_THREAD_AUDIENCE_RESPONSE, 8 * KiB, Access::LoggedIn },
-        };
-
         /** @brief Starts a thread in a channel, from one of its messages or from nothing. */
         void handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -75,5 +61,20 @@ namespace synapsys::controller {
          */
         QString checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
                               const QVector<quint64>& had);
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
+            { MAGIC_THREAD_CREATE,   MAGIC_THREAD_CREATE_RESPONSE,   4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleCreate> },
+            { MAGIC_THREAD_LIST,     MAGIC_THREAD_LIST_RESPONSE,     4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleList> },
+            { MAGIC_THREAD_RENAME,   MAGIC_THREAD_RENAME_RESPONSE,   4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleRename> },
+            { MAGIC_THREAD_DELETE,   MAGIC_THREAD_DELETE_RESPONSE,   4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleDelete> },
+            { MAGIC_THREAD_FOLLOW,   MAGIC_THREAD_FOLLOW_RESPONSE,   4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleFollow> },
+            { MAGIC_THREAD_LOCK,     MAGIC_THREAD_LOCK_RESPONSE,     4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleMark, false> },
+            { MAGIC_THREAD_ARCHIVE,  MAGIC_THREAD_ARCHIVE_RESPONSE,  4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleMark, true> },
+            { MAGIC_THREAD_TO_FORUM, MAGIC_THREAD_TO_FORUM_RESPONSE, 4 * KiB, Access::LoggedIn, on<&ThreadHandler::handleToForum> },
+            // A private thread's people: a hundred ids and five roles.
+            { MAGIC_THREAD_AUDIENCE, MAGIC_THREAD_AUDIENCE_RESPONSE, 8 * KiB, Access::LoggedIn, on<&ThreadHandler::handleAudience> },
+        };
     };
 }

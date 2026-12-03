@@ -26,13 +26,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Ids, a version, an index, a flag.
-            { MAGIC_POST_ACK,    MAGIC_POST_ACK_RESPONSE,    4 * KiB, Access::LoggedIn },
-            { MAGIC_POST_ACKS,   MAGIC_POST_ACKS_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_POST_REMIND, MAGIC_POST_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn },
-        };
-
         /** @brief Got it, from a reader of the post. */
         void handleAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -41,5 +34,12 @@ namespace synapsys::controller {
 
         /** @brief Reminds those who have not, once every 12 hours. */
         void handleRemind(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Ids, a version, an index, a flag.
+            { MAGIC_POST_ACK,    MAGIC_POST_ACK_RESPONSE,    4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAck> },
+            { MAGIC_POST_ACKS,   MAGIC_POST_ACKS_RESPONSE,   4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAcks> },
+            { MAGIC_POST_REMIND, MAGIC_POST_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleRemind> },
+        };
     };
 }

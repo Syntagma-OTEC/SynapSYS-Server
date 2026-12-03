@@ -57,12 +57,6 @@ namespace {
         return true;
     }
 
-    quint32 responseOf(quint32 magic) {
-        for (const FrameSpec& row : HubHandler::kFrames)
-            if (row.magic == magic) return row.response;
-        return 0;
-    }
-
     /** @brief Everyone online who may see Server Settings › Plexus, and every connection signed in. */
     void sendToSignedIn(ServerContext& ctx, quint32 magic, bool adminsOnly) {
         QHash<uint64_t, bool> sees;
@@ -78,8 +72,6 @@ namespace {
     }
 }
 
-bool HubHandler::handles(quint32 magic) { return responseOf(magic) != 0; }
-
 services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, quint32 magic) {
     std::weak_ptr<model::ClientChannel> weak;
     {
@@ -94,8 +86,8 @@ services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, quint32 magic
     };
 }
 
-void HubHandler::handle(quint32 magic, const std::string& message, SocketType socket, Client& client, SecureLayer* layer) {
-    const quint32 response = responseOf(magic);
+void HubHandler::handle(quint32 magic, quint32 response, const std::string& message, SocketType socket, Client& client,
+                        SecureLayer* layer) {
     if (!requireLogin(ctx, socket, layer, response)) return;
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!ctx.plexusHubs || !ctx.plexusHubs->ready()) {
@@ -139,9 +131,9 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
         case MAGIC_HUB_CALL_SET:
         case MAGIC_HUB_CALL_MODERATE:
         case MAGIC_HUB_CALL_LIST:
-            call(magic, o, socket, client, layer);
+            call(magic, response, o, socket, client, layer);
             break;
-        default:                admin(magic, o, socket, userId, layer); break;
+        default:                admin(magic, response, o, socket, userId, layer); break;
     }
 }
 
@@ -270,8 +262,7 @@ void HubHandler::search(const QJsonObject& o, SocketType socket, uint64_t userId
 
 // --- Calls (protocol 67) ------------------------------------------------------------------------------------
 
-void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Client& client, SecureLayer* layer) {
-    const quint32 response = responseOf(magic);
+void HubHandler::call(quint32 magic, quint32 response, const QJsonObject& o, SocketType socket, Client& client, SecureLayer* layer) {
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
@@ -408,8 +399,7 @@ void HubHandler::avatar(const QJsonObject& o, SocketType socket, uint64_t userId
 
 // --- The operator -------------------------------------------------------------------------------------------
 
-void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
-    const quint32 response = responseOf(magic);
+void HubHandler::admin(quint32 magic, quint32 response, const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
 

@@ -25,20 +25,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A calendar and a stretch of time; an event and an occurrence; a page.
-            { MAGIC_EVENT_LIST,    MAGIC_EVENT_LIST_RESPONSE,    4 * KiB,   Access::LoggedIn },
-            { MAGIC_EVENT_GET,     MAGIC_EVENT_GET_RESPONSE,     4 * KiB,   Access::LoggedIn },
-            { MAGIC_EVENT_DELETE,  MAGIC_EVENT_DELETE_RESPONSE,  4 * KiB,   Access::LoggedIn },
-            { MAGIC_EVENT_ANSWERS, MAGIC_EVENT_ANSWERS_RESPONSE, 4 * KiB,   Access::LoggedIn },
-            { MAGIC_EVENT_THREAD,  MAGIC_EVENT_THREAD_RESPONSE,  4 * KiB,   Access::LoggedIn },
-            // An event's sealed title and words at their longest, and its questions' shape.
-            { MAGIC_EVENT_CREATE,  MAGIC_EVENT_CREATE_RESPONSE,  192 * KiB, Access::LoggedIn },
-            { MAGIC_EVENT_EDIT,    MAGIC_EVENT_EDIT_RESPONSE,    192 * KiB, Access::LoggedIn },
-            // An answer and what was said to an event's questions, written ones sealed.
-            { MAGIC_EVENT_RSVP,    MAGIC_EVENT_RSVP_RESPONSE,    160 * KiB, Access::LoggedIn },
-        };
-
         /** @brief The events of a calendar that happen in a stretch of time, how many are going to each, and this account's answers. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -62,5 +48,19 @@ namespace synapsys::controller {
 
         /** @brief An event's discussion: its thread, started by the first who asks and may write in its calendar. */
         void handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A calendar and a stretch of time; an event and an occurrence; a page.
+            { MAGIC_EVENT_LIST,    MAGIC_EVENT_LIST_RESPONSE,    4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleList> },
+            { MAGIC_EVENT_GET,     MAGIC_EVENT_GET_RESPONSE,     4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleGet> },
+            { MAGIC_EVENT_DELETE,  MAGIC_EVENT_DELETE_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleDelete> },
+            { MAGIC_EVENT_ANSWERS, MAGIC_EVENT_ANSWERS_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleAnswers> },
+            { MAGIC_EVENT_THREAD,  MAGIC_EVENT_THREAD_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleThread> },
+            // An event's sealed title and words at their longest, and its questions' shape.
+            { MAGIC_EVENT_CREATE,  MAGIC_EVENT_CREATE_RESPONSE,  192 * KiB, Access::LoggedIn, on<&EventsHandler::handleCreate> },
+            { MAGIC_EVENT_EDIT,    MAGIC_EVENT_EDIT_RESPONSE,    192 * KiB, Access::LoggedIn, on<&EventsHandler::handleEdit> },
+            // An answer and what was said to an event's questions, written ones sealed.
+            { MAGIC_EVENT_RSVP,    MAGIC_EVENT_RSVP_RESPONSE,    160 * KiB, Access::LoggedIn, on<&EventsHandler::handleRsvp> },
+        };
     };
 }

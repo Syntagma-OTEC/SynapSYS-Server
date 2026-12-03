@@ -27,16 +27,16 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_TEMPLATE_STATE,  MAGIC_TEMPLATE_STATE_RESPONSE,  kAnyBody,   Access::LoggedIn },
-            // A template's roles, categories and channels with their overwrites, as large as a plan may be.
-            { MAGIC_TEMPLATE_IMPORT, MAGIC_TEMPLATE_IMPORT_RESPONSE, 1024 * KiB, Access::LoggedIn },
-        };
-
         /** @brief Whether Replace is on offer: only while no channel holds anything. */
         void handleState(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief Checks a plan and applies it. */
         void handleImport(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_TEMPLATE_STATE,  MAGIC_TEMPLATE_STATE_RESPONSE,  kAnyBody,   Access::LoggedIn, on<&TemplateHandler::handleState> },
+            // A template's roles, categories and channels with their overwrites, as large as a plan may be.
+            { MAGIC_TEMPLATE_IMPORT, MAGIC_TEMPLATE_IMPORT_RESPONSE, 1024 * KiB, Access::LoggedIn, on<&TemplateHandler::handleImport> },
+        };
     };
 }

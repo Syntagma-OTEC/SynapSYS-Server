@@ -42,21 +42,6 @@ namespace synapsys::controller {
     public:
         explicit SyncHandler(ServerContext& context);
 
-        static constexpr FrameSpec kFrames[] = {
-            // Sync log entries: up to 2.75 MiB sealed, in base64 beside their tags and pins.
-            { MAGIC_SYNC_APPEND,         MAGIC_SYNC_APPEND_RESPONSE,         kLargestRequestBody, Access::LoggedIn },
-            // A sequence number and a count; nothing; a flag; a device id; a pair id and a reason.
-            { MAGIC_SYNC_READ,           MAGIC_SYNC_READ_RESPONSE,           4 * KiB,             Access::LoggedIn },
-            { MAGIC_SYNC_COMPACT_BEGIN,  MAGIC_SYNC_COMPACT_BEGIN_RESPONSE,  4 * KiB,             Access::LoggedIn },
-            { MAGIC_SYNC_SET_ENABLED,    MAGIC_SYNC_SET_ENABLED_RESPONSE,    4 * KiB,             Access::LoggedIn },
-            { MAGIC_SYNC_PEER_OFFER,     MAGIC_SYNC_PEER_OFFER_RESPONSE,     4 * KiB,             Access::LoggedIn },
-            { MAGIC_SYNC_PEER_END,       0,                                  4 * KiB,             Access::LoggedIn },
-            // A compaction's commit: up to 16,384 page numbers and as many attachment ids to let go of.
-            { MAGIC_SYNC_COMPACT_COMMIT, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE, 1024 * KiB,          Access::LoggedIn },
-            // One catch-up payload: 256 KiB, in base64, and its pair id.
-            { MAGIC_SYNC_PEER_MSG,       0,                                  352 * KiB,           Access::LoggedIn },
-        };
-
         /**
          * @brief Appends entries to the account's log; the account's other devices are told within a second.
          *
@@ -132,6 +117,22 @@ namespace synapsys::controller {
         bool stillListed(uint64_t userId, const QString& deviceId);
 
         sync::SyncStore store_;
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // Sync log entries: up to 2.75 MiB sealed, in base64 beside their tags and pins.
+            { MAGIC_SYNC_APPEND,         MAGIC_SYNC_APPEND_RESPONSE,         kLargestRequestBody, Access::LoggedIn, on<&SyncHandler::handleAppend> },
+            // A sequence number and a count; nothing; a flag; a device id; a pair id and a reason.
+            { MAGIC_SYNC_READ,           MAGIC_SYNC_READ_RESPONSE,           4 * KiB,             Access::LoggedIn, on<&SyncHandler::handleRead> },
+            { MAGIC_SYNC_COMPACT_BEGIN,  MAGIC_SYNC_COMPACT_BEGIN_RESPONSE,  4 * KiB,             Access::LoggedIn, on<&SyncHandler::handleCompactBegin> },
+            { MAGIC_SYNC_SET_ENABLED,    MAGIC_SYNC_SET_ENABLED_RESPONSE,    4 * KiB,             Access::LoggedIn, on<&SyncHandler::handleSetEnabled> },
+            { MAGIC_SYNC_PEER_OFFER,     MAGIC_SYNC_PEER_OFFER_RESPONSE,     4 * KiB,             Access::LoggedIn, on<&SyncHandler::handlePeerOffer> },
+            { MAGIC_SYNC_PEER_END,       0,                                  4 * KiB,             Access::LoggedIn, on<&SyncHandler::handlePeerEnd> },
+            // A compaction's commit: up to 16,384 page numbers and as many attachment ids to let go of.
+            { MAGIC_SYNC_COMPACT_COMMIT, MAGIC_SYNC_COMPACT_COMMIT_RESPONSE, 1024 * KiB,          Access::LoggedIn, on<&SyncHandler::handleCompactCommit> },
+            // One catch-up payload: 256 KiB, in base64, and its pair id.
+            { MAGIC_SYNC_PEER_MSG,       0,                                  352 * KiB,           Access::LoggedIn, on<&SyncHandler::handlePeerMessage> },
+        };
     };
 
     /** @brief Ends every catch-up a connection that is ending was part of; the other sides are told. */

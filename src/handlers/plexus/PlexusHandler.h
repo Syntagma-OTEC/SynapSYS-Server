@@ -41,16 +41,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_PLEXUS_LINKS_FETCH,  MAGIC_PLEXUS_LINKS_FETCH_RESPONSE,  kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_LINK_ADD,     MAGIC_PLEXUS_LINK_ADD_RESPONSE,     kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_LINK_REMOVE,  MAGIC_PLEXUS_LINK_REMOVE_RESPONSE,  kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_LINK_PAUSE,   MAGIC_PLEXUS_LINK_PAUSE_RESPONSE,   kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_LINK_APPROVE, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_SERVER_BLOCK, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, kAnyBody, Access::LoggedIn },
-            { MAGIC_PLEXUS_USER_BLOCK,   MAGIC_PLEXUS_USER_BLOCK_RESPONSE,   4 * KiB,  Access::LoggedIn },
-        };
-
         /** @brief The page: the own fingerprint, the links, the blocked servers. */
         void handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -86,6 +76,17 @@ namespace synapsys::controller {
          */
         uint64_t admit(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic,
                        const QJsonObject& naming);
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_PLEXUS_LINKS_FETCH,  MAGIC_PLEXUS_LINKS_FETCH_RESPONSE,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleFetch> },
+            { MAGIC_PLEXUS_LINK_ADD,     MAGIC_PLEXUS_LINK_ADD_RESPONSE,     kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleAdd> },
+            { MAGIC_PLEXUS_LINK_REMOVE,  MAGIC_PLEXUS_LINK_REMOVE_RESPONSE,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleRemove> },
+            { MAGIC_PLEXUS_LINK_PAUSE,   MAGIC_PLEXUS_LINK_PAUSE_RESPONSE,   kAnyBody, Access::LoggedIn, on<&PlexusHandler::handlePause> },
+            { MAGIC_PLEXUS_LINK_APPROVE, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleApprove> },
+            { MAGIC_PLEXUS_SERVER_BLOCK, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleBlock> },
+            { MAGIC_PLEXUS_USER_BLOCK,   MAGIC_PLEXUS_USER_BLOCK_RESPONSE,   4 * KiB,  Access::LoggedIn, on<&PlexusHandler::handleUserBlock> },
+        };
     };
 
     /** @brief Tells everyone online who may see the Plexus page that it changed (MAGIC_PLEXUS_LINKS_CHANGED). */

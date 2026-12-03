@@ -32,22 +32,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A forum, an order, a tag and words; a post and a reply, a vote or five tags; a title being typed.
-            { MAGIC_FORUM_LIST,          MAGIC_FORUM_LIST_RESPONSE,          4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_POST,          MAGIC_FORUM_POST_RESPONSE,          4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_SOLVE,         MAGIC_FORUM_SOLVE_RESPONSE,         4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_TAGS,          MAGIC_FORUM_TAGS_RESPONSE,          4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_SETTINGS_GET,  MAGIC_FORUM_SETTINGS_GET_RESPONSE,  4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_VOTE,          MAGIC_FORUM_VOTE_RESPONSE,          4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_LOCK,          MAGIC_FORUM_LOCK_RESPONSE,          4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_DUPLICATE,     MAGIC_FORUM_DUPLICATE_RESPONSE,     4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_MERGE,         MAGIC_FORUM_MERGE_RESPONSE,         4 * KiB,   Access::LoggedIn },
-            { MAGIC_FORUM_SIMILAR,       MAGIC_FORUM_SIMILAR_RESPONSE,       4 * KiB,   Access::LoggedIn },
-            // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
-            { MAGIC_FORUM_SETTINGS_SAVE, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn },
-        };
-
         /** @brief A page of a forum's posts, in an order, perhaps of one tag, perhaps matching words. */
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -80,5 +64,21 @@ namespace synapsys::controller {
 
         /** @brief The posts of a forum most like a title being typed. */
         void handleSimilar(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A forum, an order, a tag and words; a post and a reply, a vote or five tags; a title being typed.
+            { MAGIC_FORUM_LIST,          MAGIC_FORUM_LIST_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleList> },
+            { MAGIC_FORUM_POST,          MAGIC_FORUM_POST_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handlePost> },
+            { MAGIC_FORUM_SOLVE,         MAGIC_FORUM_SOLVE_RESPONSE,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSolve> },
+            { MAGIC_FORUM_TAGS,          MAGIC_FORUM_TAGS_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleTags> },
+            { MAGIC_FORUM_SETTINGS_GET,  MAGIC_FORUM_SETTINGS_GET_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSettingsGet> },
+            { MAGIC_FORUM_VOTE,          MAGIC_FORUM_VOTE_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleVote> },
+            { MAGIC_FORUM_LOCK,          MAGIC_FORUM_LOCK_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleLock> },
+            { MAGIC_FORUM_DUPLICATE,     MAGIC_FORUM_DUPLICATE_RESPONSE,     4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleDuplicate> },
+            { MAGIC_FORUM_MERGE,         MAGIC_FORUM_MERGE_RESPONSE,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleMerge> },
+            { MAGIC_FORUM_SIMILAR,       MAGIC_FORUM_SIMILAR_RESPONSE,       4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSimilar> },
+            // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
+            { MAGIC_FORUM_SETTINGS_SAVE, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn, on<&ForumHandler::handleSettingsSave> },
+        };
     };
 }

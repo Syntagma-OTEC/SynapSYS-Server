@@ -30,14 +30,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A backup-code verifier.
-            { MAGIC_BACKUP_CODE_OPEN, MAGIC_BACKUP_CODE_OPEN_RESPONSE, 4 * KiB,  Access::LoggedIn },
-            // Eight verifiers with their code and keyring wraps (48 KiB of base64), a recovery key, the password.
-            { MAGIC_CODE_WRAPS_SET,   MAGIC_CODE_WRAPS_SET_RESPONSE,   96 * KiB, Access::LoggedIn },
-            { MAGIC_KEYRING_SET,      MAGIC_KEYRING_SET_RESPONSE,      96 * KiB, Access::LoggedIn },
-        };
-
         /**
          * @brief Spends one backup code to open its wrap, for a device signed in with the password.
          *
@@ -65,6 +57,14 @@ namespace synapsys::controller {
          * @param message {version, blob}.
          */
         void handleKeyringSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A backup-code verifier.
+            { MAGIC_BACKUP_CODE_OPEN, MAGIC_BACKUP_CODE_OPEN_RESPONSE, 4 * KiB,  Access::LoggedIn, on<&CodesHandler::handleOpen> },
+            // Eight verifiers with their code and keyring wraps (48 KiB of base64), a recovery key, the password.
+            { MAGIC_CODE_WRAPS_SET,   MAGIC_CODE_WRAPS_SET_RESPONSE,   96 * KiB, Access::LoggedIn, on<&CodesHandler::handleWrapsSet> },
+            { MAGIC_KEYRING_SET,      MAGIC_KEYRING_SET_RESPONSE,      96 * KiB, Access::LoggedIn, on<&CodesHandler::handleKeyringSet> },
+        };
     };
 
     /** @brief Where a connection stands with its account's device list. */

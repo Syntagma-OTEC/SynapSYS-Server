@@ -23,16 +23,7 @@ namespace synapsys::controller {
     /** @brief Answers GIF searches and requests for their files. */
     class GifHandler : public FramesOf<GifHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
-
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_GIF_SEARCH, MAGIC_GIF_SEARCH_RESPONSE, kAnyBody, Access::LoggedIn },
-            { MAGIC_GIF_MEDIA,  0,                         kAnyBody, Access::LoggedIn },
-        };
 
         /** @brief One page of search results, or of trending ones for an empty query. */
         void handleSearch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -44,8 +35,10 @@ namespace synapsys::controller {
          */
         void handleMedia(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-    private:
-        /** @brief Shared server context. */
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_GIF_SEARCH, MAGIC_GIF_SEARCH_RESPONSE, kAnyBody, Access::LoggedIn, on<&GifHandler::handleSearch> },
+            { MAGIC_GIF_MEDIA,  0,                         kAnyBody, Access::LoggedIn, on<&GifHandler::handleMedia> },
+        };
     };
 
 }

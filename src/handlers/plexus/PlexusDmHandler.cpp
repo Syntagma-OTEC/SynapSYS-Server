@@ -66,38 +66,6 @@ namespace {
     }
 }
 
-bool PlexusDmHandler::takesRemote(quint32 magic) {
-    switch (magic) {
-        case MAGIC_PREKEY_BUNDLE_REQUEST:
-        case MAGIC_DM_IDENTITY_REQUEST:
-        case MAGIC_DEVICE_LIST_FETCH:
-        case MAGIC_DM_REQUEST:
-        case MAGIC_DM_REQUEST_ACCEPT:
-        case MAGIC_DM_REQUEST_REJECT:
-        case MAGIC_DM_SESSION_END:
-        case MAGIC_DM_MESSAGE_SEND:
-        case MAGIC_DM_MESSAGE_EDIT:
-        case MAGIC_KEYLOG_HEAD:
-        case MAGIC_KEYLOG_CONSISTENCY:
-        case MAGIC_BLOCK_SET:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool PlexusDmHandler::localOnly(quint32 magic) {
-    switch (magic) {
-        case MAGIC_DM_KEY_UPLOAD:
-        case MAGIC_PREKEY_UPLOAD:
-        case MAGIC_DM_MAILBOX_PREF_UPDATE:
-        case MAGIC_DM_MAILBOX_ACK:
-            return true;
-        default:
-            return false;
-    }
-}
-
 bool PlexusDmHandler::mayNameServer(const std::string& body) {
     return body.find("erver") != std::string::npos || body.find("\\u") != std::string::npos;
 }

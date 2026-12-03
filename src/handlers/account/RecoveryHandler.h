@@ -27,18 +27,7 @@ namespace synapsys::controller {
     /** @brief Handles the two account-recovery flows. */
     class RecoveryHandler : public FramesOf<RecoveryHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
-
-        static constexpr FrameSpec kFrames[] = {
-            // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
-            { MAGIC_RECOVERY_REQUEST, MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin },
-            { MAGIC_RECOVERY_VERIFY,  MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin },
-            { MAGIC_BACKUP_RECOVERY,  MAGIC_BACKUP_RECOVERY_RESPONSE, 16 * KiB, Access::PreLogin },
-        };
 
         /** @brief Issues a random challenge for an account ID holding a recovery key. */
         void handleRecoveryRequest(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
@@ -65,6 +54,14 @@ namespace synapsys::controller {
          * any recovery in flight - which is the safe direction to fail.
          */
         QHash<QString, QString> pendingChallenges;
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
+            { MAGIC_RECOVERY_REQUEST, MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryRequest> },
+            { MAGIC_RECOVERY_VERIFY,  MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryVerify> },
+            { MAGIC_BACKUP_RECOVERY,  MAGIC_BACKUP_RECOVERY_RESPONSE, 16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleBackupCodeRecovery> },
+        };
     };
 
 }

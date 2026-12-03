@@ -27,10 +27,15 @@ QStringList rows() {
         magics.append({ m.captured(1), m.captured(2).toUInt(nullptr, 16) });
     }
 
-    // Every row a connection adds: its own, then each handler's; one a magic.
+    // Every row a connection adds: its own, then each handler's; one a magic, each with its handler.
     FrameTable table;
     std::size_t count = 0;
-    const auto add = [&](const auto& frames) { table.add(frames); count += std::size(frames); };
+    bool runs = true;
+    const auto add = [&](const auto& frames) {
+        table.add(frames, nullptr);
+        count += std::size(frames);
+        for (const FrameSpec& row : frames) runs = runs && row.run;
+    };
     add(ClientConnection::kOwnFrames);
     add(AttachmentHandler::kFrames); add(AuditHandler::kFrames); add(AuthHandler::kFrames); add(ChatHandler::kFrames);
     add(DMHandler::kFrames); add(DeviceHandler::kFrames); add(KeyLogHandler::kFrames);
@@ -42,11 +47,12 @@ QStringList rows() {
     add(MediaHandler::kFrames); add(CallHandler::kFrames); add(EventsHandler::kFrames);
     add(SchedulingHandler::kFrames); add(TemplateHandler::kFrames); add(ReflexHandler::kFrames);
     add(PlexusHandler::kFrames); add(PlexusDmHandler::kFrames); add(HubHandler::kFrames);
-    if (table.size() != count) return {};
+    if (table.size() != count || !runs) return {};
 
     QStringList out;
     for (const auto& [name, magic] : magics) {
-        const FrameSpec* row = table.find(magic);
+        const FrameTable::Route* route = table.find(magic);
+        const FrameSpec* row = route ? route->spec : nullptr;
         for (const FrameSpec& link : ClientConnection::kLinkFrames)
             if (!row && link.magic == magic) row = &link;
         out << QStringLiteral("%1 %2 %3 %4 %5 %6 %7").arg(name, hex(magic), hex(row ? row->response : 0))
@@ -84,7 +90,7 @@ void TestAdmission::theRowsAreTheConnectionsHandlers() {
     // The handlers rows() adds are those a connection's constructor routes, by type.
     const QString header = source(QStringLiteral("../src/network/ClientConnection.h"));
     const QString cpp = source(QStringLiteral("../src/network/ClientConnection.cpp"));
-    const QString list = QRegularExpression(QStringLiteral("initializer_list<const FrameHandler\\*>\\{([^}]*)\\}")).match(cpp).captured(1);
+    const QString list = QRegularExpression(QStringLiteral("initializer_list<FrameHandler\\*>\\{([^}]*)\\}")).match(cpp).captured(1);
     QSet<QString> routed;
     for (const auto& m : QRegularExpression(QStringLiteral("&(\\w+_)")).globalMatch(list))
         routed.insert(QRegularExpression(QStringLiteral("(\\w+) %1;").arg(m.captured(1))).match(header).captured(1));

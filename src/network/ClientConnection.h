@@ -181,22 +181,6 @@ public:
      */
     bool heldBack() const { return heldBack_; }
 
-    /** @brief The frames a connection answers itself; each handler's come from its routes(). */
-    static constexpr FrameSpec kOwnFrames[] = {
-        // Nothing: the client asks who the server is.
-        { MAGIC_SERVER_INFO_REQUEST, 0,                             4 * KiB,             Access::PreLogin },
-        // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
-        { MAGIC_LOGIN,               MAGIC_LOGIN_RESPONSE,          16 * KiB,            Access::PreLogin },
-        // A resume token; a channel id; a presence; an invite pause.
-        { MAGIC_LOGIN_RESUME,        MAGIC_LOGIN_RESPONSE,          4 * KiB,             Access::PreLogin },
-        { MAGIC_PRESENCE_SET,        0,                             4 * KiB,             Access::LoggedIn },
-        { MAGIC_VIEWING,             0,                             4 * KiB,             Access::LoggedIn },
-        // An animated avatar of up to 1 MiB or a banner of up to 2 MiB, as base64, one per update.
-        { MAGIC_UPDATE,              MAGIC_UPDATE_RESPONSE,         kLargestRequestBody, Access::DuringPasswordChange },
-        { MAGIC_ACCOUNT_DELETE,      MAGIC_ACCOUNT_DELETE_RESPONSE, kAnyBody,            Access::LoggedIn },
-        { MAGIC_LOGOUT,              0,                             kAnyBody,            Access::DuringPasswordChange },
-    };
-
     /** @brief The frames only links send, beside handlePlexusFrame(); a link's hello and confirm come before login. */
     static constexpr FrameSpec kLinkFrames[] = {
         // A link's hello, confirm, acknowledgement and liveness: keys, nonces, a signature, a number.
@@ -354,8 +338,8 @@ private:
      */
     bool handleLogoutCommand();
 
-    /** @brief Applies a moderation action, then rebroadcasts the roster. */
-    void handleUserManagementCommand(const std::string& messageStr);
+    /** @brief A device names itself (hello) or publishes the account's list; its mailbox goes out once it is known. */
+    void handleDeviceNamed(const std::string& messageStr, bool publish);
 
     /** @brief The most any frame may declare once logged in: the largest request, padded. */
     static constexpr quint32 kLargestFrame = kLargestRequestBody + network::frame::kPadQuantum;
@@ -509,6 +493,26 @@ private:
 
     /** @brief The server's profile as this connection signed it; its picture goes with the answer. */
     std::shared_ptr<const synapsys::services::ServerProfile::Snapshot> profile_;
+
+public:
+    /** @brief The frames a connection answers itself; each handler's come from its routes(). */
+    static constexpr FrameSpec kOwnFrames[] = {
+        // Nothing: the client asks who the server is.
+        { MAGIC_SERVER_INFO_REQUEST, 0,                                  4 * KiB,             Access::PreLogin, on<&ClientConnection::answerServerInfo> },
+        // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
+        { MAGIC_LOGIN,               MAGIC_LOGIN_RESPONSE,               16 * KiB,            Access::PreLogin, on<&ClientConnection::handleLoginCommand, false> },
+        // A resume token; a channel id; a presence; an invite pause.
+        { MAGIC_LOGIN_RESUME,        MAGIC_LOGIN_RESPONSE,               4 * KiB,             Access::PreLogin, on<&ClientConnection::handleLoginCommand, true> },
+        { MAGIC_PRESENCE_SET,        0,                                  4 * KiB,             Access::LoggedIn, on<&ClientConnection::handlePresenceSet> },
+        { MAGIC_VIEWING,             0,                                  4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleViewing> },
+        // An animated avatar of up to 1 MiB or a banner of up to 2 MiB, as base64, one per update.
+        { MAGIC_UPDATE,              MAGIC_UPDATE_RESPONSE,              kLargestRequestBody, Access::DuringPasswordChange, on<&ClientConnection::handleUpdateCommand> },
+        { MAGIC_ACCOUNT_DELETE,      MAGIC_ACCOUNT_DELETE_RESPONSE,      kAnyBody,            Access::LoggedIn, ends<&ClientConnection::handleAccountDeleteCommand> },
+        { MAGIC_LOGOUT,              0,                                  kAnyBody,            Access::DuringPasswordChange, ends<&ClientConnection::handleLogoutCommand> },
+        { MAGIC_DEVICE_HELLO,        MAGIC_DEVICE_HELLO_RESPONSE,        4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, false> },
+        // A signed list of five devices and those that leave it.
+        { MAGIC_DEVICE_LIST_PUBLISH, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 8 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, true> },
+    };
 };
 
 } // namespace synapsys::controller

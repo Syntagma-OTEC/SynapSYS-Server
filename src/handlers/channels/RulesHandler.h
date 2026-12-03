@@ -25,15 +25,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Nothing, a version, or a channel id.
-            { MAGIC_RULES_GET,    MAGIC_RULES_GET_RESPONSE,    4 * KiB,   Access::LoggedIn },
-            { MAGIC_RULES_AGREE,  MAGIC_RULES_AGREE_RESPONSE,  4 * KiB,   Access::LoggedIn },
-            { MAGIC_POST_ARCHIVE, MAGIC_POST_ARCHIVE_RESPONSE, 4 * KiB,   Access::LoggedIn },
-            // The rules' sealed words, every rule at its longest.
-            { MAGIC_RULES_SAVE,   MAGIC_RULES_SAVE_RESPONSE,   512 * KiB, Access::LoggedIn },
-        };
-
         /** @brief The rules, and where the asker stands with them. */
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -45,5 +36,14 @@ namespace synapsys::controller {
 
         /** @brief An announcements channel's posts per month. */
         void handleArchive(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Nothing, a version, or a channel id.
+            { MAGIC_RULES_GET,    MAGIC_RULES_GET_RESPONSE,    4 * KiB,   Access::LoggedIn, on<&RulesHandler::handleGet> },
+            { MAGIC_RULES_AGREE,  MAGIC_RULES_AGREE_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&RulesHandler::handleAgree> },
+            { MAGIC_POST_ARCHIVE, MAGIC_POST_ARCHIVE_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&RulesHandler::handleArchive> },
+            // The rules' sealed words, every rule at its longest.
+            { MAGIC_RULES_SAVE,   MAGIC_RULES_SAVE_RESPONSE,   512 * KiB, Access::LoggedIn, on<&RulesHandler::handleSave> },
+        };
     };
 }

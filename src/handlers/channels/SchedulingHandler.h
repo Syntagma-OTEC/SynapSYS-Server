@@ -25,15 +25,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A channel or a poll; a poll's sealed title and its days; an answer's bitmap.
-            { MAGIC_SCHED_GET,    MAGIC_SCHED_GET_RESPONSE,    4 * KiB, Access::LoggedIn },
-            { MAGIC_SCHED_ANSWER, MAGIC_SCHED_ANSWER_RESPONSE, 4 * KiB, Access::LoggedIn },
-            { MAGIC_SCHED_CLOSE,  MAGIC_SCHED_CLOSE_RESPONSE,  4 * KiB, Access::LoggedIn },
-            { MAGIC_SCHED_REMIND, MAGIC_SCHED_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn },
-            { MAGIC_SCHED_CREATE, MAGIC_SCHED_CREATE_RESPONSE, 8 * KiB, Access::LoggedIn },
-        };
-
         /** @brief The channel's poll: its slots, how many are free in each, who answered and who has not, and earlier polls. */
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -48,5 +39,14 @@ namespace synapsys::controller {
 
         /** @brief Tells those who have not answered that the poll waits for them. */
         void handleRemind(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A channel or a poll; a poll's sealed title and its days; an answer's bitmap.
+            { MAGIC_SCHED_GET,    MAGIC_SCHED_GET_RESPONSE,    4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleGet> },
+            { MAGIC_SCHED_ANSWER, MAGIC_SCHED_ANSWER_RESPONSE, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleAnswer> },
+            { MAGIC_SCHED_CLOSE,  MAGIC_SCHED_CLOSE_RESPONSE,  4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleClose> },
+            { MAGIC_SCHED_REMIND, MAGIC_SCHED_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleRemind> },
+            { MAGIC_SCHED_CREATE, MAGIC_SCHED_CREATE_RESPONSE, 8 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleCreate> },
+        };
     };
 }

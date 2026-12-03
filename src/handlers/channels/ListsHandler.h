@@ -26,28 +26,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Ids, a column, an index, a flag, a thread's name.
-            { MAGIC_LIST_GET,             MAGIC_LIST_GET_RESPONSE,             4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_ITEM,            MAGIC_LIST_ITEM_RESPONSE,            4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_MOVE,            MAGIC_LIST_MOVE_RESPONSE,            4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_CHECK,           MAGIC_LIST_CHECK_RESPONSE,           4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_VOTE,            MAGIC_LIST_VOTE_RESPONSE,            4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_DELETE,          MAGIC_LIST_DELETE_RESPONSE,          4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_THREAD,          MAGIC_LIST_THREAD_RESPONSE,          4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_TEMPLATES,       MAGIC_LIST_TEMPLATES_RESPONSE,       4 * KiB,    Access::LoggedIn },
-            { MAGIC_LIST_TEMPLATE_DELETE, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 4 * KiB,    Access::LoggedIn },
-            // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
-            { MAGIC_LIST_CREATE,          MAGIC_LIST_CREATE_RESPONSE,          320 * KiB,  Access::LoggedIn },
-            { MAGIC_LIST_EDIT,            MAGIC_LIST_EDIT_RESPONSE,            320 * KiB,  Access::LoggedIn },
-            // A list's sealed columns and labels, and their ids.
-            { MAGIC_LIST_SETTINGS_SAVE,   MAGIC_LIST_SETTINGS_SAVE_RESPONSE,   96 * KiB,   Access::LoggedIn },
-            // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
-            { MAGIC_LIST_TEMPLATE_SAVE,   MAGIC_LIST_TEMPLATE_SAVE_RESPONSE,   80 * KiB,   Access::LoggedIn },
-            // A list's sealed settings and the sample items of a template, each sealed.
-            { MAGIC_LIST_TEMPLATE_APPLY,  MAGIC_LIST_TEMPLATE_APPLY_RESPONSE,  1024 * KiB, Access::LoggedIn },
-        };
-
         /** @brief A list's settings and all its items, without their words. */
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -89,5 +67,27 @@ namespace synapsys::controller {
 
         /** @brief MAGIC_LIST_TEMPLATE_APPLY: a template's columns, labels and sample items, sealed, into a list. */
         void handleTemplateApply(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Ids, a column, an index, a flag, a thread's name.
+            { MAGIC_LIST_GET,             MAGIC_LIST_GET_RESPONSE,             4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleGet> },
+            { MAGIC_LIST_ITEM,            MAGIC_LIST_ITEM_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleItem> },
+            { MAGIC_LIST_MOVE,            MAGIC_LIST_MOVE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleMove> },
+            { MAGIC_LIST_CHECK,           MAGIC_LIST_CHECK_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleCheck> },
+            { MAGIC_LIST_VOTE,            MAGIC_LIST_VOTE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleVote> },
+            { MAGIC_LIST_DELETE,          MAGIC_LIST_DELETE_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleDelete> },
+            { MAGIC_LIST_THREAD,          MAGIC_LIST_THREAD_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleThread> },
+            { MAGIC_LIST_TEMPLATES,       MAGIC_LIST_TEMPLATES_RESPONSE,       4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplates> },
+            { MAGIC_LIST_TEMPLATE_DELETE, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplateDelete> },
+            // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
+            { MAGIC_LIST_CREATE,          MAGIC_LIST_CREATE_RESPONSE,          320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleCreate> },
+            { MAGIC_LIST_EDIT,            MAGIC_LIST_EDIT_RESPONSE,            320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleEdit> },
+            // A list's sealed columns and labels, and their ids.
+            { MAGIC_LIST_SETTINGS_SAVE,   MAGIC_LIST_SETTINGS_SAVE_RESPONSE,   96 * KiB,   Access::LoggedIn, on<&ListsHandler::handleSettingsSave> },
+            // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
+            { MAGIC_LIST_TEMPLATE_SAVE,   MAGIC_LIST_TEMPLATE_SAVE_RESPONSE,   80 * KiB,   Access::LoggedIn, on<&ListsHandler::handleTemplateSave> },
+            // A list's sealed settings and the sample items of a template, each sealed.
+            { MAGIC_LIST_TEMPLATE_APPLY,  MAGIC_LIST_TEMPLATE_APPLY_RESPONSE,  1024 * KiB, Access::LoggedIn, on<&ListsHandler::handleTemplateApply> },
+        };
     };
 }

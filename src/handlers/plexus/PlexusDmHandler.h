@@ -38,21 +38,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A server and up to 100 ids; a server, a person and a flag.
-            { MAGIC_PLEXUS_PROFILES_FETCH, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 8 * KiB, Access::LoggedIn },
-            // Nothing; a server, a name and a size; a word (cross-server DMs).
-            { MAGIC_PLEXUS_PEERS_FETCH,    MAGIC_PLEXUS_PEERS_FETCH_RESPONSE,    4 * KiB, Access::LoggedIn },
-            { MAGIC_PLEXUS_DM_LOOKUP,      MAGIC_PLEXUS_DM_LOOKUP_RESPONSE,      4 * KiB, Access::LoggedIn },
-            { MAGIC_PLEXUS_REQUESTS_SET,   MAGIC_PLEXUS_REQUESTS_SET_RESPONSE,   4 * KiB, Access::LoggedIn },
-        };
-
-        /** @return Whether @p magic is one of the DM frames that take a remote form. */
-        static bool takesRemote(quint32 magic);
-
-        /** @return Whether @p magic is one of DMHandler's frames that never do: one naming a server is refused. */
-        static bool localOnly(quint32 magic);
-
         /**
          * @brief Whether a request body may name a server: read whole only when it might.
          *
@@ -61,7 +46,7 @@ namespace synapsys::controller {
          */
         static bool mayNameServer(const std::string& body);
 
-        /** @brief A DM frame that names a server (the caller checked takesRemote() and namesServer()). */
+        /** @brief A DM frame that names a server (the caller checked its row takes one and namesServer()). */
         void handleRemote(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief A local-only DM frame that names a server: refused, as a malformed one. */
@@ -91,6 +76,16 @@ namespace synapsys::controller {
         void end(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void send(const QJsonObject& request, bool edit, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            // A server and up to 100 ids; a server, a person and a flag.
+            { MAGIC_PLEXUS_PROFILES_FETCH, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 8 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleProfilesFetch> },
+            // Nothing; a server, a name and a size; a word (cross-server DMs).
+            { MAGIC_PLEXUS_PEERS_FETCH,    MAGIC_PLEXUS_PEERS_FETCH_RESPONSE,    4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handlePeersFetch> },
+            { MAGIC_PLEXUS_DM_LOOKUP,      MAGIC_PLEXUS_DM_LOOKUP_RESPONSE,      4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleLookup> },
+            { MAGIC_PLEXUS_REQUESTS_SET,   MAGIC_PLEXUS_REQUESTS_SET_RESPONSE,   4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleRequestsSet> },
+        };
     };
 
     /** @brief What plexus/dm/PlexusDm needs of the connections and the audit log: the server's wiring passes it in. */

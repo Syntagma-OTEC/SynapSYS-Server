@@ -34,29 +34,8 @@ namespace synapsys::controller {
     /** @brief Handles every DM-related request. */
     class DMHandler : public FramesOf<DMHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_DM_KEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_PREKEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_IDENTITY_REQUEST,    MAGIC_DM_IDENTITY_RESPONSE,     kAnyBody,  Access::LoggedIn },
-            { MAGIC_PREKEY_BUNDLE_REQUEST,  MAGIC_PREKEY_BUNDLE_RESPONSE,   kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_MAILBOX_PREF_UPDATE, 0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_REQUEST,             0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_REQUEST_ACCEPT,      0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_REQUEST_REJECT,      0,                              kAnyBody,  Access::LoggedIn },
-            { MAGIC_BLOCK_SET,              MAGIC_BLOCK_SET_RESPONSE,       kAnyBody,  Access::LoggedIn },
-            { MAGIC_DM_SESSION_END,         0,                              kAnyBody,  Access::LoggedIn },
-            // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
-            { MAGIC_DM_MESSAGE_SEND,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn },
-            { MAGIC_DM_MESSAGE_EDIT,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn },
-            // A message id and an emoji; two row ids.
-            { MAGIC_DM_MAILBOX_ACK,         0,                              4 * KiB,   Access::LoggedIn },
-        };
         ~DMHandler();
 
         // --- Key distribution --------------------------------------------------
@@ -283,6 +262,25 @@ namespace synapsys::controller {
         /** @brief The highest ids this connection has acknowledged: an id only ever goes up. */
         quint64 ackedMessages_ = 0;
         quint64 ackedControls_ = 0;
+
+    public:
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_DM_KEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityUpload>, Remote::Refused },
+            { MAGIC_PREKEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyUpload>, Remote::Refused },
+            { MAGIC_DM_IDENTITY_REQUEST,    MAGIC_DM_IDENTITY_RESPONSE,     kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityRequest>, Remote::Taken },
+            { MAGIC_PREKEY_BUNDLE_REQUEST,  MAGIC_PREKEY_BUNDLE_RESPONSE,   kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyBundleRequest>, Remote::Taken },
+            { MAGIC_DM_MAILBOX_PREF_UPDATE, 0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmMailboxPrefUpdate>, Remote::Refused },
+            { MAGIC_DM_REQUEST,             0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequest>, Remote::Taken },
+            { MAGIC_DM_REQUEST_ACCEPT,      0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestAccept>, Remote::Taken },
+            { MAGIC_DM_REQUEST_REJECT,      0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestReject>, Remote::Taken },
+            { MAGIC_BLOCK_SET,              MAGIC_BLOCK_SET_RESPONSE,       kAnyBody,  Access::LoggedIn, on<&DMHandler::handleBlockSet>, Remote::Taken },
+            { MAGIC_DM_SESSION_END,         0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmSessionEnd>, Remote::Taken },
+            // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
+            { MAGIC_DM_MESSAGE_SEND,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageSend>, Remote::Taken },
+            { MAGIC_DM_MESSAGE_EDIT,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageEdit>, Remote::Taken },
+            // A message id and an emoji; two row ids.
+            { MAGIC_DM_MAILBOX_ACK,         0,                              4 * KiB,   Access::LoggedIn, on<&DMHandler::handleDmMailboxAck>, Remote::Refused },
+        };
     };
 
 }

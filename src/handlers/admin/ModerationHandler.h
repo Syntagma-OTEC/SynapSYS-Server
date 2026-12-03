@@ -26,15 +26,7 @@ namespace synapsys::controller {
     /** @brief Applies promote / demote / kick / ban / unban / delete. */
     class ModerationHandler : public FramesOf<ModerationHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
-
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_USER_MGMT_ACTION, MAGIC_USER_MGMT_ACTION_RESPONSE, kAnyBody, Access::LoggedIn },
-        };
 
         /**
          * @brief Validates and applies a user-management action.
@@ -47,8 +39,12 @@ namespace synapsys::controller {
         bool handleUserManagementAction(const std::string& message, SocketType clientSocket,
                                          Client& client, SecureLayer* secureLayer);
 
-    private:
-        /** @brief Shared server context: state, user DB, message handler, services. */
+        /** @brief MAGIC_USER_MGMT_ACTION: the action, then everyone's roster again once it changed something. */
+        void handleUserManagement(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_USER_MGMT_ACTION, MAGIC_USER_MGMT_ACTION_RESPONSE, kAnyBody, Access::LoggedIn, on<&ModerationHandler::handleUserManagement> },
+        };
     };
 
 }

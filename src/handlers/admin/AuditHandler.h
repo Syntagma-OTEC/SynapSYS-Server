@@ -29,15 +29,7 @@ namespace synapsys::controller {
     /** @brief Answers MAGIC_AUDIT_LOG_REQUEST. */
     class AuditHandler : public FramesOf<AuditHandler> {
     public:
-        /**
-         * @brief Constructs the handler.
-         * @param context Shared server state, databases and services.
-         */
         using FramesOf::FramesOf;
-
-        static constexpr FrameSpec kFrames[] = {
-            { MAGIC_AUDIT_LOG_REQUEST, MAGIC_AUDIT_LOG_RESPONSE, kAnyBody, Access::LoggedIn },
-        };
 
         /**
          * @brief Sends one page of entries, newest first, filtered as asked.
@@ -46,6 +38,10 @@ namespace synapsys::controller {
          * Audit Log, and INVALID_FORMAT for a filter that is not one there is.
          */
         void handleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            { MAGIC_AUDIT_LOG_REQUEST, MAGIC_AUDIT_LOG_RESPONSE, kAnyBody, Access::LoggedIn, on<&AuditHandler::handleRequest> },
+        };
     };
 
 }

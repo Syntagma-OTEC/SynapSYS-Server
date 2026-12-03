@@ -27,22 +27,22 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // Watch together: a channel, an item and a position or a word.
-            { MAGIC_WATCH_START,    MAGIC_WATCH_START_RESPONSE,    4 * KiB, Access::LoggedIn },
-            { MAGIC_WATCH_CONTROL,  MAGIC_WATCH_CONTROL_RESPONSE,  4 * KiB, Access::LoggedIn },
-            { MAGIC_WATCH_SETTINGS, MAGIC_WATCH_SETTINGS_RESPONSE, 4 * KiB, Access::LoggedIn },
-            { MAGIC_WATCH_STATUS,   MAGIC_WATCH_STATUS_RESPONSE,   4 * KiB, Access::LoggedIn },
-            { MAGIC_WATCH_STOP,     MAGIC_WATCH_STOP_RESPONSE,     4 * KiB, Access::LoggedIn },
-            { MAGIC_WATCH_GET,      MAGIC_WATCH_GET_RESPONSE,      4 * KiB, Access::LoggedIn },
-        };
-
         void handleStart(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleControl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleStop(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // Watch together: a channel, an item and a position or a word.
+            { MAGIC_WATCH_START,    MAGIC_WATCH_START_RESPONSE,    4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStart> },
+            { MAGIC_WATCH_CONTROL,  MAGIC_WATCH_CONTROL_RESPONSE,  4 * KiB, Access::LoggedIn, on<&WatchHandler::handleControl> },
+            { MAGIC_WATCH_SETTINGS, MAGIC_WATCH_SETTINGS_RESPONSE, 4 * KiB, Access::LoggedIn, on<&WatchHandler::handleSettings> },
+            { MAGIC_WATCH_STATUS,   MAGIC_WATCH_STATUS_RESPONSE,   4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStatus> },
+            { MAGIC_WATCH_STOP,     MAGIC_WATCH_STOP_RESPONSE,     4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStop> },
+            { MAGIC_WATCH_GET,      MAGIC_WATCH_GET_RESPONSE,      4 * KiB, Access::LoggedIn, on<&WatchHandler::handleGet> },
+        };
     };
 
     namespace watch {

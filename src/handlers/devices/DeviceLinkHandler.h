@@ -33,15 +33,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A device id; an account id; nothing; a reason; a link's id and platform.
-            { MAGIC_LINK_WAIT, MAGIC_LINK_WAIT_RESPONSE, 4 * KiB,   Access::LoggedIn },
-            { MAGIC_LINK_JOIN, MAGIC_LINK_JOIN_RESPONSE, 4 * KiB,   Access::LoggedIn },
-            { MAGIC_LINK_END,  0,                        4 * KiB,   Access::LoggedIn },
-            // One payload of a device link: 192 KiB, in base64.
-            { MAGIC_LINK_MSG,  0,                        260 * KiB, Access::LoggedIn },
-        };
-
         /**
          * @brief Opens the account's pending link from a device its list does not hold; ends an older one.
          * @param message {sid: 32 hex digits, platform: linux|windows|macos|other}.
@@ -71,6 +62,15 @@ namespace synapsys::controller {
          * @param message {reason?}.
          */
         void handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A device id; an account id; nothing; a reason; a link's id and platform.
+            { MAGIC_LINK_WAIT, MAGIC_LINK_WAIT_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleWait> },
+            { MAGIC_LINK_JOIN, MAGIC_LINK_JOIN_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleJoin> },
+            { MAGIC_LINK_END,  0,                        4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleEnd> },
+            // One payload of a device link: 192 KiB, in base64.
+            { MAGIC_LINK_MSG,  0,                        260 * KiB, Access::LoggedIn, on<&DeviceLinkHandler::handleMessage> },
+        };
     };
 
     /** @brief Ends whatever link a connection that is ending was part of; the other side is told. */

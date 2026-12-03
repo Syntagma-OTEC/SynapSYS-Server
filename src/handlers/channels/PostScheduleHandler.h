@@ -30,14 +30,6 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        static constexpr FrameSpec kFrames[] = {
-            // A post's copies, each sealed as a message at its longest, with their covers and roles.
-            { MAGIC_POST_SCHEDULE,        MAGIC_POST_SCHEDULE_RESPONSE,        320 * KiB, Access::LoggedIn },
-            // Ids, a version, an index, a flag.
-            { MAGIC_POST_SCHEDULED,       MAGIC_POST_SCHEDULED_RESPONSE,       4 * KiB,   Access::LoggedIn },
-            { MAGIC_POST_SCHEDULE_CANCEL, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 4 * KiB,   Access::LoggedIn },
-        };
-
         /** @brief A post set for later, in one channel or several; or one waiting, changed. */
         void handleSchedule(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -46,6 +38,14 @@ namespace synapsys::controller {
 
         /** @brief A waiting post cancelled, every copy of it. */
         void handleCancel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        static constexpr FrameSpec kFrames[] = {
+            // A post's copies, each sealed as a message at its longest, with their covers and roles.
+            { MAGIC_POST_SCHEDULE,        MAGIC_POST_SCHEDULE_RESPONSE,        320 * KiB, Access::LoggedIn, on<&PostScheduleHandler::handleSchedule> },
+            // Ids, a version, an index, a flag.
+            { MAGIC_POST_SCHEDULED,       MAGIC_POST_SCHEDULED_RESPONSE,       4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleScheduled> },
+            { MAGIC_POST_SCHEDULE_CANCEL, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleCancel> },
+        };
     };
 
     /** @brief Sets up every waiting post to go out at its time. Call once the server is ready. */

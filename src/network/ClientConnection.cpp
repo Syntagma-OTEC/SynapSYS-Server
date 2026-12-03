@@ -143,8 +143,8 @@ ClientConnection::ClientConnection(
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
 {
-    frames_.add(kOwnFrames);
-    for (const FrameHandler* handler : std::initializer_list<const FrameHandler*>{
+    frames_.add(kOwnFrames, this);
+    for (FrameHandler* handler : std::initializer_list<FrameHandler*>{
              &attachments_, &audit_, &auth_, &chat_, &dm_, &devices_, &keyLogs_, &links_, &sync_, &gifs_, &moderation_,
              &recovery_, &codes_, &roleHandler_, &threads_, &cards_, &rules_, &roleMenus_, &watch_, &forum_, &docs_,
              &postSchedule_, &postAcks_, &lists_, &media_, &calls_, &events_, &scheduling_, &templates_, &reflexes_,
@@ -294,7 +294,7 @@ bool ClientConnection::consumeHandshake() {
 }
 
 const FrameSpec* ClientConnection::specFor(quint32 magic) const {
-    if (const FrameSpec* row = frames_.find(magic)) return row;
+    if (const FrameTable::Route* route = frames_.find(magic)) return route->spec;
     for (const FrameSpec& link : kLinkFrames)
         if (link.magic == magic) return &link;
     return nullptr;
@@ -618,295 +618,29 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
         return true;
     }
 
-    // Plexus Hubs: every 0x1D frame is the hub handler's.
-    if (HubHandler::handles(magic)) {
-        hubs_.handle(magic, messageStr, socket, client, secureLayer.get());
-        return true;
-    }
-
     // A DM frame that names another server is the Plexus DM handler's alone, so a remote id is never read as a
     // local one; DMHandler's other frames refuse one that does. Read whole only when the body may hold such a key.
-    if ((PlexusDmHandler::takesRemote(magic) || PlexusDmHandler::localOnly(magic)) && PlexusDmHandler::mayNameServer(messageStr)) {
+    const FrameTable::Route* route = frames_.find(magic);
+    if (route && route->spec->remote != Remote::None && PlexusDmHandler::mayNameServer(messageStr)) {
         const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object();
         if (services::plexusdm::namesServer(request)) {
-            if (PlexusDmHandler::takesRemote(magic)) plexusDm_.handleRemote(magic, request, socket, client, secureLayer.get());
+            if (route->spec->remote == Remote::Taken) plexusDm_.handleRemote(magic, request, socket, client, secureLayer.get());
             else plexusDm_.refuseRemote(magic, socket, client, secureLayer.get());
             return true;
         }
     }
 
-    switch (magic) {
-        case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
-        case MAGIC_LOGIN:                  handleLoginCommand(messageStr, false);                                                break;
-        case MAGIC_LOGIN_RESUME:           handleLoginCommand(messageStr, true);                                                 break;
-        case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, client, secureLayer.get());                 break;
-        case MAGIC_SERVER_INFO_REQUEST:    answerServerInfo();                                                                   break;
-        case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
-        case MAGIC_ACCOUNT_DELETE:         if (!handleAccountDeleteCommand(messageStr)) return false;                           break;
-        case MAGIC_LOGOUT:                 return handleLogoutCommand();
-        case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
-        case MAGIC_CHANNEL_UNREAD_QUERY:   chat_.handleChannelUnreadQuery(messageStr, socket, secureLayer.get());                break;
-        case MAGIC_CHANNEL_VIEWERS:        chat_.handleChannelViewers(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_MSG_LOOKUP:             chat_.handleMessageLookup(messageStr, socket, secureLayer.get());                     break;
-        case MAGIC_MSG_EDIT:               chat_.handleMessageEdit(messageStr, socket, secureLayer.get());                       break;
-        case MAGIC_MSG_DELETE:             chat_.handleMessageDelete(messageStr, socket, secureLayer.get());                     break;
-        case MAGIC_MSG_BULK_DELETE:        chat_.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_MSG_BULK_MOVE:          chat_.handleMessageBulkMove(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_TYPING_START:           chat_.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);        break;
-        case MAGIC_TYPING_STOP:            chat_.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false);       break;
+    // Its handler, by its row.
+    if (route)
+        return route->spec->run(route->owner, Request{ magic, route->spec->response, messageStr, socket, client, secureLayer.get(), peerIp });
 
-        case MAGIC_DM_KEY_UPLOAD:          dm_.handleDmIdentityUpload(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_PREKEY_UPLOAD:          dm_.handlePrekeyUpload(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_DM_IDENTITY_REQUEST:    dm_.handleDmIdentityRequest(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_PREKEY_BUNDLE_REQUEST:  dm_.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_DM_MAILBOX_ACK:         dm_.handleDmMailboxAck(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_PRESENCE_SET:           handlePresenceSet(messageStr);                                                       break;
-        case MAGIC_VIEWING:                handleViewing(messageStr);                                                           break;
-        case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_BLOCK_SET:              dm_.handleBlockSet(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_DM_SESSION_END:         dm_.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_DM_MESSAGE_EDIT:        dm_.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());               break;
-
-        case MAGIC_DEVICE_HELLO:
-            // A linked device's mailbox goes out once it is known which device it is.
-            if (devices_.handleHello(messageStr, socket, client, secureLayer.get()))
-                dm_.sendDmPostLoginData(socket, client, secureLayer.get());
-            break;
-        case MAGIC_DEVICE_LIST_PUBLISH:
-            if (devices_.handlePublish(messageStr, socket, client, secureLayer.get()))
-                dm_.sendDmPostLoginData(socket, client, secureLayer.get());
-            break;
-        case MAGIC_DEVICE_LIST_FETCH:      devices_.handleFetch(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_KEYLOG_HEAD:            keyLogs_.handleHead(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_KEYLOG_CONSISTENCY:     keyLogs_.handleConsistency(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_LINK_WAIT:              links_.handleWait(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LINK_JOIN:              links_.handleJoin(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LINK_MSG:               links_.handleMessage(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_LINK_END:               links_.handleEnd(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_SYNC_APPEND:            sync_.handleAppend(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_SYNC_READ:              sync_.handleRead(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_SYNC_COMPACT_BEGIN:     sync_.handleCompactBegin(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_SYNC_COMPACT_COMMIT:    sync_.handleCompactCommit(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_SYNC_SET_ENABLED:       sync_.handleSetEnabled(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_SYNC_PEER_OFFER:        sync_.handlePeerOffer(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_SYNC_PEER_MSG:          sync_.handlePeerMessage(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_SYNC_PEER_END:          sync_.handlePeerEnd(messageStr, socket, client, secureLayer.get());                   break;
-
-        case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
-
-        case MAGIC_RECOVERY_REQUEST:       recovery_.handleRecoveryRequest(messageStr, socket, peerIp, secureLayer.get());       break;
-        case MAGIC_RECOVERY_VERIFY:        recovery_.handleRecoveryVerify(messageStr, socket, peerIp, secureLayer.get());        break;
-        case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, peerIp, secureLayer.get());    break;
-        case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
-        case MAGIC_RECOVERY_PROVISION:     auth_.handleRecoveryProvision(messageStr, socket, client, secureLayer.get());      break;
-        case MAGIC_BACKUP_CODE_OPEN:       codes_.handleOpen(messageStr, socket, client, peerIp, secureLayer.get());          break;
-        case MAGIC_CODE_WRAPS_SET:         codes_.handleWrapsSet(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_KEYRING_SET:            codes_.handleKeyringSet(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_APOPTOSIS_SET:          auth_.handleApoptosisSet(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_APOPTOSIS_REMOVE:       auth_.handleApoptosisRemove(messageStr, socket, client, secureLayer.get());        break;
-
-        case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
-
-        case MAGIC_ATTACH_BEGIN:           attachments_.handleBegin(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_ATTACH_CHUNK:           attachments_.handleChunk(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_ATTACH_FETCH:           attachments_.handleFetch(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_ATTACH_RELEASE:         attachments_.handleRelease(messageStr, socket, client, secureLayer.get());            break;
-
-        case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_ROLE_MANAGE:            roleHandler_.handleManage(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_INVITE_CREATE:          roleHandler_.handleInviteCreate(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_INVITE_PAUSE:           roleHandler_.handleInvitePause(messageStr, socket, client, secureLayer.get());        break;
-        case MAGIC_INVITE_PAUSE_GET:       roleHandler_.handleInvitePauseGet(messageStr, socket, client, secureLayer.get());     break;
-        case MAGIC_INVITE_LIST:            roleHandler_.handleInviteList(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_INVITE_REVOKE:          roleHandler_.handleInviteRevoke(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_SETTINGS_REQUEST:       roleHandler_.handleSettingsRequest(messageStr, socket, client, secureLayer.get());    break;
-        case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
-        case MAGIC_SERVER_PROFILE_UPDATE:  roleHandler_.handleServerProfileUpdate(messageStr, socket, client, secureLayer.get()); break;
-        case MAGIC_SERVER_PICTURE_REQUEST: roleHandler_.handleServerPictureRequest(messageStr, socket, client, secureLayer.get()); break;
-        case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
-        case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
-        case MAGIC_INBOX:                  chat_.handleInbox(messageStr, socket, secureLayer.get());                             break;
-        case MAGIC_REACTION_SET:           chat_.handleReactionSet(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_THREAD_CREATE:          threads_.handleCreate(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_THREAD_LIST:            threads_.handleList(messageStr, socket, secureLayer.get());                           break;
-        case MAGIC_THREAD_RENAME:          threads_.handleRename(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_THREAD_DELETE:          threads_.handleDelete(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_THREAD_FOLLOW:          threads_.handleFollow(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_THREAD_LOCK:            threads_.handleMark(messageStr, socket, client, secureLayer.get(), false);           break;
-        case MAGIC_THREAD_ARCHIVE:         threads_.handleMark(messageStr, socket, client, secureLayer.get(), true);            break;
-        case MAGIC_THREAD_TO_FORUM:        threads_.handleToForum(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_THREAD_AUDIENCE:        threads_.handleAudience(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_CARD_CREATE:            cards_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_CARD_VOTE:              cards_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CARD_CLOSE:             cards_.handleClose(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_CARD_SUBMIT:            cards_.handleSubmit(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_CARD_MINE:              cards_.handleMine(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CARD_ANSWERS:           cards_.handleAnswers(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_RULES_GET:              rules_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_RULES_SAVE:             rules_.handleSave(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_RULES_AGREE:            rules_.handleAgree(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_MEDIA_ALBUMS:           media_.handleAlbums(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_MEDIA_ALBUM:            media_.handleAlbum(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_MEDIA_ALBUM_EDIT:       media_.handleAlbumEdit(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_CALL_TICKET:            calls_.handleTicket(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_CALL_JOINED:            calls_.handleJoined(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_CALL_LEAVE:             calls_.handleLeave(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_CALL_SELF:              calls_.handleSelf(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CALL_MODERATE:          calls_.handleModerate(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_CALL_LIST:              calls_.handleList(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CALL_ROOMS:             calls_.handleRooms(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_CALL_ROOM_SAVE:         calls_.handleRoomSave(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_CALL_ROOM_DELETE:       calls_.handleRoomDelete(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_CALL_MOVE:              calls_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CALL_TALK:              calls_.handleTalk(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CALL_VOICE_SETTINGS:    calls_.handleVoiceSettings(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_CALL_VOICE:             calls_.handleVoice(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_PLEXUS_CALL_TUNNEL:     calls_.handleCallTunnel(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_CALL_HAND:              calls_.handleHand(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_CALL_WATCH:             calls_.handleWatch(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_EVENT_EDIT:             events_.handleEdit(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_EVENT_DELETE:           events_.handleDelete(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_EVENT_RSVP:             events_.handleRsvp(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_EVENT_ANSWERS:          events_.handleAnswers(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_EVENT_THREAD:           events_.handleThread(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_SCHED_GET:              scheduling_.handleGet(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_SCHED_CREATE:           scheduling_.handleCreate(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_SCHED_ANSWER:           scheduling_.handleAnswer(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_SCHED_CLOSE:            scheduling_.handleClose(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_SCHED_REMIND:           scheduling_.handleRemind(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_TEMPLATE_STATE:         templates_.handleState(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_TEMPLATE_IMPORT:        templates_.handleImport(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_REFLEX_LIST:            reflexes_.handleList(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_REFLEX_GET:             reflexes_.handleGet(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_REFLEX_SAVE:            reflexes_.handleSave(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_REFLEX_DELETE:          reflexes_.handleDelete(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_REFLEX_ENABLE:          reflexes_.handleEnable(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_REFLEX_PAUSE_ALL:       reflexes_.handlePauseAll(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_REFLEX_COMMANDS:        reflexes_.handleCommands(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_REFLEX_COMMAND:         reflexes_.handleCommand(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_REFLEX_ACTIONS:         reflexes_.handleActions(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_REFLEX_ACTION:          reflexes_.handleAction(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_REFLEX_TEST:                 reflexes_.handleTest(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_REFLEX_HISTORY:              reflexes_.handleHistory(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_REFLEX_STOP_RUN:             reflexes_.handleStopRun(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_REFLEX_RUN_AGAIN:            reflexes_.handleRunAgain(messageStr, socket, client, secureLayer.get());        break;
-        case MAGIC_REFLEX_RUN_NOW:              reflexes_.handleRunNow(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_REFLEX_VERSIONS:             reflexes_.handleVersions(messageStr, socket, client, secureLayer.get());        break;
-        case MAGIC_REFLEX_VERSION:              reflexes_.handleVersion(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_REFLEX_RESTORE:              reflexes_.handleRestore(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_REFLEX_VALUES:               reflexes_.handleValues(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_REFLEX_EVENTS:               reflexes_.handleEvents(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_REFLEX_VALUE_ENTRIES:        reflexes_.handleValueEntries(messageStr, socket, client, secureLayer.get());    break;
-        case MAGIC_REFLEX_VALUE_SAVE:           reflexes_.handleValueSave(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_REFLEX_VALUE_DELETE:         reflexes_.handleValueDelete(messageStr, socket, client, secureLayer.get());     break;
-        case MAGIC_REFLEX_VALUE_SET:            reflexes_.handleValueSet(messageStr, socket, client, secureLayer.get());        break;
-        case MAGIC_REFLEX_BUTTON:               reflexes_.handleButton(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_REFLEX_PICK:                 reflexes_.handlePick(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_REFLEX_CHANNEL_TAKEOVER:     reflexes_.handleTakeOver(messageStr, socket, client, secureLayer.get());        break;
-        case MAGIC_ROLEMENU_GET:                roleMenus_.handleGet(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_ROLEMENU_SAVE:               roleMenus_.handleSave(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_ROLEMENU_PICK:               roleMenus_.handlePick(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_WATCH_START:                 watch_.handleStart(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_WATCH_CONTROL:               watch_.handleControl(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_WATCH_SETTINGS:              watch_.handleSettings(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_WATCH_STATUS:                watch_.handleStatus(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_WATCH_STOP:                  watch_.handleStop(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_WATCH_GET:                   watch_.handleGet(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
-        case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
-        case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_FORUM_SETTINGS_GET:     forum_.handleSettingsGet(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_FORUM_SETTINGS_SAVE:    forum_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_FORUM_VOTE:             forum_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_FORUM_LOCK:             forum_.handleLock(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_FORUM_DUPLICATE:        forum_.handleDuplicate(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_FORUM_MERGE:            forum_.handleMerge(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_FORUM_SIMILAR:          forum_.handleSimilar(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_POST_SCHEDULE:          postSchedule_.handleSchedule(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_POST_SCHEDULED:         postSchedule_.handleScheduled(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_POST_SCHEDULE_CANCEL:   postSchedule_.handleCancel(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_POST_ACK:               postAcks_.handleAck(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_POST_ACKS:              postAcks_.handleAcks(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_POST_REMIND:            postAcks_.handleRemind(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_DOCS_SAVE:              docs_.handleSave(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_DOCS_LOCK:              docs_.handleLock(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_DOCS_MOVE:              docs_.handleMove(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_DOCS_HISTORY:           docs_.handleHistory(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_DOCS_VERSION:           docs_.handleVersion(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_DOCS_RESTORE:           docs_.handleRestore(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_DOCS_DELETE:            docs_.handleDelete(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_DOCS_ACCESS:            docs_.handleAccess(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_DOCS_TEMPLATES:         docs_.handleTemplates(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_DOCS_TEMPLATE_SAVE:     docs_.handleTemplateSave(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_DOCS_TEMPLATE_DELETE:   docs_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_DOCS_COMMENTS:          docs_.handleComments(messageStr, socket, client, secureLayer.get());                  break;
-        case MAGIC_DOCS_COMMENT_ADD:       docs_.handleCommentAdd(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_DOCS_COMMENT_RESOLVE:   docs_.handleCommentResolve(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_DOCS_COMMENT_DELETE:    docs_.handleCommentDelete(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_DOCS_SUGGESTION_SETTLE: docs_.handleSuggestionSettle(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_LIST_GET:               lists_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_LIST_ITEM:              lists_.handleItem(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LIST_CREATE:            lists_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_LIST_EDIT:              lists_.handleEdit(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LIST_MOVE:              lists_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LIST_CHECK:             lists_.handleCheck(messageStr, socket, client, secureLayer.get());                    break;
-        case MAGIC_LIST_VOTE:              lists_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_LIST_DELETE:            lists_.handleDelete(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_LIST_THREAD:            lists_.handleThread(messageStr, socket, client, secureLayer.get());                   break;
-        case MAGIC_LIST_SETTINGS_SAVE:     lists_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_LIST_TEMPLATES:         lists_.handleTemplates(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_LIST_TEMPLATE_SAVE:     lists_.handleTemplateSave(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_LIST_TEMPLATE_DELETE:   lists_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_LIST_TEMPLATE_APPLY:    lists_.handleTemplateApply(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
-        case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
-        case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;
-        case MAGIC_AUDIT_LOG_REQUEST:      audit_.handleRequest(messageStr, socket, client, secureLayer.get());                 break;
-        case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
-        case MAGIC_PLEXUS_LINKS_FETCH:     plexusAdmin_.handleFetch(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_PLEXUS_LINK_ADD:        plexusAdmin_.handleAdd(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_PLEXUS_LINK_REMOVE:     plexusAdmin_.handleRemove(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_PLEXUS_LINK_PAUSE:      plexusAdmin_.handlePause(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_PLEXUS_LINK_APPROVE:    plexusAdmin_.handleApprove(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_PLEXUS_SERVER_BLOCK:    plexusAdmin_.handleBlock(messageStr, socket, client, secureLayer.get());              break;
-        case MAGIC_PLEXUS_USER_BLOCK:      plexusAdmin_.handleUserBlock(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_PLEXUS_PROFILES_FETCH:  plexusDm_.handleProfilesFetch(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_PLEXUS_PEERS_FETCH:     plexusDm_.handlePeersFetch(messageStr, socket, client, secureLayer.get());            break;
-        case MAGIC_PLEXUS_DM_LOOKUP:       plexusDm_.handleLookup(messageStr, socket, client, secureLayer.get());                break;
-        case MAGIC_PLEXUS_REQUESTS_SET:    plexusDm_.handleRequestsSet(messageStr, socket, client, secureLayer.get());           break;
-
-        default: {
-            if (++unknownMagics_ > kMaxUnknownMagics) {
-                if (mayWarn())
-                    qWarning() << "Dropping socket" << socket << "-" << unknownMagics_ << "requests nothing handles";
-                return false;
-            }
-
-            if (mayWarn())
-                qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
-            break;
-        }
+    if (++unknownMagics_ > kMaxUnknownMagics) {
+        if (mayWarn())
+            qWarning() << "Dropping socket" << socket << "-" << unknownMagics_ << "requests nothing handles";
+        return false;
     }
+    if (mayWarn())
+        qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
     return true;
 }
 
@@ -1047,12 +781,11 @@ bool ClientConnection::handleLogoutCommand() {
     return false;
 }
 
-void ClientConnection::handleUserManagementCommand(const std::string& messageStr) {
-    const bool changed = moderation_.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
-
-    if (changed && presenceController) {
-        presenceController->refreshUserList();
-    }
+void ClientConnection::handleDeviceNamed(const std::string& messageStr, bool publish) {
+    // A linked device's mailbox goes out once it is known which device it is.
+    const bool named = publish ? devices_.handlePublish(messageStr, socket, client, secureLayer.get())
+                               : devices_.handleHello(messageStr, socket, client, secureLayer.get());
+    if (named) dm_.sendDmPostLoginData(socket, client, secureLayer.get());
 }
 
 void ClientConnection::finish() {
