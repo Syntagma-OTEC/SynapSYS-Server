@@ -8,6 +8,7 @@
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/integrity/RowSeal.h"
+#include "src/handlers/base/ClientRequest.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/plexus/PlexusHandler.h"
 #include "src/handlers/admin/RoleHandler.h"
@@ -475,6 +476,42 @@ namespace {
     }
 }
 
+bool ConsoleController::runLine(QString line) {
+    if (!line.startsWith('/')) {
+        log("[ERR] Commands must start with '/'");
+        return true;
+    }
+
+    line.remove(0, 1);
+    QStringList parts = line.split(' ', Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return false;
+
+    QString cmd = parts.takeFirst().toLower();
+    const auto it = std::find_if(commands_.begin(), commands_.end(),
+                                 [&](const Command& c) { return c.name == cmd; });
+    if (it != commands_.end()) {
+        // A command that cannot reach a database fails alone, not the console with it.
+        try {
+            it->run(parts); // may call poweroff(), which sets running_ = false
+        } catch (const std::exception& e) {
+            log("[ERR] /" + cmd.toStdString() + " failed: " + e.what());
+        }
+    } else {
+        log("[ERR] Unknown command: /" + cmd.toStdString());
+    }
+    return true;
+}
+
+void ConsoleController::handleTestLine(ClientRequest& r) {
+    r.answersOn(kTestConsoleLineResponse);
+    if (!r.loggedIn()) return;
+
+    // Headless only: a console with a screen keeps its own thread for what it draws.
+    if (!r.wellFormed || !g_console || !g_console->headless_) return r.fail(ErrorCode::InvalidJson);
+    g_console->runLine(r.body.value(QStringLiteral("line")).toString());
+    r.ok({{"status", "success"}});
+}
+
 void ConsoleController::processKey(int ch) {
     lastInput_ = std::chrono::steady_clock::now();
 
@@ -528,37 +565,11 @@ void ConsoleController::processKey(int ch) {
         logSensitive("[CMD] " + raw);
         synapsys::utils::FileLogger::instance().write("[CMD] " + raw.substr(0, raw.find(' ')));
 
-        QString line = typed;
-        if (!line.startsWith('/')) {
-            log("[ERR] Commands must start with '/'");
-            std::lock_guard<std::mutex> lock(cursesMutex_);
-            redrawLogPane();
-            redrawInputPane();
-            doupdate();
-            return;
-        }
-
-        line.remove(0, 1);
-        QStringList parts = line.split(' ', Qt::SkipEmptyParts);
-        if (parts.isEmpty()) {
+        if (!runLine(typed)) {
             std::lock_guard<std::mutex> lock(cursesMutex_);
             redrawInputPane();
             doupdate();
             return;
-        }
-
-        QString cmd = parts.takeFirst().toLower();
-        const auto it = std::find_if(commands_.begin(), commands_.end(),
-                                     [&](const Command& c) { return c.name == cmd; });
-        if (it != commands_.end()) {
-            // A command that cannot reach a database fails alone, not the console with it.
-            try {
-                it->run(parts); // may call poweroff(), which sets running_ = false
-            } catch (const std::exception& e) {
-                log("[ERR] /" + cmd.toStdString() + " failed: " + e.what());
-            }
-        } else {
-            log("[ERR] Unknown command: /" + cmd.toStdString());
         }
 
         // poweroff() tears curses down itself when it runs; guard against

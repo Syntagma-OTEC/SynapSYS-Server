@@ -40,6 +40,10 @@ using synapsys::services::InviteCodeService;
 namespace synapsys::controller {
 
     class ConsoleController;
+    struct ClientRequest;
+
+    inline constexpr quint32 kTestConsoleLine = 0x001C00F5;          ///< Test hook: runs one console line.
+    inline constexpr quint32 kTestConsoleLineResponse = 0x101C00F5;  ///< Its answer.
 
     /**
      * @brief The live console, for the Qt message handler to reach.
@@ -94,6 +98,12 @@ namespace synapsys::controller {
 
         /** @brief Rebuilds and redraws every pane, after a terminal resize. */
         void redraw();
+
+        /** @brief Runs one typed line as a command; false when it names none. */
+        bool runLine(QString line);
+
+        /** @brief kTestConsoleLine; the caller checked the test hooks are on. */
+        static void handleTestLine(ClientRequest& r);
 
     private:
         /**

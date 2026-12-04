@@ -5,6 +5,7 @@
 #include "src/utils/AuthUtils.h"
 #include "src/utils/SocketUtils.h"
 #include "src/rules/DeviceRules.h"
+#include "src/console/ConsoleController.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/security/ApoptosisSwitch.h"
 #include "src/plexus/link/PlexusLinks.h"
@@ -604,13 +605,14 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
 
     // Test hooks (PLEXUS_TEST_HOOKS=1) only; without them these magics are nothing, like any unhandled one.
     const bool testHook = magic == kPlexusTestEnqueue || magic == kPlexusTestObserved || magic == kPlexusTestDmTtl
-                          || magic == kPlexusTestHubTtl || magic == kPlexusTestHubMove;
+                          || magic == kPlexusTestHubTtl || magic == kPlexusTestHubMove || magic == kTestConsoleLine;
     if (testHook && context.plexus && context.plexus->testHooks()) {
         // Each hook names the magic it answers on itself.
         ClientRequest hook(Request{ context, magic, 0, messageStr, socket, client, secureLayer.get(), peerIp });
         if (magic == kPlexusTestDmTtl) plexusDm_.handleTestTtl(hook);
         else if (magic == kPlexusTestHubTtl) hubs_.handleTestTtl(hook);
         else if (magic == kPlexusTestHubMove) hubs_.handleTestMove(hook);
+        else if (magic == kTestConsoleLine) ConsoleController::handleTestLine(hook);
         else plexusAdmin_.handleTest(hook);
         return true;
     }
