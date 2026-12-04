@@ -10,7 +10,6 @@
 
 #include <QDateTime>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
@@ -66,12 +65,12 @@ namespace {
             && !name.startsWith(QLatin1Char('@'));
     }
 
-    /**
-     * @brief Cleans every name in a plan and checks it against the server.
-     * @return Empty when the plan fits, else the refusal to send: its error and anything it names.
-     */
-    QJsonObject check(ServerContext& ctx, tmpl::Plan& plan, const Structure& now, bool replaceAllowed) {
-        if (ctx.roles.roles().size() + plan.roles.size() > kMaxRoles) return { {"error", "TOO_MANY_ROLES"} };
+    /** @brief Why a plan does not fit: its error and anything it names. */
+    struct Misfit { ErrorCode code; QJsonObject named; };
+
+    /** @brief Cleans every name in a plan and checks it against the server. @return Nothing when the plan fits. */
+    std::optional<Misfit> check(ServerContext& ctx, tmpl::Plan& plan, const Structure& now, bool replaceAllowed) {
+        if (ctx.roles.roles().size() + plan.roles.size() > kMaxRoles) return Misfit{ ErrorCode::TooManyRoles, {} };
 
         // Kept in the audit log: cleaned like every other name the server keeps.
         plan.name = cleanName(plan.name);
@@ -80,10 +79,10 @@ namespace {
         QSet<QString> seen;
         for (tmpl::PlanRole& role : plan.roles) {
             role.name = cleanName(role.name);
-            if (!validRoleName(role.name)) return { {"error", "INVALID_NAME"}, {"name", role.name} };
+            if (!validRoleName(role.name)) return Misfit{ ErrorCode::InvalidName, { {"name", role.name} } };
 
             const QString folded = role.name.toCaseFolded();
-            if (seen.contains(folded) || ctx.roles.roleByName(role.name)) return { {"error", "NAME_TAKEN"}, {"name", role.name} };
+            if (seen.contains(folded) || ctx.roles.roleByName(role.name)) return Misfit{ ErrorCode::NameTaken, { {"name", role.name} } };
             seen.insert(folded);
         }
 
@@ -93,27 +92,27 @@ namespace {
         QSet<QString> categoryNames;
         for (tmpl::PlanCategory& category : plan.categories) {
             category.name = cleanName(category.name);
-            if (category.name.isEmpty() || category.name.size() > tmpl::kMaxNameChars) return { {"error", "INVALID_FORMAT"} };
+            if (category.name.isEmpty() || category.name.size() > tmpl::kMaxNameChars) return Misfit{ ErrorCode::InvalidFormat, {} };
             if (categoryNames.contains(category.name) || (!replace && now.names.contains(category.name)))
-                return { {"error", "NAME_TAKEN"}, {"name", category.name}, {"kind", "category"} };
+                return Misfit{ ErrorCode::NameTaken, { {"name", category.name}, {"kind", "category"} } };
             categoryNames.insert(category.name);
         }
 
         bool rules = false;
         for (tmpl::PlanChannel& channel : plan.channels) {
             channel.name = cleanName(channel.name);
-            if (channel.name.isEmpty() || channel.name.size() > tmpl::kMaxNameChars) return { {"error", "INVALID_FORMAT"} };
+            if (channel.name.isEmpty() || channel.name.size() > tmpl::kMaxNameChars) return Misfit{ ErrorCode::InvalidFormat, {} };
             rules = rules || channel.type == ChannelType::Rules;
         }
 
         // What the server holds afterwards: what replacing removes is gone by then.
         const int categories = plan.categories.size() + (replace ? 0 : now.categories.size());
         const int channels = plan.channels.size() + (replace ? 0 : now.channels);
-        if (categories > tmpl::kMaxServerCategories || channels > tmpl::kMaxServerChannels) return { {"error", "TOO_MANY_CHANNELS"} };
+        if (categories > tmpl::kMaxServerCategories || channels > tmpl::kMaxServerChannels) return Misfit{ ErrorCode::TooManyChannels, {} };
 
-        if (replace && !replaceAllowed) return { {"error", "REPLACE_NOT_ALLOWED"} };
-        if (rules && !replace && ctx.messageController.rulesChannelId() != 0) return { {"error", "RULES_EXISTS"} };
-        return {};
+        if (replace && !replaceAllowed) return Misfit{ ErrorCode::ReplaceNotAllowed, {} };
+        if (rules && !replace && ctx.messageController.rulesChannelId() != 0) return Misfit{ ErrorCode::RulesExists, {} };
+        return std::nullopt;
     }
 
     /**
@@ -174,50 +173,40 @@ namespace {
     }
 }
 
-void TemplateHandler::handleState(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_TEMPLATE_STATE_RESPONSE)) return;
+void TemplateHandler::handleState(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!ctx.roles.isOwner(actorId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_STATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_STATE_RESPONSE)) return;
+    if (!ctx.roles.isOwner(r.userId)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_STATE_RESPONSE, 0,
-                            {{"status", "success"}, {"replaceAllowed", !ctx.messageController.holdsChannelContent()}});
+    r.ok({{"status", "success"}, {"replaceAllowed", !ctx.messageController.holdsChannelContent()}});
 }
 
-void TemplateHandler::handleImport(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_TEMPLATE_IMPORT_RESPONSE)) return;
-
-    const auto refuse = [&](QJsonObject answer) {
-        secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_IMPORT_RESPONSE, 1, answer);
-    };
+void TemplateHandler::handleImport(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // The whole shape of the server in one request: its owner's alone.
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!ctx.roles.isOwner(actorId)) return refuse({ {"error", "FORBIDDEN"} });
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_TEMPLATE_IMPORT_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!ctx.roles.isOwner(actorId)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    const auto parsed = doc.isObject() ? tmpl::Plan::fromJson(doc.object()) : std::nullopt;
-    if (!parsed) return refuse({ {"error", "INVALID_FORMAT"} });
+    const auto parsed = r.wellFormed ? tmpl::Plan::fromJson(r.body) : std::nullopt;
+    if (!parsed) return r.fail(ErrorCode::InvalidFormat);
     tmpl::Plan plan = *parsed;
 
     std::unique_lock<std::mutex> lock(importMutex, std::try_to_lock);
-    if (!lock.owns_lock()) return refuse({ {"error", "IMPORT_BUSY"} });
+    if (!lock.owns_lock()) return r.fail(ErrorCode::ImportBusy);
 
     // Everything that can be refused is, before the first write; what is wrong
     // with the plan is said before that it came too soon.
     const Structure before = structureOf(ctx);
     const bool replace = plan.mode == tmpl::Mode::Replace;
-    const QJsonObject refusal = check(ctx, plan, before, !replace || !ctx.messageController.holdsChannelContent());
-    if (!refusal.isEmpty()) return refuse(refusal);
+    if (const auto misfit = check(ctx, plan, before, !replace || !ctx.messageController.holdsChannelContent()))
+        return r.fail(misfit->code, misfit->named);
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const qint64 wait = lastImportAt.load() + kPauseMs - now;
-    if (wait > 0) return refuse({ {"error", "IMPORT_TOO_SOON"}, {"retryAfterSeconds", static_cast<int>((wait + 999) / 1000)} });
+    if (wait > 0) return r.fail(ErrorCode::ImportTooSoon, { {"retryAfterSeconds", static_cast<int>((wait + 999) / 1000)} });
 
     // What has been made so far, so that a failure takes it all back.
     QHash<QString, quint64> roleIds;
@@ -239,23 +228,23 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
         RoleHandler::announceRoleChange(ctx);
     };
 
-    const auto fail = [&](const QString& code) {
+    const auto fail = [&](const auto& code) {
         undo();
-        refuse({ {"error", code} });
+        r.fail(code);
     };
 
     // The roles, in their order and above every role there was: nobody below
     // the owner can touch them until they are given out.
     if (!plan.roles.isEmpty()) {
         QVector<RoleDef> defs;
-        for (const tmpl::PlanRole& r : std::as_const(plan.roles)) {
+        for (const tmpl::PlanRole& role : std::as_const(plan.roles)) {
             RoleDef def;
-            def.name = r.name;
-            def.color = r.color;
-            def.permissions = r.permissions;
-            def.hoist = r.hoist;
-            def.mentionable = r.mentionable;
-            def.divider = r.divider;
+            def.name = role.name;
+            def.color = role.color;
+            def.permissions = role.permissions;
+            def.hoist = role.hoist;
+            def.mentionable = role.mentionable;
+            def.divider = role.divider;
             defs.append(def);
         }
 
@@ -282,7 +271,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
         QString error;
         std::vector<AuditEntry> unrecorded;
         const QJsonArray ops{ QJsonObject{ {"type", "delete_channel"}, {"id", QString::number(oldRules)} } };
-        if (!ctx.messageController.applyChannelBatch(ops, unused, error, &unrecorded)) return fail(QStringLiteral("IMPORT_FAILED"));
+        if (!ctx.messageController.applyChannelBatch(ops, unused, error, &unrecorded)) return fail(ErrorCode::ImportFailed);
     }
 
     // An old category named like a new one steps aside under a name of its
@@ -297,7 +286,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
             aside.insert(before.categories[i], before.names[i].left(70) + QStringLiteral(" (") + QString::number(before.categories[i]) + QLatin1Char(')'));
             setAside.insert(before.categories[i], before.names[i]);
         }
-        if (!renameCategories(ctx, aside)) return fail(QStringLiteral("IMPORT_FAILED"));
+        if (!renameCategories(ctx, aside)) return fail(ErrorCode::ImportFailed);
     }
 
     // The categories, then the channels in order, each landing at the end of
@@ -336,7 +325,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
     std::vector<AuditEntry> unrecorded;
     if (!ctx.messageController.applyChannelBatch(ops, items, error, &unrecorded)) {
         qWarning() << "Template import failed:" << error;
-        return fail(QStringLiteral("IMPORT_FAILED"));
+        return fail(ErrorCode::ImportFailed);
     }
 
     // Only now that the new ones stand does the old structure go.
@@ -362,7 +351,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
     for (const tmpl::PlanCategory& c : std::as_const(plan.categories)) categoryMap[c.ref] = QString::number(items.value(clientId(c.ref)));
     for (const tmpl::PlanChannel& c : std::as_const(plan.channels)) channelMap[c.ref] = QString::number(items.value(clientId(c.ref)));
 
-    secureLayer->sendSecure(clientSocket, MAGIC_TEMPLATE_IMPORT_RESPONSE, 0, {
+    r.ok({
         {"status", "success"}, {"roles", roleMap}, {"categories", categoryMap}, {"channels", channelMap}, {"replaced", replaced},
     });
 

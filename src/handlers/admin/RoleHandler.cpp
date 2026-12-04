@@ -22,8 +22,6 @@ using namespace synapsys::model;
 namespace synapsys::controller {
 
 namespace {
-    using synapsys::json::parseObject;
-
     /** @brief Reads a role's editable fields from a request, over an existing role. */
     RoleDef readRole(const QJsonObject& obj, RoleDef base) {
         if (obj.contains("name"))        base.name        = cleanName(obj["name"].toString());
@@ -90,21 +88,18 @@ void RoleHandler::announceRoleChange(ServerContext& ctx) {
     if (ctx.presence) ctx.presence->refreshUserList();
 }
 
-void RoleHandler::handleManage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
+void RoleHandler::handleManage(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString action = obj["action"].toString();
-    auto refuse = [&](const char* code) {
-        secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 1, {{"action", action}, {"error", code}});
-    };
+    const QJsonObject& obj = r.body;
+    const QString action = r.echoed("action");
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t actorId = r.userId;
     const quint64 actorPerms = serverPermissions(ctx, actorId);
-    if (!hasPermission(actorPerms, ManageRoles)) return refuse("FORBIDDEN");
+    if (!hasPermission(actorPerms, ManageRoles)) return r.fail(ErrorCode::Forbidden);
 
     // Every change here is broadcast to everyone, and reordering renumbers the table.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     const bool actorOwner = ctx.roles.isOwner(actorId);
     const int actorTop = ctx.roles.topPosition(actorId);
@@ -116,7 +111,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     QJsonObject auditDetails;
 
     if (action == QLatin1String("create")) {
-        if (obj.contains("divider") && !obj["divider"].isBool()) return refuse("INVALID_FORMAT");
+        if (obj.contains("divider") && !obj["divider"].isBool()) return r.fail(ErrorCode::InvalidFormat);
 
         RoleDef def = readRole(obj, RoleDef{});
         def.divider = obj["divider"].toBool();
@@ -130,7 +125,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         }
 
         // Only what the actor holds: a role is a way to hand permissions on.
-        if (!canGrant(actorPerms, def.permissions)) return refuse("CANNOT_GRANT");
+        if (!canGrant(actorPerms, def.permissions)) return r.fail(ErrorCode::CannotGrant);
         result = ctx.roles.createRole(def, &touched);
         audited = audit::RoleCreate;
         auditDetails = { {"name", def.name}, {"permissions", QString::number(def.permissions)},
@@ -139,10 +134,10 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     } else if (action == QLatin1String("update")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
-        if (!existing) return refuse("ROLE_NOT_FOUND");
+        if (!existing) return r.fail(ErrorCode::RoleNotFound);
         // The owner role is nobody's to manage, but its holder may give it
         // a name and a colour; the service keeps everything else fixed.
-        if (existing->isOwner() ? !actorOwner : !canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+        if (existing->isOwner() ? !actorOwner : !canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
 
         // A divider takes a new name and nothing else, so nothing else is read or logged.
         RoleDef def = *existing;
@@ -153,9 +148,9 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         }
 
         // Permissions being added, not ones the role already had.
-        if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
+        if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return r.fail(ErrorCode::CannotGrant);
 
-        if (obj.contains("selfAssignable") && !obj["selfAssignable"].isBool()) return refuse("INVALID_FORMAT");
+        if (obj.contains("selfAssignable") && !obj["selfAssignable"].isBool()) return r.fail(ErrorCode::InvalidFormat);
         result = ctx.roles.updateRole(def, &*existing);
         touched = roleId;
 
@@ -181,11 +176,11 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     } else if (action == QLatin1String("delete")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
-        if (!existing) return refuse("ROLE_NOT_FOUND");
-        if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+        if (!existing) return r.fail(ErrorCode::RoleNotFound);
+        if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
 
         // Its denying overwrites go with it, for everyone who held it.
-        if (!mayApplyOverwritesOf(ctx, actorId, roleId, false)) return refuse("CANNOT_GRANT");
+        if (!mayApplyOverwritesOf(ctx, actorId, roleId, false)) return r.fail(ErrorCode::CannotGrant);
 
         result = ctx.roles.deleteRole(roleId);
         touched = roleId;
@@ -194,9 +189,9 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     } else if (action == QLatin1String("to_divider")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
-        if (!existing) return refuse("ROLE_NOT_FOUND");
-        if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
-        if (!obj["name"].isString()) return refuse("INVALID_FORMAT");
+        if (!existing) return r.fail(ErrorCode::RoleNotFound);
+        if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
+        if (!obj["name"].isString()) return r.fail(ErrorCode::InvalidFormat);
 
         const QString name = cleanName(obj["name"].toString());
         result = ctx.roles.toDivider(roleId, name, &formerHolders);
@@ -209,31 +204,30 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         QVector<quint64> order;
         for (const QJsonValue& v : obj["order"].toArray()) {
             const quint64 id = v.toString().toULongLong();
-            if (id == 0 || order.contains(id)) return refuse("INVALID_FORMAT");
+            if (id == 0 || order.contains(id)) return r.fail(ErrorCode::InvalidFormat);
             const auto existing = ctx.roles.role(id);
-            if (!existing) return refuse("ROLE_NOT_FOUND");
+            if (!existing) return r.fail(ErrorCode::RoleNotFound);
             // The listed roles swap among the slots they already hold, all of
             // which are below the actor, so nothing rises above them.
-            if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+            if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
             order.append(id);
         }
 
-        if (order.isEmpty()) return refuse("INVALID_FORMAT");
+        if (order.isEmpty()) return r.fail(ErrorCode::InvalidFormat);
         result = ctx.roles.reorder(order);
         audited = audit::RoleReorder;
     } else {
-        return refuse("UNKNOWN_ACTION");
+        return r.fail(ErrorCode::UnknownAction);
     }
 
-    if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+    if (!result.isEmpty()) return r.fail(result);
 
     if (!audited.isEmpty())
         recordAudit(ctx, actorId, audited, audited == audit::RoleReorder ? AuditTarget::None : AuditTarget::Role,
               audited == audit::RoleReorder ? 0 : touched, auditDetails);
 
-    qInfo() << client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
-    secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 0,
-                            {{"status", "success"}, {"action", action}, {"roleId", QString::number(touched)}});
+    qInfo() << r.client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
+    r.ok({{"status", "success"}, {"action", action}, {"roleId", QString::number(touched)}});
 
     // Whoever held a role that became a divider holds it no more.
     for (uint64_t holder : std::as_const(formerHolders)) syncRolesToLiveClients(ctx, holder);
@@ -241,53 +235,34 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     announceRoleChange(ctx);
 }
 
-void RoleHandler::handleSettingsRequest(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void RoleHandler::handleSettingsRequest(ClientRequest& r) {
     // Only while the session stands: one being ended (banned, kicked, its password
     // changed) is out of the clients at once, though its last frames may still arrive.
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SETTINGS_RESPONSE)) return;
+    if (!r.loggedIn()) return;
+    if (!hasServerPermission(ctx, r.userId, Administrator)) return r.fail(ErrorCode::Forbidden);
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, Administrator)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-
-    secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 0,
-                            {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
+    r.ok({{"status", "success"}, {"settings", ctx.services.settings.describe()}});
 }
 
-void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
+void RoleHandler::handleSettingsUpdate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, Administrator)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, Administrator)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString name = obj.value("name").toString();
+    const QString name = r.body.value("name").toString();
 
     // What lets reflexes make channels is the owner's alone: it is a way to add channels without holding Manage Channels.
-    if (name.startsWith(QLatin1String("reflexChannel")) && !ctx.roles.isOwner(actorId)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (name.startsWith(QLatin1String("reflexChannel")) && !ctx.roles.isOwner(actorId)) return r.fail(ErrorCode::Forbidden);
 
     // A whole number, said as one: 50.5 and "50" are not.
-    const QJsonValue given = obj.value("value");
+    const QJsonValue given = r.body.value("value");
     const double asked = given.toDouble(-1);
-    if (!given.isDouble() || asked != static_cast<double>(static_cast<int>(asked))) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!given.isDouble() || asked != static_cast<double>(static_cast<int>(asked))) return r.fail(ErrorCode::InvalidFormat);
 
     int previous = 0;
-    if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) return r.fail(ErrorCode::InvalidFormat);
 
     if (previous != static_cast<int>(asked)) {
         recordAudit(ctx, actorId, audit::SettingsUpdate, AuditTarget::None, 0,
@@ -295,26 +270,20 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
         ctx.messageController.broadcastLimits(ctx.services.settings.values());
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 0,
-                            {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
+    r.ok({{"status", "success"}, {"settings", ctx.services.settings.describe()}});
 }
 
-void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    constexpr quint32 kAnswer = MAGIC_SERVER_PROFILE_UPDATE_RESPONSE;
-    if (!requireLogin(ctx, clientSocket, secureLayer, kAnswer)) return;
+void RoleHandler::handleServerProfileUpdate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // How the server presents itself to everyone, before they have signed in too: the owner's alone.
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!ctx.roles.isOwner(actorId)) {
-        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Profile], QString::number(actorId), clientSocket, secureLayer, kAnswer)) return;
+    const uint64_t actorId = r.userId;
+    if (!ctx.roles.isOwner(actorId)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Profile])) return;
 
-    const QJsonObject obj = parseObject(message);
-    const auto refuse = [&](const char* error) { secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", error}}); };
+    const QJsonObject& obj = r.body;
     for (const char* key : { "name", "motd", "picture", "still" })
-        if (obj.contains(QLatin1String(key)) && !obj.value(QLatin1String(key)).isString()) return refuse("INVALID_FORMAT");
+        if (obj.contains(QLatin1String(key)) && !obj.value(QLatin1String(key)).isString()) return r.fail(ErrorCode::InvalidFormat);
 
     const auto now = ctx.services.profile.current();
     using services::ServerProfile;
@@ -323,12 +292,12 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
     QString name = now->name;
     if (obj.contains("name")) {
         name = cleanName(obj.value("name").toString());
-        if (name.size() < ServerProfile::kMinName || name.size() > ServerProfile::kMaxName) return refuse("NAME_INVALID");
+        if (name.size() < ServerProfile::kMinName || name.size() > ServerProfile::kMaxName) return r.fail(ErrorCode::NameInvalid);
     }
     QString motd = now->motd;
     if (obj.contains("motd")) {
         motd = cleanName(obj.value("motd").toString());
-        if (motd.size() > ServerProfile::kMaxMotd) return refuse("MOTD_TOO_LONG");
+        if (motd.size() > ServerProfile::kMaxMotd) return r.fail(ErrorCode::MotdTooLong);
     }
 
     // The picture: kept, taken away (""), or a new one made by the server: a still PNG, or a GIF with its first frame.
@@ -342,21 +311,21 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
         } else {
             bool isGif = false;
             const picture::Result made = picture::normalize(upload, picture::avatar(), &isGif);
-            if (made != picture::Result::Ok) return refuse(made == picture::Result::TooLarge ? "PICTURE_TOO_LARGE" : "PICTURE_INVALID");
+            if (made != picture::Result::Ok) return r.fail(made == picture::Result::TooLarge ? ErrorCode::PictureTooLarge : ErrorCode::PictureInvalid);
 
             QString still = isGif ? obj.value("still").toString() : upload;
             if (isGif) {
                 // Its still frame is what is sent before sign-in: a PNG the server makes, like any still picture.
                 bool stillIsGif = false;
-                if (still.isEmpty()) return refuse("PICTURE_INVALID");
+                if (still.isEmpty()) return r.fail(ErrorCode::PictureInvalid);
                 const picture::Result stillMade = picture::normalize(still, picture::avatar(), &stillIsGif);
                 if (stillMade != picture::Result::Ok || stillIsGif)
-                    return refuse(stillMade == picture::Result::TooLarge ? "PICTURE_TOO_LARGE" : "PICTURE_INVALID");
+                    return r.fail(stillMade == picture::Result::TooLarge ? ErrorCode::PictureTooLarge : ErrorCode::PictureInvalid);
             }
 
             icon = QByteArray::fromBase64(still.toLatin1());
             animated = isGif ? QByteArray::fromBase64(upload.toLatin1()) : QByteArray();
-            if (icon.size() > ServerProfile::kMaxIconBytes) return refuse("PICTURE_TOO_LARGE");
+            if (icon.size() > ServerProfile::kMaxIconBytes) return r.fail(ErrorCode::PictureTooLarge);
         }
     }
 
@@ -364,7 +333,7 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
     const bool motdChanged = motd != now->motd;
     const bool pictureChanged = icon != now->icon || animated != now->animated;
     if (nameChanged || motdChanged || pictureChanged) {
-        if (!ctx.services.profile.store(name, motd, icon, animated)) return refuse("ACTION_FAILED");
+        if (!ctx.services.profile.store(name, motd, icon, animated)) return r.fail(ErrorCode::ActionFailed);
 
         // Linked servers show the new name and icon on their members' badges.
         if (ctx.plexusDm) ctx.plexusDm->serverProfileChanged();
@@ -386,62 +355,46 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
         ctx.messageController.broadcastServerProfile(changed);
     }
 
-    secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"status", "success"}});
+    r.ok({{"status", "success"}});
 }
 
-void RoleHandler::handleServerPictureRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    constexpr quint32 kAnswer = MAGIC_SERVER_PICTURE_RESPONSE;
-    if (!requireLogin(ctx, clientSocket, secureLayer, kAnswer)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(client.user.userId()), clientSocket, secureLayer, kAnswer)) return;
+void RoleHandler::handleServerPictureRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // Only the picture there is now: a hash from before a save gets nothing.
-    const QString hash = parseObject(message).value("hash").toString();
+    const QString hash = r.body.value("hash").toString();
     const auto now = ctx.services.profile.current();
-    if (hash.isEmpty() || now->animated.isEmpty() || hash != now->animatedHash) {
-        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "NOT_FOUND"}, {"hash", hash.left(128)}});
-        return;
-    }
+    if (hash.isEmpty() || now->animated.isEmpty() || hash != now->animatedHash)
+        return r.fail(ErrorCode::NotFound, {{"hash", hash.left(128)}});
 
     // Once a connection: a client keeps what it was sent, and asking again and again would make this server send
     // up to a megabyte each time.
-    if (client.servedPictureHash == hash) {
-        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "ALREADY_SENT"}, {"hash", hash}});
-        return;
-    }
-    client.servedPictureHash = hash;
-    secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"hash", hash}, {"gif", QString::fromLatin1(now->animated.toBase64())}});
+    if (r.client.servedPictureHash == hash) return r.fail(ErrorCode::AlreadySent, {{"hash", hash}});
+    r.client.servedPictureHash = hash;
+    r.ok({{"hash", hash}, {"gif", QString::fromLatin1(now->animated.toBase64())}});
 }
 
-void RoleHandler::handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
+void RoleHandler::handleInviteCreate(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, CreateInvites)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, CreateInvites)) return r.fail(ErrorCode::Forbidden);
 
     // Each code minted rewrites the invite file.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const QJsonObject obj = parseObject(message);
-    int hours = obj["hours"].toInt(72);
-    if (hours < 1 || hours > 720) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    const int hours = r.body["hours"].toInt(72);
+    if (hours < 1 || hours > 720) return r.fail(ErrorCode::InvalidFormat);
 
     const QString code = ctx.services.invites.generate(hours, QString::number(actorId));
-    if (code.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "TOO_MANY_INVITES"}});
-        return;
-    }
+    if (code.isEmpty()) return r.fail(ErrorCode::TooManyInvites);
 
     // How long it lasts, never the code: whoever reads the log could register with it.
     recordAudit(ctx, actorId, audit::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
-    qInfo() << client.user.username() << "created an invite code, valid" << hours << "h";
+    qInfo() << r.client.user.username() << "created an invite code, valid" << hours << "h";
 
-    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 0, {
+    r.ok({
         {"status", "success"},
         {"code", code},
         {"expiresAt", QDateTime::currentDateTimeUtc().addSecs(qint64(hours) * 3600).toString(Qt::ISODate)}
@@ -449,142 +402,120 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     broadcastInvites(ctx);
 }
 
-void RoleHandler::handleInviteList(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
+void RoleHandler::handleInviteList(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!hasServerPermission(ctx, r.userId, CreateInvites)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, CreateInvites)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
-
-    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 0, {{"status", "success"}, {"invites", liveInvitesJson(ctx)}});
+    r.ok({{"status", "success"}, {"invites", liveInvitesJson(ctx)}});
 }
 
-void RoleHandler::handleInviteRevoke(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_REVOKE_RESPONSE, 1, {{"error", error}});
-    };
+void RoleHandler::handleInviteRevoke(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, CreateInvites)) { fail("FORBIDDEN"); return; }
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, CreateInvites)) return r.fail(ErrorCode::Forbidden);
 
     // Each one rewrites the invite file.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // A code is nine letters and a dash; anything else names none.
-    const QString code = parseObject(message)["code"].toString();
+    const QString code = r.body["code"].toString();
     static const QRegularExpression shape(QStringLiteral("\\A[A-Z0-9]{4}-[A-Z0-9]{5}\\z"));
-    if (!shape.match(code).hasMatch()) { fail("INVALID_FORMAT"); return; }
+    if (!shape.match(code).hasMatch()) return r.fail(ErrorCode::InvalidFormat);
 
     // Whoever made a code withdraws it; so does someone above them, and the owner and administrators any.
     // A code of the console's, made by nobody, is for those last alone.
     const auto creator = ctx.services.invites.creatorOf(code);
-    if (!creator) { fail("INVITE_INVALID"); return; }
+    if (!creator) return r.fail(ErrorCode::InviteInvalid);
 
     const uint64_t creatorId = creator->toULongLong();
     const bool sees = ctx.roles.isOwner(actorId) || hasServerPermission(ctx, actorId, Administrator);
-    if (!sees && creatorId != actorId && (creatorId == 0 || !mayModerateAuthor(ctx, actorId, creatorId))) { fail("FORBIDDEN"); return; }
+    if (!sees && creatorId != actorId && (creatorId == 0 || !mayModerateAuthor(ctx, actorId, creatorId))) return r.fail(ErrorCode::Forbidden);
 
-    if (!ctx.services.invites.revoke(code)) { fail("INVITE_INVALID"); return; }
+    if (!ctx.services.invites.revoke(code)) return r.fail(ErrorCode::InviteInvalid);
 
     // Never the code itself: whoever reads the log could not use it now, but it says nothing they need.
     // Whose it was is on the record, unless it was nobody's.
     QJsonObject detail;
     if (creatorId != 0) detail["member"] = QJsonObject{ {"id", QString::number(creatorId)} };
     recordAudit(ctx, actorId, audit::InviteRevoke, AuditTarget::Invite, 0, detail);
-    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_REVOKE_RESPONSE, 0, {{"status", "success"}, {"code", code}});
+    r.ok({{"status", "success"}, {"code", code}});
     broadcastInvites(ctx);
 }
 
-void RoleHandler::handleInvitePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_RESPONSE, 1, {{"error", error}});
-    };
+void RoleHandler::handleInvitePause(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Stopping registration is a raid measure: for whoever may ban.
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, BanMembers)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, BanMembers)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const QJsonObject obj = parseObject(message);
-    const QString action = obj["action"].toString();
+    const QString action = r.body["action"].toString();
 
     if (action == QLatin1String("resume")) {
-        if (!ctx.services.invitePause.resume()) { fail("NOT_PAUSED"); return; }
+        if (!ctx.services.invitePause.resume()) return r.fail(ErrorCode::NotPaused);
 
         ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
         recordAudit(ctx, actorId, audit::InviteResume, AuditTarget::None, 0, {});
     } else if (action == QLatin1String("pause")) {
         // A whole number of minutes: 0 lasts until someone resumes, else up to a day.
-        const QJsonValue minutesValue = obj["minutes"];
+        const QJsonValue minutesValue = r.body["minutes"];
         const double minutes = minutesValue.toDouble(-1);
         if (!minutesValue.isDouble() || minutes != static_cast<double>(static_cast<int>(minutes))
-            || minutes < 0 || minutes > kLockMaxMinutes) {
-            fail("INVALID_DURATION");
-            return;
-        }
+            || minutes < 0 || minutes > kLockMaxMinutes)
+            return r.fail(ErrorCode::InvalidDuration);
 
         const bool indefinite = minutes == 0;
         const qint64 until = indefinite ? 0 : QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(minutes) * 60 * 1000;
         const QString result = ctx.services.invitePause.pause(until, indefinite, actorId);
-        if (!result.isEmpty()) { fail(result.toLatin1().constData()); return; }
+        if (!result.isEmpty()) return r.fail(result);
 
         if (indefinite) ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
         else scheduleInvitePauseEnd(ctx, until);
         recordAudit(ctx, actorId, audit::InvitePause, AuditTarget::None, 0,
                     { {"minutes", static_cast<int>(minutes)}, {"until", QString::number(until)} });
     } else {
-        fail("INVALID_FORMAT");
-        return;
+        return r.fail(ErrorCode::InvalidFormat);
     }
 
     QJsonObject res = ctx.services.invitePause.json();
     res["status"] = "success";
-    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_RESPONSE, 0, res);
+    r.ok(res);
     broadcastInvitePause(ctx);
 }
 
-void RoleHandler::handleInvitePauseGet(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
+void RoleHandler::handleInvitePauseGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!hasServerPermission(ctx, actorId, CreateInvites) && !hasServerPermission(ctx, actorId, BanMembers)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_GET_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, CreateInvites) && !hasServerPermission(ctx, actorId, BanMembers))
+        return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     QJsonObject res = ctx.services.invitePause.json();
     res["status"] = "success";
-    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_GET_RESPONSE, 0, res);
+    r.ok(res);
 }
 
-void RoleHandler::handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
+void RoleHandler::handleExpressionAdd(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    auto fail = [&](const char* error, QJsonObject extra = {}) {
-        extra["error"] = error;
-        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 1, extra);
-    };
-    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Upload], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Upload])) return;
 
-    const QJsonObject obj = parseObject(message);
-    const auto kind = ex::kindFromName(obj.value("kind").toString());
-    const QString name = obj.value("name").toString();
-    QString image = obj.value("image").toString();
-    if (!kind || image.isEmpty()) { fail("MISSING_FIELDS"); return; }
-    if (!ex::isValidName(name)) { fail("INVALID_NAME"); return; }
+    const auto kind = ex::kindFromName(r.body.value("kind").toString());
+    const QString name = r.body.value("name").toString();
+    QString image = r.body.value("image").toString();
+    if (!kind || image.isEmpty()) return r.fail(ErrorCode::MissingFields);
+    if (!ex::isValidName(name)) return r.fail(ErrorCode::InvalidName);
 
     bool animated = false;
     switch (normalizeExpression(image, *kind, animated)) {
-    case Picture::TooLarge: fail("IMAGE_TOO_LARGE"); return;
-    case Picture::Invalid:  fail("IMAGE_INVALID"); return;
+    case Picture::TooLarge: return r.fail(ErrorCode::ImageTooLarge);
+    case Picture::Invalid:  return r.fail(ErrorCode::ImageInvalid);
     case Picture::Ok:       break;
     }
 
@@ -595,7 +526,7 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
     int held = 0;
     for (const auto& e : ctx.userDatabase.expressions())
         if (e.kind == *kind && (e.kind == ex::Kind::Sticker || e.animated == animated)) ++held;
-    if (held >= max) { fail("SLOTS_FULL", QJsonObject{ {"max", max}, {"animated", animated} }); return; }
+    if (held >= max) return r.fail(ErrorCode::SlotsFull, { {"max", max}, {"animated", animated} });
 
     ex::Expression e;
     e.id = generateSnowflake();
@@ -606,34 +537,30 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
     e.createdBy = actorId;
 
     switch (ctx.userDatabase.addExpression(e, image)) {
-    case services::UserDatabase::ExpressionWrite::NameTaken: fail("NAME_TAKEN"); return;
+    case services::UserDatabase::ExpressionWrite::NameTaken: return r.fail(ErrorCode::NameTaken);
     case services::UserDatabase::ExpressionWrite::Done:      break;
-    default:                                                 fail("SERVER_ERROR"); return;
+    default:                                                 return r.fail(ErrorCode::ServerError);
     }
 
     recordAudit(ctx, actorId, audit::ExpressionAdd, AuditTarget::None, 0,
                 { {"name", e.name}, {"kind", ex::kindName(e.kind)}, {"animated", e.animated} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 0, {{"status", "success"}, {"expression", e.toJson()}});
+    r.ok({{"status", "success"}, {"expression", e.toJson()}});
 
     ctx.messageController.broadcastExpressions(expressionList(ctx));
 }
 
-void RoleHandler::handleExpressionRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
+void RoleHandler::handleExpressionRename(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 1, {{"error", error}});
-    };
-    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const QJsonObject obj = parseObject(message);
-    const quint64 id = obj.value("id").toString().toULongLong();
-    const QString name = obj.value("name").toString();
-    if (id == 0) { fail("MISSING_FIELDS"); return; }
-    if (!ex::isValidName(name)) { fail("INVALID_NAME"); return; }
+    const quint64 id = r.body.value("id").toString().toULongLong();
+    const QString name = r.body.value("name").toString();
+    if (id == 0) return r.fail(ErrorCode::MissingFields);
+    if (!ex::isValidName(name)) return r.fail(ErrorCode::InvalidName);
 
     QString before;
     for (const auto& e : ctx.userDatabase.expressions())
@@ -642,9 +569,9 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
     ex::Expression renamed;
     switch (ctx.userDatabase.renameExpression(id, name, &renamed)) {
     case services::UserDatabase::ExpressionWrite::Done:      break;
-    case services::UserDatabase::ExpressionWrite::NameTaken: fail("NAME_TAKEN"); return;
-    case services::UserDatabase::ExpressionWrite::NotFound:  fail("EXPRESSION_NOT_FOUND"); return;
-    default:                                                 fail("SERVER_ERROR"); return;
+    case services::UserDatabase::ExpressionWrite::NameTaken: return r.fail(ErrorCode::NameTaken);
+    case services::UserDatabase::ExpressionWrite::NotFound:  return r.fail(ErrorCode::ExpressionNotFound);
+    default:                                                 return r.fail(ErrorCode::ServerError);
     }
 
     if (before != renamed.name) {
@@ -653,27 +580,24 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
         ctx.messageController.broadcastExpressions(expressionList(ctx));
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 0, {{"status", "success"}, {"expression", renamed.toJson()}});
+    r.ok({{"status", "success"}, {"expression", renamed.toJson()}});
 }
 
-void RoleHandler::handleExpressionDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
+void RoleHandler::handleExpressionDelete(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 1, {{"error", error}});
-    };
-    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
+    const uint64_t actorId = r.userId;
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) return r.fail(ErrorCode::Forbidden);
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const quint64 id = parseObject(message).value("id").toString().toULongLong();
-    if (id == 0) { fail("MISSING_FIELDS"); return; }
+    const quint64 id = r.body.value("id").toString().toULongLong();
+    if (id == 0) return r.fail(ErrorCode::MissingFields);
 
     ex::Expression removed;
     switch (ctx.userDatabase.removeExpression(id, &removed)) {
     case services::UserDatabase::ExpressionWrite::Done:     break;
-    case services::UserDatabase::ExpressionWrite::NotFound: fail("EXPRESSION_NOT_FOUND"); return;
-    default:                                                fail("SERVER_ERROR"); return;
+    case services::UserDatabase::ExpressionWrite::NotFound: return r.fail(ErrorCode::ExpressionNotFound);
+    default:                                                return r.fail(ErrorCode::ServerError);
     }
 
     // Reactions with it go with it; the messages that name it keep its name in its place.
@@ -682,7 +606,7 @@ void RoleHandler::handleExpressionDelete(const std::string& message, SocketType 
     recordAudit(ctx, actorId, audit::ExpressionDelete, AuditTarget::None, 0,
                 { {"name", removed.name}, {"kind", ex::kindName(removed.kind)}, {"animated", removed.animated} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+    r.ok({{"status", "success"}, {"id", QString::number(id)}});
 
     ctx.messageController.broadcastExpressions(expressionList(ctx));
 }

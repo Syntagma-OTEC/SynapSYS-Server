@@ -7,7 +7,6 @@
 
 #include <QHash>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
@@ -145,46 +144,42 @@ namespace {
     }
 }
 
-void AuditHandler::handleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
+void AuditHandler::handleRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
-    QString ref = obj["ref"].toString();
+    QString ref = r.body["ref"].toString();
     if (ref.size() > kMaxRefLength) ref.clear();
-    auto refuse = [&](const char* code) {
-        secureLayer->sendSecure(clientSocket, MAGIC_AUDIT_LOG_RESPONSE, 1, {{"ref", ref}, {"error", code}});
-    };
+    r.echo("ref", ref);
 
     // Read live: a permission taken away a moment ago is gone now.
-    const uint64_t viewerId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t viewerId = r.userId;
     const quint64 viewerPerms = serverPermissions(ctx, viewerId);
-    if (!hasPermission(viewerPerms, ViewAuditLog)) return refuse("FORBIDDEN");
+    if (!hasPermission(viewerPerms, ViewAuditLog)) return r.fail(ErrorCode::Forbidden);
 
     // Each page is a database read and a lookup of names.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(viewerId), clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
-    if (!doc.isObject()) return refuse("INVALID_FORMAT");
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidFormat);
 
     // Every filter is one there is, or the request is refused: nothing a
     // client sends goes further than a value bound into a prepared query.
     AuditQuery query;
     bool ok = true;
-    query.before = optionalId(obj["before"], ok);
-    if (!ok) return refuse("INVALID_FORMAT");
-    query.actorId = optionalId(obj["actorId"], ok);
-    if (!ok) return refuse("INVALID_FORMAT");
-    query.limit = std::clamp(obj["limit"].toInt(50), 1, 100);
+    query.before = optionalId(r.body["before"], ok);
+    if (!ok) return r.fail(ErrorCode::InvalidFormat);
+    query.actorId = optionalId(r.body["actorId"], ok);
+    if (!ok) return r.fail(ErrorCode::InvalidFormat);
+    query.limit = std::clamp(r.body["limit"].toInt(50), 1, 100);
 
-    const QString group = obj["group"].toString();
-    const QString action = obj["action"].toString();
+    const QString group = r.body["group"].toString();
+    const QString action = r.body["action"].toString();
     if (!group.isEmpty()) {
-        if (!auditGroups().contains(group)) return refuse("INVALID_FORMAT");
+        if (!auditGroups().contains(group)) return r.fail(ErrorCode::InvalidFormat);
         query.actions = auditActionsIn(group);
     }
 
     if (!action.isEmpty()) {
         if (!auditActions().contains(action) || (!group.isEmpty() && !query.actions.contains(action)))
-            return refuse("INVALID_FORMAT");
+            return r.fail(ErrorCode::InvalidFormat);
         query.actions = { action };
     }
 
@@ -281,8 +276,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         out.append(entry);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_AUDIT_LOG_RESPONSE, 0,
-                            {{"ref", ref}, {"entries", out}, {"hasMore", more}});
+    r.ok({{"ref", ref}, {"entries", out}, {"hasMore", more}});
 }
 
 }

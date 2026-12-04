@@ -31,13 +31,8 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Sends one page of entries, newest first, filtered as asked.
-         *
-         * Answers on MAGIC_AUDIT_LOG_RESPONSE with FORBIDDEN without View
-         * Audit Log, and INVALID_FORMAT for a filter that is not one there is.
-         */
-        void handleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief Sends one page of entries, newest first, filtered as asked; FORBIDDEN without View Audit Log, INVALID_FORMAT for a filter there is not. */
+        void handleRequest(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             { MAGIC_AUDIT_LOG_REQUEST, MAGIC_AUDIT_LOG_RESPONSE, kAnyBody, Access::LoggedIn, on<&AuditHandler::handleRequest> },

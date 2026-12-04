@@ -28,19 +28,11 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Validates and applies a user-management action.
-         *
-         * Enforces, in order: the actor is logged in, the action is known, the
-         * actor's role permits it, the target is not the actor for actions
-         * that would lock them out, the target exists, and the actor outranks
-         * the target.
-         */
-        bool handleUserManagementAction(const std::string& message, SocketType clientSocket,
-                                         Client& client, SecureLayer* secureLayer);
+        /** @brief Applies an action once the actor is logged in, it is known and permitted, no self-lockout, the target exists and is outranked. */
+        bool handleUserManagementAction(ClientRequest& r);
 
         /** @brief MAGIC_USER_MGMT_ACTION: the action, then everyone's roster again once it changed something. */
-        void handleUserManagement(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleUserManagement(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             { MAGIC_USER_MGMT_ACTION, MAGIC_USER_MGMT_ACTION_RESPONSE, kAnyBody, Access::LoggedIn, on<&ModerationHandler::handleUserManagement> },

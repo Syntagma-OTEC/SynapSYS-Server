@@ -28,10 +28,10 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief Whether Replace is on offer: only while no channel holds anything. */
-        void handleState(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleState(ClientRequest& r);
 
         /** @brief Checks a plan and applies it. */
-        void handleImport(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleImport(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             { MAGIC_TEMPLATE_STATE,  MAGIC_TEMPLATE_STATE_RESPONSE,  kAnyBody,   Access::LoggedIn, on<&TemplateHandler::handleState> },
