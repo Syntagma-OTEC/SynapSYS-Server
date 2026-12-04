@@ -17,6 +17,7 @@ namespace synapsys::controller {
         explicit ClientRequest(const Request& request);
 
         model::ServerContext& ctx;
+        quint32 magic;     ///< The request's.
         SocketType socket;
         model::Client& client;
         SecureLayer* layer;
@@ -29,8 +30,8 @@ namespace synapsys::controller {
         /** @brief Refuses a request from a connection not signed in (NOT_CONNECTED). @return Whether it is signed in. */
         bool loggedIn();
 
-        /** @brief For a row with no response of its own: its answers from here on go on @p magic. */
-        void answersOn(quint32 magic) { response = magic; }
+        /** @brief For a row with no response of its own: its answers from here on go on @p reply. */
+        void answersOn(quint32 reply) { response = reply; }
 
         /** @brief A field every refusal from here on carries, so the client knows which request it was. */
         void echo(const char* key, const QJsonValue& value) { echo_.insert(QLatin1String(key), value); }

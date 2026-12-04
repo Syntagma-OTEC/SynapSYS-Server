@@ -589,15 +589,12 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
 
 void AccountHandler::handleAvatarRequest(ClientRequest& r) {
     // Its row has no response of its own: everything goes on MAGIC_AVATAR_RESPONSE.
-    if (!requireLogin(ctx, r.socket, r.layer, MAGIC_AVATAR_RESPONSE)) return;
+    r.answersOn(MAGIC_AVATAR_RESPONSE);
+    if (!r.loggedIn()) return;
 
     // Each answer can carry kMaxAvatarRequest pictures.
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userIdOn(ctx, r.socket)), r.socket, r.layer, MAGIC_AVATAR_RESPONSE)) return;
-
-    if (!r.wellFormed) {
-        r.layer->sendSecure(r.socket, MAGIC_AVATAR_RESPONSE, 1, {{"error", text(ErrorCode::InvalidJson)}});
-        return;
-    }
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
     QSet<QString> wanted;
     for (const QJsonValue& v : r.body.value("hashes").toArray()) {
@@ -614,7 +611,7 @@ void AccountHandler::handleAvatarRequest(ClientRequest& r) {
 
     auto answer = std::make_shared<AvatarAnswer>();
     answer->order = QStringList(wanted.cbegin(), wanted.cend());
-    answer->userId = userIdOn(ctx, r.socket);
+    answer->userId = r.userId;
     sendAvatars(ctx, answer, r.socket, r.layer);
 }
 

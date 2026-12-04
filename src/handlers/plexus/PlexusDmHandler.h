@@ -21,7 +21,6 @@
 #include "src/handlers/base/FrameHandler.h"
 #include "src/plexus/dm/PlexusDm.h"
 
-#include <QJsonObject>
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -46,36 +45,36 @@ namespace synapsys::controller {
          */
         static bool mayNameServer(const std::string& body);
 
-        /** @brief A DM frame that names a server (the caller checked its row takes one and namesServer()). */
-        void handleRemote(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief A DM frame that names a server, as its row's request (the caller checked the row takes one and namesServer()). */
+        void handleRemote(ClientRequest& r);
 
         /** @brief A local-only DM frame that names a server: refused, as a malformed one. */
-        void refuseRemote(quint32 magic, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void refuseRemote(ClientRequest& r);
 
         /** @brief PLEXUS_PEERS_FETCH: the linked servers, their keys, whether each is up and takes DMs. */
-        void handlePeersFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePeersFetch(ClientRequest& r);
 
         /** @brief PLEXUS_DM_LOOKUP {server, name, knownSize}: a person by name on a linked server. */
-        void handleLookup(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleLookup(ClientRequest& r);
 
         /** @brief PLEXUS_REQUESTS_SET {mode: linked|off}. */
-        void handleRequestsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRequestsSet(ClientRequest& r);
 
         /** @brief PLEXUS_PROFILES_FETCH {server, userIds}: kept profiles of people there one talks with. */
-        void handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleProfilesFetch(ClientRequest& r);
 
         /** @brief kPlexusTestDmTtl; the caller checked the test hooks are on. */
-        void handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTestTtl(ClientRequest& r);
 
     private:
-        void fetch(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void keyLogHead(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void keyLogConsistency(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void request(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void answerRequest(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void end(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void send(const QJsonObject& request, bool edit, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void fetch(ClientRequest& r);
+        void keyLogHead(ClientRequest& r);
+        void keyLogConsistency(ClientRequest& r);
+        void request(ClientRequest& r);
+        void answerRequest(ClientRequest& r);
+        void end(ClientRequest& r);
+        void send(ClientRequest& r, bool edit);
+        void blockSet(ClientRequest& r);
 
     public:
         static constexpr FrameSpec kFrames[] = {

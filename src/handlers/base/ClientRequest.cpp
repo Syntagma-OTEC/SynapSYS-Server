@@ -7,7 +7,7 @@ ClientRequest::ClientRequest(const Request& request)
     : ClientRequest(request, QJsonDocument::fromJson(QByteArray::fromStdString(request.body))) {}
 
 ClientRequest::ClientRequest(const Request& request, const QJsonDocument& parsed)
-    : ctx(request.ctx), socket(request.socket), client(request.client), layer(request.layer), response(request.response),
+    : ctx(request.ctx), magic(request.magic), socket(request.socket), client(request.client), layer(request.layer), response(request.response),
       peerIp(request.peerIp), userId(static_cast<uint64_t>(request.client.user.userId())), body(parsed.object()),
       wellFormed(parsed.isObject()) {}
 
@@ -23,7 +23,17 @@ QString ClientRequest::echoed(const char* key) {
     return text;
 }
 
-bool ClientRequest::loggedIn() { return requireLogin(ctx, socket, layer, response); }
+bool ClientRequest::loggedIn() {
+    // One lookup, not a scan of every session: this runs for every request, under the mutex all of them share.
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        if (ctx.state.userOnSocket.count(socket) != 0) return true;
+    }
+
+    // On the request's own response where it has one, so whatever waits on it hears; MAGIC_ERROR otherwise.
+    layer->sendSecure(socket, response != 0 ? response : MAGIC_ERROR, 1, {{"error", text(ErrorCode::NotConnected)}});
+    return false;
+}
 
 void ClientRequest::fail(const QString& code, QJsonObject extra) {
     QJsonObject refusal = std::move(extra);
@@ -37,7 +47,12 @@ void ClientRequest::malformed(ErrorCode code) { layer->sendSecure(socket, respon
 void ClientRequest::ok(const QJsonObject& payload) { layer->sendSecure(socket, response, 0, payload); }
 
 bool ClientRequest::budget(services::RateLimiter& limiter, const QString& key) {
-    return requestBudget(limiter, key, socket, layer, response);
+    if (limiter.take(key)) return true;
+
+    QJsonObject refusal{ {"error", text(ErrorCode::RateLimited)}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)} };
+    nameTheRequest(refusal);
+    layer->sendSecure(socket, response, 1, refusal);
+    return false;
 }
 
 }

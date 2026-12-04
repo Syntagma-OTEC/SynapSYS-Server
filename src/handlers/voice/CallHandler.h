@@ -2,6 +2,7 @@
 
 #include "src/handlers/base/FrameHandler.h"
 
+#include <optional>
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -22,52 +23,40 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        void handleTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleJoined(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleLeave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleSelf(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleModerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleRooms(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleRoomSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleRoomDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleTalk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleVoiceSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleVoice(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleStream(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTicket(ClientRequest& r);
+        void handleJoined(ClientRequest& r);
+        void handleLeave(ClientRequest& r);
+        void handleSelf(ClientRequest& r);
+        void handleModerate(ClientRequest& r);
+        void handleList(ClientRequest& r);
+        void handleRooms(ClientRequest& r);
+        void handleRoomSave(ClientRequest& r);
+        void handleRoomDelete(ClientRequest& r);
+        void handleMove(ClientRequest& r);
+        void handleTalk(ClientRequest& r);
+        void handleVoiceSettings(ClientRequest& r);
+        void handleVoice(ClientRequest& r);
+        void handleStream(ClientRequest& r);
 
-        /**
-         * @brief A ticket for a DM conversation's call: the two of them only, microphone, camera and screen.
-         *
-         * Only for a conversation both accepted, with no block either way. Nothing of the call is kept: the
-         * ring, the answer and the key travel sealed in the conversation, and the server never has the key.
-         */
-        void handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief A DM call's ticket, the two of them only: a conversation both accepted, no block either way; nothing of the call is kept, its key never reaches the server. */
+        void handleDmTicket(ClientRequest& r);
 
-        /**
-         * @brief One signal connection of a DM call hosted on a linked server, from the member's device.
-         *
-         * Nothing is answered: what goes wrong closes the tunnel connection on the device (plexus/calls/PlexusCalls.h).
-         */
-        void handleCallTunnel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        /** @brief One signal connection of a DM call hosted on a linked server, from the member's device; never answered (plexus/calls/PlexusCalls.h). */
+        void handleCallTunnel(ClientRequest& r);
 
         /** @brief Raises or lowers one's hand in a stage room, or leaves its stage. */
-        void handleHand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleWatch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleHand(ClientRequest& r);
+        void handleWatch(ClientRequest& r);
 
         /** @brief The longest stream title, in characters. */
         static constexpr int kMaxStreamTitle = 64;
 
     private:
         /** @brief CALL_DM_TICKET for a person on a linked server: {peerId, toServer, callId, host: here|there}. */
-        void handleRemoteDmTicket(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRemoteDmTicket(ClientRequest& r);
 
-        /**
-         * @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may.
-         * @return Empty when done, UNCHANGED when it already was so, or why not.
-         */
-        QString moderateStage(uint64_t channel, uint64_t target, const QString& action);
+        /** @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may. @return Nothing when done, Unchanged when it already was so, or why not. */
+        std::optional<ErrorCode> moderateStage(uint64_t channel, uint64_t target, const QString& action);
 
     public:
         static constexpr FrameSpec kFrames[] = {

@@ -36,32 +36,6 @@ using synapsys::model::ServerContext;
 namespace synapsys::controller {
 
     /**
-     * @brief Rejects the request unless this socket belongs to a logged-in,
-     *        active client.
-     *
-     * Answers the caller when it fails, so handlers can simply
-     * `if (!requireLogin(...)) return;`. A request that has a response the
-     * client waits on is answered on that response, so the wait ends; one that
-     * has none falls back to MAGIC_ERROR, because a refusal the client never
-     * sees would make the request look like it succeeded.
-     *
-     * Named requireLogin rather than loginCheck, the name it had as a
-     * CommandController member: during the decomposition an unqualified
-     * loginCheck inside that class would have found the member and hidden
-     * this function, so the forwarder would have recursed into itself. The
-     * class is gone now, but the name is the clearer of the two and stays.
-     *
-     * @param ctx The server's shared state and services.
-     * @param clientSocket The connection the request arrived on.
-     * @param secureLayer That connection's session crypto.
-     * @param responseMagic The response this request expects, or 0 for a
-     *        request the client does not wait on.
-     * @return true if the request may proceed.
-     */
-    bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic = 0);
-
-
-    /**
      * @brief The account logged in on a socket.
      * @param ctx The server's shared state and services.
      * @param clientSocket The connection.
@@ -152,7 +126,7 @@ namespace synapsys::controller {
      * @brief Ends every session @p userId holds, except @p exceptSocket.
      *
      * The entries leave ServerState::clients under the lock first, so
-     * requireLogin fails for those sockets before any of them is told; then
+     * the login check fails for those sockets before any of them is told; then
      * each is sent @p reasonCode on MAGIC_ERROR and shut down once it has
      * left (OutboundQueue::endAfterFlush()), without waiting here. A ban, a
      * deletion and a password reset all need every session gone, not the
@@ -352,12 +326,7 @@ namespace synapsys::controller {
         return out.simplified();
     }
 
-    /**
-     * @brief The request being handled on this thread, for refusals that name it.
-     *
-     * Set by whoever dispatches a request, for as long as its handler runs;
-     * see requestBudget().
-     */
+    /** @brief The request being handled on this thread, set by dispatch while its handler runs, for refusals that name it (ClientRequest::budget()). */
     class RequestScope {
     public:
         explicit RequestScope(const std::string& body) : previous_(current()) { current() = &body; }
@@ -393,29 +362,6 @@ namespace synapsys::controller {
             const QJsonValue v = request.value(QLatin1String(key));
             if ((v.isString() && v.toString().size() <= 64) || v.isDouble()) refusal.insert(QLatin1String(key), v);
         }
-    }
-
-    /**
-     * @brief Whether one account may make another request of a kind now.
-     *
-     * Counts the request and, past the budget, answers with how long to wait,
-     * naming the request it refuses (see nameTheRequest()) so the client can
-     * ask again then.
-     *
-     * @param limiter Which budget.
-     * @param key Whose: the user id, or the user id under a prefix.
-     * @param responseMagic Where to answer a refusal; MAGIC_ERROR if the request has no answer of its own.
-     * @return true when the request may go ahead.
-     */
-    inline bool requestBudget(RateLimiter& limiter, const QString& key, SocketType clientSocket,
-                              SecureLayer* secureLayer, quint32 responseMagic) {
-        if (!limiter.take(key)) {
-            QJsonObject refusal{ {"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)} };
-            nameTheRequest(refusal);
-            secureLayer->sendSecure(clientSocket, responseMagic, 1, refusal);
-            return false;
-        }
-        return true;
     }
 
     inline constexpr int kMaxChatContentLength = 8192;

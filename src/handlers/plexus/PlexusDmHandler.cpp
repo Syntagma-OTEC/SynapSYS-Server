@@ -25,23 +25,23 @@ using synapsys::services::PlexusDm;
 namespace synapsys::controller {
 
 namespace {
-    using synapsys::json::parseObject;
-
     /** @brief The server a frame names under @p key, as the client sent it (64 hex digits), or nothing. */
     std::optional<QByteArray> serverNamed(const QJsonObject& o, const char* key) {
         return serverIn(o.value(QLatin1String(key)));
     }
 
-    /** @brief The text a refusal names the server by: what was sent, cut short, when it does not parse. */
-    QString serverText(const QJsonObject& o, const char* key) {
-        const QJsonValue v = o.value(QLatin1String(key));
-        return v.isString() ? v.toString().left(64).toLower() : QString();
+    /** @brief Echoes the server under @p key as sent, cut short and lower-cased ("" when not text). @return That text. */
+    QString echoServer(ClientRequest& r, const char* key) {
+        const QJsonValue v = r.body.value(QLatin1String(key));
+        const QString shown = v.isString() ? v.toString().left(64).toLower() : QString();
+        r.echo(key, shown);
+        return shown;
     }
 
-    /** @brief The user id a refusal names: what was sent when it parses, else empty. */
-    QString userText(const QJsonObject& o, const char* key) {
-        const auto id = userIdIn(o.value(QLatin1String(key)));
-        return id ? QString::number(*id) : QString();
+    /** @brief Echoes the user id under @p key when it parses, else "". */
+    void echoUser(ClientRequest& r, const char* key) {
+        const auto id = userIdIn(r.body.value(QLatin1String(key)));
+        r.echo(key, id ? QString::number(*id) : QString());
     }
 
     /** @brief Only toServer for a frame that goes somewhere, only server for a fetch: anything else is malformed. */
@@ -51,18 +51,16 @@ namespace {
         return o.contains(QLatin1String(wanted));
     }
 
-    /** @brief A refusal on MAGIC_ERROR, naming the conversation it was about, as a local request's is. */
-    void errorFrame(SecureLayer* layer, SocketType socket, const QJsonObject& request, const QString& error,
-                    std::optional<quint32> ownListVersion = std::nullopt) {
-        QJsonObject out{ {"error", error}, {"toServer", serverText(request, "toServer")}, {"toUserId", userText(request, "toUserId")} };
-        if (ownListVersion) out.insert(QStringLiteral("ownListVersion"), static_cast<qint64>(*ownListVersion));
-        layer->sendSecure(socket, MAGIC_ERROR, 1, out);
+    /** @brief Refusals from here on go on MAGIC_ERROR, naming the conversation they were about, as a local request's do. */
+    void refuseAsLocal(ClientRequest& r) {
+        r.answersOn(MAGIC_ERROR);
+        echoServer(r, "toServer");
+        echoUser(r, "toUserId");
     }
 
-    /** @brief Spends one from a budget quietly: false past it. */
-    bool budget(RateLimiter& limiter, const QString& key) {
-        if (!limiter.take(key)) return false;
-        return true;
+    /** @brief A service refusal's extra field: the sender's own list version, when it gave one. */
+    QJsonObject listVersion(const PlexusDm::Refusal& refusal) {
+        return refusal.ownListVersion ? QJsonObject{ {"ownListVersion", static_cast<qint64>(*refusal.ownListVersion)} } : QJsonObject{};
     }
 }
 
@@ -70,372 +68,257 @@ bool PlexusDmHandler::mayNameServer(const std::string& body) {
     return body.find("erver") != std::string::npos || body.find("\\u") != std::string::npos;
 }
 
-void PlexusDmHandler::refuseRemote(quint32 magic, SocketType clientSocket, Client&, SecureLayer* secureLayer) {
+void PlexusDmHandler::refuseRemote(ClientRequest& r) {
     // As a malformed request: answered where the frame has an answer, else nothing (MAGIC_ERROR reads as a cut).
-    if (magic == MAGIC_BLOCK_SET) secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+    if (r.magic == MAGIC_BLOCK_SET) r.fail(ErrorCode::InvalidFormat);
 }
 
-void PlexusDmHandler::handleRemote(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client,
-                                   SecureLayer* secureLayer) {
-    switch (magic) {
+void PlexusDmHandler::handleRemote(ClientRequest& r) {
+    switch (r.magic) {
         case MAGIC_PREKEY_BUNDLE_REQUEST:
         case MAGIC_DM_IDENTITY_REQUEST:
-        case MAGIC_DEVICE_LIST_FETCH:   fetch(magic, request, clientSocket, client, secureLayer); break;
-        case MAGIC_KEYLOG_HEAD:         keyLogHead(request, clientSocket, client, secureLayer); break;
-        case MAGIC_KEYLOG_CONSISTENCY:  keyLogConsistency(request, clientSocket, client, secureLayer); break;
-        case MAGIC_DM_REQUEST:          this->request(request, clientSocket, client, secureLayer); break;
+        case MAGIC_DEVICE_LIST_FETCH:   fetch(r); break;
+        case MAGIC_KEYLOG_HEAD:         keyLogHead(r); break;
+        case MAGIC_KEYLOG_CONSISTENCY:  keyLogConsistency(r); break;
+        case MAGIC_DM_REQUEST:          request(r); break;
         case MAGIC_DM_REQUEST_ACCEPT:
-        case MAGIC_DM_REQUEST_REJECT:   answerRequest(magic, request, clientSocket, client, secureLayer); break;
-        case MAGIC_DM_SESSION_END:      end(request, clientSocket, client, secureLayer); break;
-        case MAGIC_DM_MESSAGE_SEND:     send(request, false, clientSocket, client, secureLayer); break;
-        case MAGIC_DM_MESSAGE_EDIT:     send(request, true, clientSocket, client, secureLayer); break;
-        case MAGIC_BLOCK_SET:           blockSet(request, clientSocket, client, secureLayer); break;
+        case MAGIC_DM_REQUEST_REJECT:   answerRequest(r); break;
+        case MAGIC_DM_SESSION_END:      end(r); break;
+        case MAGIC_DM_MESSAGE_SEND:     send(r, false); break;
+        case MAGIC_DM_MESSAGE_EDIT:     send(r, true); break;
+        case MAGIC_BLOCK_SET:           blockSet(r); break;
         default: break;
     }
 }
 
 // --- Fetches ------------------------------------------------------------------------------------------
 
-void PlexusDmHandler::fetch(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const quint32 response = magic == MAGIC_PREKEY_BUNDLE_REQUEST ? MAGIC_PREKEY_BUNDLE_RESPONSE
-                           : magic == MAGIC_DM_IDENTITY_REQUEST   ? MAGIC_DM_IDENTITY_RESPONSE
-                                                                  : MAGIC_DEVICE_LIST_FETCH_RESPONSE;
-    if (!requireLogin(ctx, clientSocket, secureLayer, response)) return;
+void PlexusDmHandler::fetch(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Every refusal names the server and the account asked about.
-    QJsonObject naming{ {"server", serverText(request, "server")}, {"userId", userText(request, "userId")} };
-    const auto refuse = [&](const QString& error, const QString& alias = QString()) {
-        QJsonObject out = naming;
-        out.insert(QStringLiteral("error"), error);
-        if (!alias.isEmpty()) out.insert(QStringLiteral("alias"), alias);
-        secureLayer->sendSecure(clientSocket, response, 1, out);
-    };
+    echoServer(r, "server");
+    echoUser(r, "userId");
 
     // The same budget a local fetch spends, under a key of its own.
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!budget(ctx.services.limiters[app::Limit::Prekey], QStringLiteral("plx:") + QString::number(userId))) {
-        refuse(QStringLiteral("RATE_LIMITED"));
-        return;
-    }
+    if (!ctx.services.limiters[app::Limit::Prekey].take(QStringLiteral("plx:") + QString::number(r.userId))) return r.fail(ErrorCode::RateLimited);
 
-    const auto server = serverNamed(request, "server");
-    const auto target = userIdIn(request.value(QLatin1String("userId")));
-    const QJsonValue known = request.value(QLatin1String("knownSize"));
+    const auto server = serverNamed(r.body, "server");
+    const auto target = userIdIn(r.body.value(QLatin1String("userId")));
+    const QJsonValue known = r.body.value(QLatin1String("knownSize"));
     const auto knownSize = known.isUndefined() ? std::optional<uint64_t>(0) : sizeIn(known);
-    if (!onlyKey(request, "server") || !server || !target || !knownSize) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    if (!onlyKey(r.body, "server") || !server || !target || !knownSize) return r.fail(ErrorCode::InvalidFormat);
 
     // The answer comes later, to this device: only a linked one asks (a list fetch is allowed to any device locally).
-    if (client.deviceState != DeviceState::Linked) {
-        refuse(QStringLiteral("DEVICE_NOT_LINKED"));
-        return;
-    }
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        refuse(QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
     PlexusDm::Question q;
-    q.userId = userId;
-    q.deviceId = client.deviceId;
-    q.answerMagic = response;
-    q.want = magic == MAGIC_PREKEY_BUNDLE_REQUEST ? Want::Bundle : magic == MAGIC_DM_IDENTITY_REQUEST ? Want::Identity : Want::List;
+    q.userId = r.userId;
+    q.deviceId = r.client.deviceId;
+    q.answerMagic = r.response;
+    q.want = r.magic == MAGIC_PREKEY_BUNDLE_REQUEST ? Want::Bundle : r.magic == MAGIC_DM_IDENTITY_REQUEST ? Want::Identity : Want::List;
     q.targetUserId = *target;
     q.knownSize = *knownSize;
-    if (const QString error = ctx.plexusDm->ask(*route, q); !error.isEmpty()) refuse(error, route->alias);
+    if (const QString error = ctx.plexusDm->ask(*route, q); !error.isEmpty())
+        r.fail(error, route->alias.isEmpty() ? QJsonObject{} : QJsonObject{ {"alias", route->alias} });
 }
 
-void PlexusDmHandler::keyLogHead(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
-                       secureLayer, MAGIC_KEYLOG_HEAD_RESPONSE))
-        return;
+void PlexusDmHandler::keyLogHead(ClientRequest& r) {
+    if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(r.userId))) return;
 
-    QJsonObject out{ {"server", serverText(request, "server")} };
-    const auto server = serverNamed(request, "server");
-    const auto route = server && onlyKey(request, "server") && ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!server || !onlyKey(request, "server")) {
-        out.insert(QStringLiteral("error"), QStringLiteral("INVALID_FORMAT"));
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 1, out);
-        return;
-    }
-    if (!route) {
-        out.insert(QStringLiteral("error"), QStringLiteral("NOT_LINKED"));
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 1, out);
-        return;
-    }
+    const QString shown = echoServer(r, "server");
+    const auto server = serverNamed(r.body, "server");
+    const auto route = server && onlyKey(r.body, "server") && ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
+    if (!server || !onlyKey(r.body, "server")) return r.fail(ErrorCode::InvalidFormat);
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
     // The head this server verified of that server: signed by it, so the client checks it as it would its own server's.
-    out.insert(QStringLiteral("alias"), route->alias);
+    r.echo("alias", route->alias);
     const auto held = route->forked ? std::nullopt : ctx.plexusDm->heldHead(*route);
-    if (!held) {
-        out.insert(QStringLiteral("error"), route->forked ? QStringLiteral("PEER_LOG_FORKED") : QStringLiteral("NO_HEAD"));
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 1, out);
-        return;
-    }
-    out.insert(QStringLiteral("status"), QStringLiteral("success"));
-    out.insert(QStringLiteral("sth"), held->toJson());
-    secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_HEAD_RESPONSE, 0, out);
+    if (!held) return r.fail(route->forked ? ErrorCode::PeerLogForked : ErrorCode::NoHead);
+    r.ok({{"server", shown}, {"alias", route->alias}, {"status", "success"}, {"sth", held->toJson()}});
 }
 
-void PlexusDmHandler::keyLogConsistency(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(client.user.userId()), clientSocket,
-                       secureLayer, MAGIC_KEYLOG_CONSISTENCY_RESPONSE))
-        return;
+void PlexusDmHandler::keyLogConsistency(ClientRequest& r) {
+    if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("keylog:") + QString::number(r.userId))) return;
 
-    const auto server = serverNamed(request, "server");
-    const auto from = sizeIn(request.value(QLatin1String("from")));
-    const auto to = sizeIn(request.value(QLatin1String("to")));
-    QJsonObject out{ {"server", serverText(request, "server")} };
-    if (from) out.insert(QStringLiteral("from"), static_cast<qint64>(*from));
-    if (to) out.insert(QStringLiteral("to"), static_cast<qint64>(*to));
-    const auto refuse = [&](const QString& error) {
-        out.insert(QStringLiteral("error"), error);
-        secureLayer->sendSecure(clientSocket, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 1, out);
-    };
+    const auto server = serverNamed(r.body, "server");
+    const auto from = sizeIn(r.body.value(QLatin1String("from")));
+    const auto to = sizeIn(r.body.value(QLatin1String("to")));
+    echoServer(r, "server");
+    if (from) r.echo("from", static_cast<qint64>(*from));
+    if (to) r.echo("to", static_cast<qint64>(*to));
 
-    if (!onlyKey(request, "server") || !server || !from || !to || *from == 0 || *from >= *to) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
-    if (client.deviceState != DeviceState::Linked) {
-        refuse(QStringLiteral("DEVICE_NOT_LINKED"));
-        return;
-    }
+    if (!onlyKey(r.body, "server") || !server || !from || !to || *from == 0 || *from >= *to) return r.fail(ErrorCode::InvalidFormat);
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        refuse(QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
-    out.insert(QStringLiteral("alias"), route->alias);
-    if (const QString error = ctx.plexusDm->askConsistency(*route, static_cast<uint64_t>(client.user.userId()), client.deviceId, *from, *to);
-        !error.isEmpty())
-        refuse(error);
+    r.echo("alias", route->alias);
+    if (const QString error = ctx.plexusDm->askConsistency(*route, r.userId, r.client.deviceId, *from, *to); !error.isEmpty()) r.fail(error);
 }
 
 // --- Requests and their answers ------------------------------------------------------------------------
 
-void PlexusDmHandler::request(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void PlexusDmHandler::request(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    refuseAsLocal(r);
 
     // Of a shape, or dropped as a malformed local request is.
     RequestItem item;
-    const auto server = serverNamed(request, "toServer");
-    const auto to = userIdIn(request.value(QLatin1String("toUserId")));
-    if (!onlyKey(request, "toServer") || !server || !to || !RequestItem::readCommon(request, &item)) return;
-    item.fromUserId = static_cast<uint64_t>(client.user.userId());
-    item.fromName = client.user.username();
-    item.fromDeviceId = client.deviceId;
+    const auto server = serverNamed(r.body, "toServer");
+    const auto to = userIdIn(r.body.value(QLatin1String("toUserId")));
+    if (!onlyKey(r.body, "toServer") || !server || !to || !RequestItem::readCommon(r.body, &item)) return;
+    item.fromUserId = r.userId;
+    item.fromName = r.client.user.username();
+    item.fromDeviceId = r.client.deviceId;
     item.toUserId = *to;
 
     // As locally: a device session under a budget of its own, a person's request under the control budget.
     const QString key = (item.device ? QStringLiteral("devsession:") : QString()) + QString::number(item.fromUserId);
-    if (!budget(ctx.services.limiters[app::Limit::Prekey], key)) return;
+    if (!ctx.services.limiters[app::Limit::Prekey].take(key)) return;
 
     // A timed-out member starts no new conversations; ones already accepted go on.
-    if (!item.device && !timeoutRefusal(ctx, item.fromUserId).isEmpty()) {
-        errorFrame(secureLayer, clientSocket, request, QStringLiteral("TIMED_OUT"));
-        return;
-    }
+    if (!item.device && !timeoutRefusal(ctx, item.fromUserId).isEmpty()) return r.fail(ErrorCode::TimedOut);
 
     // The first message rides in a person's request.
-    if (request.contains(QLatin1String("first"))) {
+    if (r.body.contains(QLatin1String("first"))) {
         QString why;
         if (item.device) return;
-        item.first = First::parse(request.value(QLatin1String("first")), true, &why);
-        if (!item.first) {
-            errorFrame(secureLayer, clientSocket, request, why.isEmpty() ? QStringLiteral("INVALID_FORMAT") : why);
-            return;
-        }
+        item.first = First::parse(r.body.value(QLatin1String("first")), true, &why);
+        if (!item.first) return r.fail(why.isEmpty() ? text(ErrorCode::InvalidFormat) : why);
     }
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        errorFrame(secureLayer, clientSocket, request, QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
     const PlexusDm::Refusal refusal = ctx.plexusDm->request(*route, item);
-    if (!refusal.error.isEmpty()) errorFrame(secureLayer, clientSocket, request, refusal.error, refusal.ownListVersion);
+    if (!refusal.error.isEmpty()) r.fail(refusal.error, listVersion(refusal));
 }
 
-void PlexusDmHandler::answerRequest(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client,
-                                    SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void PlexusDmHandler::answerRequest(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    refuseAsLocal(r);
 
-    const auto server = serverNamed(request, "toServer");
-    const auto to = userIdIn(request.value(QLatin1String("toUserId")));
-    const QString toDeviceId = request.value(QLatin1String("toDeviceId")).toString();
-    if (!onlyKey(request, "toServer") || !server || !to || !isDeviceId(toDeviceId)) return;
-    if (!budget(ctx.services.limiters[app::Limit::Prekey], QString::number(client.user.userId()))) return;
+    const auto server = serverNamed(r.body, "toServer");
+    const auto to = userIdIn(r.body.value(QLatin1String("toUserId")));
+    const QString toDeviceId = r.body.value(QLatin1String("toDeviceId")).toString();
+    if (!onlyKey(r.body, "toServer") || !server || !to || !isDeviceId(toDeviceId)) return;
+    if (!ctx.services.limiters[app::Limit::Prekey].take(QString::number(r.userId))) return;
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        errorFrame(secureLayer, clientSocket, request, QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
-    const uint64_t from = static_cast<uint64_t>(client.user.userId());
-    const QString error = magic == MAGIC_DM_REQUEST_ACCEPT
-        ? ctx.plexusDm->accept(*route, from, client.user.username(), client.deviceId, *to, toDeviceId)
-        : ctx.plexusDm->reject(*route, from, client.deviceId, *to, toDeviceId,
-                               request.value(QLatin1String("reason")).toString() == QLatin1String("KEYS"));
-    if (!error.isEmpty()) errorFrame(secureLayer, clientSocket, request, error);
+    const QString error = r.magic == MAGIC_DM_REQUEST_ACCEPT
+        ? ctx.plexusDm->accept(*route, r.userId, r.client.user.username(), r.client.deviceId, *to, toDeviceId)
+        : ctx.plexusDm->reject(*route, r.userId, r.client.deviceId, *to, toDeviceId,
+                               r.body.value(QLatin1String("reason")).toString() == QLatin1String("KEYS"));
+    if (!error.isEmpty()) r.fail(error);
 }
 
-void PlexusDmHandler::end(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+void PlexusDmHandler::end(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    refuseAsLocal(r);
 
-    const auto server = serverNamed(request, "toServer");
-    const auto to = userIdIn(request.value(QLatin1String("toUserId")));
-    if (!onlyKey(request, "toServer") || !server || !to) return;
-    if (!budget(ctx.services.limiters[app::Limit::Prekey], QString::number(client.user.userId()))) return;
+    const auto server = serverNamed(r.body, "toServer");
+    const auto to = userIdIn(r.body.value(QLatin1String("toUserId")));
+    if (!onlyKey(r.body, "toServer") || !server || !to) return;
+    if (!ctx.services.limiters[app::Limit::Prekey].take(QString::number(r.userId))) return;
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        errorFrame(secureLayer, clientSocket, request, QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
-    if (const QString error = ctx.plexusDm->end(*route, static_cast<uint64_t>(client.user.userId()), client.deviceId, *to); !error.isEmpty())
-        errorFrame(secureLayer, clientSocket, request, error);
+    if (const QString error = ctx.plexusDm->end(*route, r.userId, r.client.deviceId, *to); !error.isEmpty()) r.fail(error);
 }
 
 // --- Sends --------------------------------------------------------------------------------------------
 
-void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_MESSAGE_SEND_RESPONSE)) return;
+void PlexusDmHandler::send(ClientRequest& r, bool edit) {
+    if (!r.loggedIn()) return;
 
     // Every send is answered, in the order sent, naming the conversation, the send and an edit's message.
-    QJsonObject naming{ {"toServer", serverText(request, "toServer")}, {"toUserId", userText(request, "toUserId")} };
-    const auto sendId = idIn(request.value(QLatin1String("sendId")));
-    naming.insert(QStringLiteral("sendId"), sendId ? b64(*sendId) : QString());
-    const QString messageId = request.value(QLatin1String("messageId")).toString();
-    if (edit) naming.insert(QStringLiteral("messageId"), messageId.size() <= 32 ? messageId : QString());
-    const auto refuse = [&](const QString& error, QJsonObject extra = {}) {
-        for (auto it = naming.constBegin(); it != naming.constEnd(); ++it) extra.insert(it.key(), it.value());
-        extra.insert(QStringLiteral("error"), error);
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1, extra);
-    };
+    const QString toServer = echoServer(r, "toServer");
+    echoUser(r, "toUserId");
+    const auto sendId = idIn(r.body.value(QLatin1String("sendId")));
+    r.echo("sendId", sendId ? b64(*sendId) : QString());
+    const QString messageId = r.body.value(QLatin1String("messageId")).toString();
+    if (edit) r.echo("messageId", messageId.size() <= 32 ? messageId : QString());
 
-    const auto server = serverNamed(request, "toServer");
-    const auto to = userIdIn(request.value(QLatin1String("toUserId")));
-    if (!onlyKey(request, "toServer") || !server || !to || !sendId || (edit && (messageId.isEmpty() || messageId.size() > 32))) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const auto server = serverNamed(r.body, "toServer");
+    const auto to = userIdIn(r.body.value(QLatin1String("toUserId")));
+    if (!onlyKey(r.body, "toServer") || !server || !to || !sendId || (edit && (messageId.isEmpty() || messageId.size() > 32)))
+        return r.fail(ErrorCode::InvalidFormat);
 
     PlexusDm::Send s;
-    if (const QString error = parseEnvelope(request, true, &s.envelope); !error.isEmpty()) {
-        refuse(error);
-        return;
-    }
+    if (const QString error = parseEnvelope(r.body, true, &s.envelope); !error.isEmpty()) return r.fail(error);
 
     // the sender's uploads for this person, pushed before the message; at most ten, each once.
-    if (request.contains(QLatin1String("files"))) {
-        const QJsonValue files = request.value(QLatin1String("files"));
+    if (r.body.contains(QLatin1String("files"))) {
+        const QJsonValue files = r.body.value(QLatin1String("files"));
         const QJsonArray named = files.toArray();
-        if (!files.isArray() || named.isEmpty() || named.size() > kMaxFilesPerMessage) {
-            refuse(QStringLiteral("INVALID_FORMAT"));
-            return;
-        }
+        if (!files.isArray() || named.isEmpty() || named.size() > kMaxFilesPerMessage) return r.fail(ErrorCode::InvalidFormat);
         for (const QJsonValue& v : named) {
             const QString id = v.toString();
-            if (!v.isString() || fileIdOf(id).isEmpty() || s.files.contains(id)) {
-                refuse(QStringLiteral("ATTACHMENT_INVALID"));
-                return;
-            }
+            if (!v.isString() || fileIdOf(id).isEmpty() || s.files.contains(id)) return r.fail(ErrorCode::AttachmentInvalid);
             s.files << id;
         }
     }
 
     // As locally: the chat limiter's budget for direct messages.
-    const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
-    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
-        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
-        return;
-    }
+    const QString key = QStringLiteral("dm:") + QString::number(r.userId);
+    if (!ctx.services.limiters[app::Limit::Chat].take(key))
+        return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        refuse(QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
-    s.fromUserId = static_cast<uint64_t>(client.user.userId());
-    s.fromDeviceId = client.deviceId;
+    s.fromUserId = r.userId;
+    s.fromDeviceId = r.client.deviceId;
     s.toUserId = *to;
     s.sendId = *sendId;
-    s.timestampMs = timestampIn(request.value(QLatin1String("timestamp"))).value_or(0);
+    s.timestampMs = timestampIn(r.body.value(QLatin1String("timestamp"))).value_or(0);
     if (edit) s.edit = messageId;
 
     const PlexusDm::Refusal refusal = ctx.plexusDm->send(*route, s);
-    if (!refusal.error.isEmpty()) {
-        QJsonObject extra;
-        if (refusal.ownListVersion) extra.insert(QStringLiteral("ownListVersion"), static_cast<qint64>(*refusal.ownListVersion));
-        refuse(refusal.error, extra);
-        return;
-    }
+    if (!refusal.error.isEmpty()) return r.fail(refusal.error, listVersion(refusal));
 
     // Answered at enqueue, so answers still come in the order sent; what became of it comes as PLEXUS_DM_STATUS.
-    QJsonObject queued = naming;
-    queued.insert(QStringLiteral("status"), QStringLiteral("success"));
-    queued.insert(QStringLiteral("queued"), true);
-    queued.insert(QStringLiteral("alias"), route->alias);
-    secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 0, queued);
+    QJsonObject queued{ {"toServer", toServer}, {"toUserId", QString::number(*to)}, {"sendId", b64(*sendId)}, {"status", "success"},
+                        {"queued", true}, {"alias", route->alias} };
+    if (edit) queued.insert(QStringLiteral("messageId"), messageId);
+    r.ok(queued);
 }
 
 // --- Blocks -----------------------------------------------------------------------------------
 
-void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BLOCK_SET_RESPONSE)) return;
+void PlexusDmHandler::blockSet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
     // Every answer names the person as it was asked about.
-    const auto server = serverNamed(request, "server");
-    const auto who = userIdIn(request.value(QLatin1String("userId")));
-    QJsonObject naming{ {"server", serverText(request, "server")}, {"userId", userText(request, "userId")} };
-    const auto refuse = [&](const QString& error, QJsonObject extra = {}) {
-        for (auto it = naming.constBegin(); it != naming.constEnd(); ++it) extra.insert(it.key(), it.value());
-        extra.insert(QStringLiteral("error"), error);
-        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, extra);
-    };
-    if (!onlyKey(request, "server") || !server || !who || !request.value(QLatin1String("blocked")).isBool()) {
-        refuse(QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const auto server = serverNamed(r.body, "server");
+    const auto who = userIdIn(r.body.value(QLatin1String("userId")));
+    const QString shown = echoServer(r, "server");
+    echoUser(r, "userId");
+    if (!onlyKey(r.body, "server") || !server || !who || !r.body.value(QLatin1String("blocked")).isBool()) return r.fail(ErrorCode::InvalidFormat);
 
     // The local budget: each change reaches every device of the account.
-    const uint64_t by = static_cast<uint64_t>(client.user.userId());
+    const uint64_t by = r.userId;
     const QString key = QStringLiteral("block:") + QString::number(by);
-    if (!ctx.services.limiters[app::Limit::Chat].take(key)) {
-        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfter", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
-        return;
-    }
+    if (!ctx.services.limiters[app::Limit::Chat].take(key))
+        return r.fail(ErrorCode::RateLimited, {{"retryAfter", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        refuse(QStringLiteral("NOT_LINKED"));
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
-    const bool blocked = request.value(QLatin1String("blocked")).toBool();
+    const bool blocked = r.body.value(QLatin1String("blocked")).toBool();
     qint64 atMs = 0;
     const int localBlocks = static_cast<int>(ctx.services.blocks.blockedBy(by).size());
-    if (const QString error = ctx.plexusDm->setMemberBlock(*route, by, *who, blocked, localBlocks, &atMs); !error.isEmpty()) {
-        refuse(error);
-        return;
-    }
+    if (const QString error = ctx.plexusDm->setMemberBlock(*route, by, *who, blocked, localBlocks, &atMs); !error.isEmpty()) return r.fail(error);
 
-    QJsonObject answer = naming;
-    answer.insert(QStringLiteral("status"), QStringLiteral("success"));
-    answer.insert(QStringLiteral("alias"), route->alias);
-    secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 0, answer);
+    r.ok({{"server", shown}, {"userId", QString::number(*who)}, {"status", "success"}, {"alias", route->alias}});
 
     // Every device of the account hides them, or shows them again, at once.
     deliverToAccounts(ctx, QSet<uint64_t>{ by }, MAGIC_BLOCKS_CHANGED,
@@ -445,16 +328,12 @@ void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSock
 
 // --- Profiles ---------------------------------------------------------------------------------
 
-void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("profiles:") + QString::number(client.user.userId()), clientSocket,
-                       secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE))
-        return;
+void PlexusDmHandler::handleProfilesFetch(ClientRequest& r) {
+    if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("profiles:") + QString::number(r.userId))) return;
 
-    const QJsonObject request = parseObject(message);
-    const auto server = serverNamed(request, "server");
-    const QJsonValue ids = request.value(QLatin1String("userIds"));
-    QJsonObject out{ {"server", serverText(request, "server")} };
+    const auto server = serverNamed(r.body, "server");
+    const QJsonValue ids = r.body.value(QLatin1String("userIds"));
+    const QString shown = echoServer(r, "server");
     QList<uint64_t> wanted;
     bool valid = server && ids.isArray() && !ids.toArray().isEmpty() && ids.toArray().size() <= kMaxProfileFetch;
     for (const QJsonValue& v : ids.toArray()) {
@@ -462,95 +341,61 @@ void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType
         if (!id) valid = false;
         else if (!wanted.contains(*id)) wanted << *id;
     }
-    if (!valid) {
-        out.insert(QStringLiteral("error"), QStringLiteral("INVALID_FORMAT"));
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 1, out);
-        return;
-    }
+    if (!valid) return r.fail(ErrorCode::InvalidFormat);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        out.insert(QStringLiteral("error"), QStringLiteral("NOT_LINKED"));
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 1, out);
-        return;
-    }
+    if (!route) return r.fail(ErrorCode::NotLinked);
 
     // Only of people the member began or accepted a conversation with; the others are left out without a word.
-    out.insert(QStringLiteral("status"), QStringLiteral("success"));
-    out.insert(QStringLiteral("alias"), route->alias);
-    out.insert(QStringLiteral("profiles"), ctx.plexusDm->profilesJson(static_cast<uint64_t>(client.user.userId()), *route, wanted));
-    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 0, out);
+    r.ok({{"server", shown}, {"status", "success"}, {"alias", route->alias}, {"profiles", ctx.plexusDm->profilesJson(r.userId, *route, wanted)}});
 }
 
 // --- The new frames -----------------------------------------------------------------------------------
 
-void PlexusDmHandler::handlePeersFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QStringLiteral("peers:") + QString::number(client.user.userId()), clientSocket,
-                       secureLayer, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE))
-        return;
+void PlexusDmHandler::handlePeersFetch(ClientRequest& r) {
+    if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("peers:") + QString::number(r.userId))) return;
 
-    if (!QJsonDocument::fromJson(QByteArray::fromStdString(message)).isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidFormat);
 
     const QJsonArray servers = ctx.plexusDm ? ctx.plexusDm->peersJson() : QJsonArray();
-    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PEERS_FETCH_RESPONSE, 0, {{"status", "success"}, {"servers", servers}});
+    r.ok({{"status", "success"}, {"servers", servers}});
 }
 
-void PlexusDmHandler::handleLookup(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_DM_LOOKUP_RESPONSE)) return;
+void PlexusDmHandler::handleLookup(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject request = parseObject(message);
-    const QJsonValue nameValue = request.value(QLatin1String("name"));
+    const QJsonValue nameValue = r.body.value(QLatin1String("name"));
     const QString name = nameValue.isString() ? nameValue.toString().left(64) : QString();
-    QJsonObject out{ {"server", serverText(request, "server")}, {"name", name} };
+    const QString shown = echoServer(r, "server");
+    r.echo("name", name);
     const auto answer = [&](const QString& status, const QString& alias = QString()) {
-        out.insert(QStringLiteral("status"), status);
+        QJsonObject out{ {"server", shown}, {"name", name}, {"status", status} };
         if (!alias.isEmpty()) out.insert(QStringLiteral("alias"), alias);
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_DM_LOOKUP_RESPONSE, 1, out);
+        r.layer->sendSecure(r.socket, r.response, 1, out);
     };
 
     // The same budget a local bundle fetch spends, under a key of its own; the hourly one is the service's.
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!budget(ctx.services.limiters[app::Limit::Prekey], QStringLiteral("plx:") + QString::number(userId))) {
-        answer(QStringLiteral("rateLimited"));
-        return;
-    }
+    if (!ctx.services.limiters[app::Limit::Prekey].take(QStringLiteral("plx:") + QString::number(r.userId)))
+        return answer(QStringLiteral("rateLimited"));
 
-    const auto server = serverNamed(request, "server");
-    const QJsonValue known = request.value(QLatin1String("knownSize"));
+    const auto server = serverNamed(r.body, "server");
+    const QJsonValue known = r.body.value(QLatin1String("knownSize"));
     const auto knownSize = known.isUndefined() ? std::optional<uint64_t>(0) : sizeIn(known);
-    if (!onlyKey(request, "server") || !server || !nameValue.isString() || !knownSize) {
-        out.insert(QStringLiteral("error"), QStringLiteral("INVALID_FORMAT"));
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_DM_LOOKUP_RESPONSE, 1, out);
-        return;
-    }
+    if (!onlyKey(r.body, "server") || !server || !nameValue.isString() || !knownSize) return r.fail(ErrorCode::InvalidFormat);
 
     // The answer comes later, to this device.
-    if (client.deviceState != DeviceState::Linked) {
-        out.insert(QStringLiteral("error"), QStringLiteral("DEVICE_NOT_LINKED"));
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_DM_LOOKUP_RESPONSE, 1, out);
-        return;
-    }
+    if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
-    if (!route) {
-        answer(QStringLiteral("notLinked"));
-        return;
-    }
+    if (!route) return answer(QStringLiteral("notLinked"));
 
     // A name no server would give anyone is found nowhere: answered as not found, as the other server would.
-    if (!isLookupName(name)) {
-        answer(QStringLiteral("notFound"), route->alias);
-        return;
-    }
+    if (!isLookupName(name)) return answer(QStringLiteral("notFound"), route->alias);
 
     PlexusDm::Question q;
-    q.userId = userId;
-    q.deviceId = client.deviceId;
-    q.answerMagic = MAGIC_PLEXUS_DM_LOOKUP_RESPONSE;
+    q.userId = r.userId;
+    q.deviceId = r.client.deviceId;
+    q.answerMagic = r.response;
     q.want = Want::Bundle;
     q.byName = true;
     q.name = name;
@@ -558,60 +403,48 @@ void PlexusDmHandler::handleLookup(const std::string& message, SocketType client
     const QString error = ctx.plexusDm->ask(*route, q);
     if (error.isEmpty()) return;
 
-    if (error == QLatin1String("NOT_SUPPORTED")) answer(QStringLiteral("notSupported"), route->alias);
-    else if (error == QLatin1String("PEER_LOG_FORKED")) answer(QStringLiteral("logForked"), route->alias);
-    else if (error == QLatin1String("RATE_LIMITED")) answer(QStringLiteral("rateLimited"), route->alias);
-    else if (error == QLatin1String("NOT_LINKED")) answer(QStringLiteral("notLinked"), route->alias);
+    if (error == text(ErrorCode::NotSupported)) answer(QStringLiteral("notSupported"), route->alias);
+    else if (error == text(ErrorCode::PeerLogForked)) answer(QStringLiteral("logForked"), route->alias);
+    else if (error == text(ErrorCode::RateLimited)) answer(QStringLiteral("rateLimited"), route->alias);
+    else if (error == text(ErrorCode::NotLinked)) answer(QStringLiteral("notLinked"), route->alias);
     else answer(QStringLiteral("unreachable"), route->alias);
 }
 
-void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE)) return;
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("plxreq:") + QString::number(client.user.userId()), clientSocket,
-                       secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE))
-        return;
+void PlexusDmHandler::handleRequestsSet(ClientRequest& r) {
+    if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("plxreq:") + QString::number(r.userId))) return;
 
     // Requests linked or off; banner, bio and status for everyone or nobody there. Either or both, each one of its words.
-    const QJsonObject o = parseObject(message);
+    const QJsonObject& o = r.body;
     const QString mode = o.value(QLatin1String("mode")).toString(), profile = o.value(QLatin1String("profile")).toString();
     const bool modeOk = mode == QLatin1String("linked") || mode == QLatin1String("off");
     const bool profileOk = profile == QLatin1String("everyone") || profile == QLatin1String("nobody");
-    if ((!modeOk && o.contains(QLatin1String("mode"))) || (!profileOk && o.contains(QLatin1String("profile"))) || (!modeOk && !profileOk)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if ((!modeOk && o.contains(QLatin1String("mode"))) || (!profileOk && o.contains(QLatin1String("profile"))) || (!modeOk && !profileOk))
+        return r.fail(ErrorCode::InvalidFormat);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const uint64_t userId = r.userId;
     if ((modeOk && !ctx.userDatabase.setPlexusRequests(userId, mode == QLatin1String("linked")))
-        || (profileOk && !ctx.userDatabase.setPlexusProfile(userId, profile == QLatin1String("everyone")))) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
-    }
+        || (profileOk && !ctx.userDatabase.setPlexusProfile(userId, profile == QLatin1String("everyone"))))
+        return r.fail(ErrorCode::ServerError);
+
     // Who sees the banner, bio and status changed: the people there who talk with them get the profile again, hubs a new card.
     if (profileOk && ctx.plexusDm) ctx.plexusDm->profileChanged(userId);
     if (profileOk && ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);
-    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 0,
-        {{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
-         {"profile", ctx.userDatabase.plexusProfileShared(userId) ? "everyone" : "nobody"}});
+    r.ok({{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
+          {"profile", ctx.userDatabase.plexusProfileShared(userId) ? "everyone" : "nobody"}});
 }
 
-void PlexusDmHandler::handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, kPlexusTestDmTtlResponse)) return;
+void PlexusDmHandler::handleTestTtl(ClientRequest& r) {
+    r.answersOn(kPlexusTestDmTtlResponse);
+    if (!r.loggedIn()) return;
 
-    const uint64_t actor = static_cast<uint64_t>(client.user.userId());
-    if (!ctx.roles.isOwner(actor) && !hasServerPermission(ctx, actor, Administrator)) {
-        secureLayer->sendSecure(clientSocket, kPlexusTestDmTtlResponse, 1, {{"error", "NO_PERMISSION"}});
-        return;
-    }
+    const uint64_t actor = r.userId;
+    if (!ctx.roles.isOwner(actor) && !hasServerPermission(ctx, actor, Administrator)) return r.fail(ErrorCode::NoPermission);
 
-    const QJsonValue ttl = parseObject(message).value(QLatin1String("ttlSeconds"));
+    const QJsonValue ttl = r.body.value(QLatin1String("ttlSeconds"));
     const int seconds = ttl.isDouble() ? ttl.toInt(-1) : -1;
-    if (seconds < 0 || seconds > 86400 || !ctx.plexusDm) {
-        secureLayer->sendSecure(clientSocket, kPlexusTestDmTtlResponse, 1, {{"error", "INVALID_FORMAT"}});
-        return;
-    }
+    if (seconds < 0 || seconds > 86400 || !ctx.plexusDm) return r.fail(ErrorCode::InvalidFormat);
     ctx.plexusDm->setTestTtl(static_cast<qint64>(seconds) * 1000);
-    secureLayer->sendSecure(clientSocket, kPlexusTestDmTtlResponse, 0, {{"status", "success"}, {"ttlSeconds", seconds}});
+    r.ok({{"status", "success"}, {"ttlSeconds", seconds}});
 }
 
 // --- Wiring -------------------------------------------------------------------------------------------

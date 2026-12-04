@@ -16,7 +16,7 @@ namespace synapsys::controller {
         template <auto Method, class... A>
         inline constexpr bool takes = std::is_invocable_v<decltype(Method), typename OwnerOf<decltype(Method)>::type&, A...>;
 
-        /** @brief Calls Method with the arguments it takes (takes<>), in the shapes the requests come in, and every bound flag. */
+        /** @brief Calls Method with a ClientRequest, or the body alone or nothing (the connection's own frames), and every bound flag. */
         template <auto Method, auto... Bound>
         auto call(void* owner, const Request& r) {
             using H = typename OwnerOf<decltype(Method)>::type;
@@ -24,11 +24,7 @@ namespace synapsys::controller {
             if constexpr (takes<Method, ClientRequest&, decltype(Bound)...>) {
                 ClientRequest request(r);
                 return (h.*Method)(request, Bound...);
-            } else if constexpr (takes<Method, const std::string&, SocketType, model::Client&, SecureLayer*, decltype(Bound)...>)
-                return (h.*Method)(r.body, r.socket, r.client, r.layer, Bound...);
-            else if constexpr (takes<Method, quint32, quint32, const std::string&, SocketType, model::Client&, SecureLayer*, decltype(Bound)...>)
-                return (h.*Method)(r.magic, r.response, r.body, r.socket, r.client, r.layer, Bound...);
-            else if constexpr (takes<Method, const std::string&, decltype(Bound)...>)
+            } else if constexpr (takes<Method, const std::string&, decltype(Bound)...>)
                 return (h.*Method)(r.body, Bound...);
             else
                 return (h.*Method)(Bound...);

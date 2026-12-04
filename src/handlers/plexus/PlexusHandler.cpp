@@ -10,7 +10,6 @@
 #include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
@@ -30,8 +29,6 @@ namespace {
     constexpr int kMaxAddressText = 300;
     constexpr int kMaxFingerprintText = 200;
 
-    using synapsys::json::parseObject;
-
     /** @brief A string field of at most @p maxChars, or nothing. */
     std::optional<QString> text(const QJsonObject& o, const char* key, int maxChars) {
         const QJsonValue v = o.value(QLatin1String(key));
@@ -44,214 +41,170 @@ namespace {
         return services::plexus::normalizedAlias(o.value(QStringLiteral("alias")).toString().left(kMaxAliasText));
     }
 
-    /** @brief The answer to one change: {status, ...naming} or {...naming, error}. */
-    void answer(SecureLayer* layer, SocketType socket, quint32 magic, QJsonObject naming, const QString& error) {
-        if (error.isEmpty()) {
-            naming.insert(QStringLiteral("status"), QStringLiteral("success"));
-            layer->sendSecure(socket, magic, 0, naming);
-            return;
-        }
-        naming.insert(QStringLiteral("error"), error);
-        layer->sendSecure(socket, magic, 1, naming);
+    /** @brief The answer to one change: {status, ...shown}, or the refusal with what the request echoes. */
+    void answer(ClientRequest& r, const QString& error, QJsonObject shown) {
+        if (!error.isEmpty()) return r.fail(error);
+        shown.insert(QStringLiteral("status"), QStringLiteral("success"));
+        r.ok(shown);
     }
 }
 
-uint64_t PlexusHandler::admit(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic,
-                              const QJsonObject& naming) {
+bool PlexusHandler::admit(ClientRequest& r) {
     // Every refusal names what was asked about, so the page knows which of its buttons to give back.
-    if (userIdOn(ctx, clientSocket) == 0) {
-        answer(secureLayer, clientSocket, responseMagic, naming, QStringLiteral("NOT_CONNECTED"));
-        return 0;
+    if (userIdOn(ctx, r.socket) == 0) {
+        r.fail(ErrorCode::NotConnected);
+        return false;
     }
 
-    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
-    if (!ctx.roles.isOwner(actorId) && !hasServerPermission(ctx, actorId, Administrator)) {
-        answer(secureLayer, clientSocket, responseMagic, naming, QStringLiteral("NO_PERMISSION"));
-        return 0;
+    if (!ctx.roles.isOwner(r.userId) && !hasServerPermission(ctx, r.userId, Administrator)) {
+        r.fail(ErrorCode::NoPermission);
+        return false;
     }
 
     // The query budget, as every admin request is held to.
-    const QString budgetKey = QString::number(actorId);
+    const QString budgetKey = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Query].take(budgetKey)) {
-        QJsonObject refusal = naming;
-        refusal.insert(QStringLiteral("retryAfterSeconds"), ctx.services.limiters[app::Limit::Query].secondsUntilUnlocked(budgetKey));
-        answer(secureLayer, clientSocket, responseMagic, refusal, QStringLiteral("RATE_LIMITED"));
-        return 0;
+        r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", ctx.services.limiters[app::Limit::Query].secondsUntilUnlocked(budgetKey)}});
+        return false;
     }
 
     if (!ctx.plexus) {
-        answer(secureLayer, clientSocket, responseMagic, naming, QStringLiteral("SERVER_ERROR"));
-        return 0;
+        r.fail(ErrorCode::ServerError);
+        return false;
     }
-    return actorId;
+    return true;
 }
 
-void PlexusHandler::handleFetch(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINKS_FETCH_RESPONSE, {}) == 0) return;
+void PlexusHandler::handleFetch(ClientRequest& r) {
+    if (!admit(r)) return;
 
     QJsonObject page = ctx.plexus->describe();
     page.insert(QStringLiteral("blockedUsers"), ctx.plexusDm ? ctx.plexusDm->blockedUsersJson() : QJsonArray());
     page.insert(QStringLiteral("status"), QStringLiteral("success"));
-    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_LINKS_FETCH_RESPONSE, 0, page);
+    r.ok(page);
 }
 
-void PlexusHandler::handleAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    const QJsonObject naming{ {"alias", namedAlias(o)} };
+void PlexusHandler::handleAdd(ClientRequest& r) {
+    const QString named = namedAlias(r.body);
+    r.echo("alias", named);
+    if (!admit(r)) return;
 
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_ADD_RESPONSE, naming);
-    if (actorId == 0) return;
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    const auto address = text(r.body, "address", kMaxAddressText);
+    const auto fingerprint = text(r.body, "fingerprint", kMaxFingerprintText);
+    if (!alias || !address || !fingerprint) return r.fail(ErrorCode::InvalidFormat);
 
-    const auto alias = text(o, "alias", kMaxAliasText);
-    const auto address = text(o, "address", kMaxAddressText);
-    const auto fingerprint = text(o, "fingerprint", kMaxFingerprintText);
-    if (!alias || !address || !fingerprint) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_ADD_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
-
-    const QString error = ctx.plexus->add(*alias, *address, *fingerprint, actorId);
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_ADD_RESPONSE, naming, error);
+    const QString error = ctx.plexus->add(*alias, *address, *fingerprint, r.userId);
+    answer(r, error, {{"alias", named}});
 }
 
-void PlexusHandler::handleRemove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    const QJsonObject naming{ {"alias", namedAlias(o)} };
+void PlexusHandler::handleRemove(ClientRequest& r) {
+    const QString named = namedAlias(r.body);
+    r.echo("alias", named);
+    if (!admit(r)) return;
 
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_REMOVE_RESPONSE, naming);
-    if (actorId == 0) return;
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    if (!alias) return r.fail(ErrorCode::InvalidFormat);
 
-    const auto alias = text(o, "alias", kMaxAliasText);
-    if (!alias) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_REMOVE_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
-
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_REMOVE_RESPONSE, naming, ctx.plexus->remove(*alias, actorId));
+    answer(r, ctx.plexus->remove(*alias, r.userId), {{"alias", named}});
 }
 
-void PlexusHandler::handlePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    QJsonObject naming{ {"alias", namedAlias(o)} };
+void PlexusHandler::handlePause(ClientRequest& r) {
+    const QString named = namedAlias(r.body);
+    r.echo("alias", named);
+    if (!admit(r)) return;
 
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_PAUSE_RESPONSE, naming);
-    if (actorId == 0) return;
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    const QJsonValue paused = r.body.value(QStringLiteral("paused"));
+    if (!alias || !paused.isBool()) return r.fail(ErrorCode::InvalidFormat);
 
-    const auto alias = text(o, "alias", kMaxAliasText);
-    const QJsonValue paused = o.value(QStringLiteral("paused"));
-    if (!alias || !paused.isBool()) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_PAUSE_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
-
-    naming.insert(QStringLiteral("paused"), paused.toBool());
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_PAUSE_RESPONSE, naming, ctx.plexus->setPaused(*alias, paused.toBool(), actorId));
+    r.echo("paused", paused.toBool());
+    answer(r, ctx.plexus->setPaused(*alias, paused.toBool(), r.userId), {{"alias", named}, {"paused", paused.toBool()}});
 }
 
-void PlexusHandler::handleApprove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    const QJsonObject naming{ {"alias", namedAlias(o)} };
+void PlexusHandler::handleApprove(ClientRequest& r) {
+    const QString named = namedAlias(r.body);
+    r.echo("alias", named);
+    if (!admit(r)) return;
 
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, naming);
-    if (actorId == 0) return;
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    const auto fingerprint = text(r.body, "fingerprint", kMaxFingerprintText);
+    if (!alias || !fingerprint) return r.fail(ErrorCode::InvalidFormat);
 
-    const auto alias = text(o, "alias", kMaxAliasText);
-    const auto fingerprint = text(o, "fingerprint", kMaxFingerprintText);
-    if (!alias || !fingerprint) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
-
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, naming, ctx.plexus->approve(*alias, *fingerprint, actorId));
+    answer(r, ctx.plexus->approve(*alias, *fingerprint, r.userId), {{"alias", named}});
 }
 
-void PlexusHandler::handleBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    QJsonObject naming{ {"fingerprint", o.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText)} };
+void PlexusHandler::handleBlock(ClientRequest& r) {
+    QString named = r.body.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText);
+    r.echo("fingerprint", named);
+    if (!admit(r)) return;
 
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, naming);
-    if (actorId == 0) return;
-
-    const auto fingerprint = text(o, "fingerprint", kMaxFingerprintText);
-    const QJsonValue blocked = o.value(QStringLiteral("blocked"));
-    if (!fingerprint || !blocked.isBool()) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const auto fingerprint = text(r.body, "fingerprint", kMaxFingerprintText);
+    const QJsonValue blocked = r.body.value(QStringLiteral("blocked"));
+    if (!fingerprint || !blocked.isBool()) return r.fail(ErrorCode::InvalidFormat);
 
     // Named back as the server reads it, once it reads as one.
     QString shown;
-    const QString error = ctx.plexus->setBlocked(*fingerprint, blocked.toBool(), actorId, false, &shown);
-    if (!shown.isEmpty()) naming.insert(QStringLiteral("fingerprint"), shown);
-    naming.insert(QStringLiteral("blocked"), blocked.toBool());
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, naming, error);
+    const QString error = ctx.plexus->setBlocked(*fingerprint, blocked.toBool(), r.userId, false, &shown);
+    if (!shown.isEmpty()) named = shown;
+    r.echo("fingerprint", named);
+    r.echo("blocked", blocked.toBool());
+    answer(r, error, {{"fingerprint", named}, {"blocked", blocked.toBool()}});
 }
 
-void PlexusHandler::handleUserBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parseObject(message);
-    QJsonObject naming;
-    if (o.value(QStringLiteral("fingerprint")).isString())
-        naming.insert(QStringLiteral("fingerprint"), o.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText));
-
-    const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_USER_BLOCK_RESPONSE, naming);
-    if (actorId == 0) return;
+void PlexusHandler::handleUserBlock(ClientRequest& r) {
+    if (r.body.value(QStringLiteral("fingerprint")).isString())
+        r.echo("fingerprint", r.body.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText));
+    if (!admit(r)) return;
 
     // The server by fingerprint or by a link's alias; the person by a name their profile here has, or by id.
-    const auto fingerprint = text(o, "fingerprint", kMaxFingerprintText);
-    const auto alias = text(o, "alias", kMaxAliasText);
-    const auto name = text(o, "name", 64);
-    const auto userId = text(o, "userId", 20);
-    const QJsonValue blocked = o.value(QStringLiteral("blocked"));
-    if ((fingerprint.has_value() == alias.has_value()) || (name.has_value() == userId.has_value()) || !blocked.isBool() || !ctx.plexusDm) {
-        answer(secureLayer, clientSocket, MAGIC_PLEXUS_USER_BLOCK_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const auto fingerprint = text(r.body, "fingerprint", kMaxFingerprintText);
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    const auto name = text(r.body, "name", 64);
+    const auto userId = text(r.body, "userId", 20);
+    const QJsonValue blocked = r.body.value(QStringLiteral("blocked"));
+    if ((fingerprint.has_value() == alias.has_value()) || (name.has_value() == userId.has_value()) || !blocked.isBool() || !ctx.plexusDm)
+        return r.fail(ErrorCode::InvalidFormat);
 
     QJsonObject shown;
     const QString person = userId ? QStringLiteral("#") + *userId : *name;
-    const QString error = ctx.plexusDm->setUserBlock(fingerprint ? *fingerprint : *alias, person, blocked.toBool(), actorId, &shown);
+    const QString error = ctx.plexusDm->setUserBlock(fingerprint ? *fingerprint : *alias, person, blocked.toBool(), r.userId, &shown);
     if (!shown.isEmpty()) {
-        naming.insert(QStringLiteral("fingerprint"), shown.value(QStringLiteral("fingerprint")));
-        naming.insert(QStringLiteral("userId"), shown.value(QStringLiteral("userId")));
+        r.echo("fingerprint", shown.value(QStringLiteral("fingerprint")));
+        r.echo("userId", shown.value(QStringLiteral("userId")));
     }
-    naming.insert(QStringLiteral("blocked"), blocked.toBool());
-    answer(secureLayer, clientSocket, MAGIC_PLEXUS_USER_BLOCK_RESPONSE, naming, error);
+    r.echo("blocked", blocked.toBool());
+    answer(r, error, {{"fingerprint", shown.value(QStringLiteral("fingerprint"))}, {"userId", shown.value(QStringLiteral("userId"))},
+                      {"blocked", blocked.toBool()}});
 
     // Those who see the page fetch it again; a block takes the person out of every hub hosted here.
     if (error.isEmpty()) plexusLinksChanged(ctx);
     if (error.isEmpty() && blocked.toBool() && ctx.plexusHubs) hubsBlockUser(ctx, shown);
 }
 
-void PlexusHandler::handleTest(quint32 magic, const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const quint32 response = magic == kPlexusTestEnqueue ? kPlexusTestEnqueueResponse : kPlexusTestObservedResponse;
-    if (admit(clientSocket, client, secureLayer, response, {}) == 0) return;
+void PlexusHandler::handleTest(ClientRequest& r) {
+    r.answersOn(r.magic == kPlexusTestEnqueue ? kPlexusTestEnqueueResponse : kPlexusTestObservedResponse);
+    if (!admit(r)) return;
 
-    if (magic == kPlexusTestObserved) {
+    if (r.magic == kPlexusTestObserved) {
         QJsonObject seen = ctx.plexus->testObserved();
         seen.insert(QStringLiteral("status"), QStringLiteral("success"));
-        secureLayer->sendSecure(clientSocket, response, 0, seen);
-        return;
+        return r.ok(seen);
     }
 
-    const QJsonObject o = parseObject(message);
-    const auto alias = text(o, "alias", kMaxAliasText);
-    const auto kind = text(o, "kind", services::plexus::kMaxKindLength);
-    const auto body = QByteArray::fromBase64Encoding(o.value(QStringLiteral("body")).toString().toLatin1(),
+    const auto alias = text(r.body, "alias", kMaxAliasText);
+    const auto kind = text(r.body, "kind", services::plexus::kMaxKindLength);
+    const auto body = QByteArray::fromBase64Encoding(r.body.value(QStringLiteral("body")).toString().toLatin1(),
                                                      QByteArray::AbortOnBase64DecodingErrors);
-    const int ttlSeconds = o.value(QStringLiteral("ttlSeconds")).toInt(0);
-    if (!alias || !kind || !body || ttlSeconds < 0) {
-        answer(secureLayer, clientSocket, response, {}, QStringLiteral("INVALID_FORMAT"));
-        return;
-    }
+    const int ttlSeconds = r.body.value(QStringLiteral("ttlSeconds")).toInt(0);
+    if (!alias || !kind || !body || ttlSeconds < 0) return r.fail(ErrorCode::InvalidFormat);
 
     const auto result = ctx.plexus->testEnqueue(*alias, *kind, body.decoded, static_cast<qint64>(ttlSeconds) * 1000);
-    static const char* const kNames[] = { "OK", "NO_SUCH_LINK", "BLOCKED", "QUEUE_FULL", "TOO_LARGE", "INVALID_KIND", "STOPPED",
-                                          "SERVER_ERROR" };
-    if (result.status != PlexusLinks::Enqueued::Ok) {
-        answer(secureLayer, clientSocket, response, {}, QString::fromLatin1(kNames[static_cast<int>(result.status)]));
-        return;
-    }
-    answer(secureLayer, clientSocket, response, QJsonObject{ {"seq", static_cast<double>(result.seq)} }, {});
+    static const QString kNames[] = { QStringLiteral("OK"), text(ErrorCode::NoSuchLink), text(ErrorCode::Blocked), text(ErrorCode::QueueFull),
+                                      text(ErrorCode::TooLarge), text(ErrorCode::InvalidKind), text(ErrorCode::Stopped),
+                                      text(ErrorCode::ServerError) };
+    if (result.status != PlexusLinks::Enqueued::Ok) return r.fail(kNames[static_cast<int>(result.status)]);
+    answer(r, QString(), QJsonObject{ {"seq", static_cast<double>(result.seq)} });
 }
 
 void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown) {

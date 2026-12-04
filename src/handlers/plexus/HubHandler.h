@@ -42,8 +42,6 @@
 #include "src/handlers/base/FrameHandler.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 
-#include <string>
-
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
 
@@ -66,35 +64,34 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief One frame of this handler's, answered with its row's response. */
-        void handle(quint32 magic, quint32 response, const std::string& message, SocketType clientSocket, Client& client,
-                    SecureLayer* secureLayer);
+        void handle(ClientRequest& r);
 
         /** @brief kPlexusTestHubTtl; the caller checked the test hooks are on. */
-        void handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTestTtl(ClientRequest& r);
 
         /** @brief kPlexusTestHubMove; the caller checked the test hooks are on. */
-        void handleTestMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTestMove(ClientRequest& r);
 
     private:
-        void list(SocketType socket, uint64_t userId, SecureLayer* layer);
-        void join(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void leave(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void history(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void members(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void op(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void unsend(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void avatar(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void pins(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void threads(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void roles(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
-        void search(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void list(ClientRequest& r);
+        void join(ClientRequest& r);
+        void leave(ClientRequest& r);
+        void history(ClientRequest& r);
+        void members(ClientRequest& r);
+        void op(ClientRequest& r);
+        void unsend(ClientRequest& r);
+        void avatar(ClientRequest& r);
+        void pins(ClientRequest& r);
+        void threads(ClientRequest& r);
+        void roles(ClientRequest& r);
+        void search(ClientRequest& r);
 
         /** @brief HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE, HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (protocol 67). */
-        void call(quint32 magic, quint32 response, const QJsonObject& o, SocketType socket, Client& client, SecureLayer* layer);
+        void call(ClientRequest& r);
 
         /** @return Whether @p userId runs this server (Administrator or owner): the host's operator for hubs hosted here. */
         bool isOperator(uint64_t userId);
-        void admin(quint32 magic, quint32 response, const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void admin(ClientRequest& r);
 
         /** @return A reply that answers on this connection later, if it is still there. */
         services::PlexusHubs::Reply replyOn(SocketType socket, quint32 magic);

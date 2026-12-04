@@ -14,7 +14,6 @@
 
 #include "src/handlers/base/FrameHandler.h"
 
-#include <string>
 #include <vector>
 
 using synapsys::model::ServerContext;
@@ -27,12 +26,12 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        void handleStart(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleControl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleStop(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleStart(ClientRequest& r);
+        void handleControl(ClientRequest& r);
+        void handleSettings(ClientRequest& r);
+        void handleStatus(ClientRequest& r);
+        void handleStop(ClientRequest& r);
+        void handleGet(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Watch together: a channel, an item and a position or a word.

@@ -36,29 +36,6 @@
 
 namespace synapsys::controller {
 
-    bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic) {
-        // One lookup, not a scan of every session on the server: this runs
-        // for every request, under the mutex all of them share.
-        bool isClientLoggedIn = false;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            isClientLoggedIn = ctx.state.userOnSocket.count(clientSocket) != 0;
-        }
-
-        if (!isClientLoggedIn) {
-            // On the request's own response channel where it has one, so
-            // whatever is waiting for that response hears about it. MAGIC_ERROR
-            // otherwise: a refusal the client never sees is worse than one it
-            // has to interpret, and a dropped message would simply vanish.
-            secureLayer->sendSecure(clientSocket,
-                                    responseMagic != 0 ? responseMagic : MAGIC_ERROR,
-                                    1, {{"error", "NOT_CONNECTED"}});
-            return false;
-        }
-
-        return true;
-    }
-
     uint64_t userIdOn(ServerContext& ctx, SocketType clientSocket) {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         const auto it = ctx.state.userOnSocket.find(clientSocket);

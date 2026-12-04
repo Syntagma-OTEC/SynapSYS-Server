@@ -603,20 +603,15 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
     }
 
     // Test hooks (PLEXUS_TEST_HOOKS=1) only; without them these magics are nothing, like any unhandled one.
-    if ((magic == kPlexusTestEnqueue || magic == kPlexusTestObserved) && context.plexus && context.plexus->testHooks()) {
-        plexusAdmin_.handleTest(magic, messageStr, socket, client, secureLayer.get());
-        return true;
-    }
-    if (magic == kPlexusTestDmTtl && context.plexus && context.plexus->testHooks()) {
-        plexusDm_.handleTestTtl(messageStr, socket, client, secureLayer.get());
-        return true;
-    }
-    if (magic == kPlexusTestHubTtl && context.plexus && context.plexus->testHooks()) {
-        hubs_.handleTestTtl(messageStr, socket, client, secureLayer.get());
-        return true;
-    }
-    if (magic == kPlexusTestHubMove && context.plexus && context.plexus->testHooks()) {
-        hubs_.handleTestMove(messageStr, socket, client, secureLayer.get());
+    const bool testHook = magic == kPlexusTestEnqueue || magic == kPlexusTestObserved || magic == kPlexusTestDmTtl
+                          || magic == kPlexusTestHubTtl || magic == kPlexusTestHubMove;
+    if (testHook && context.plexus && context.plexus->testHooks()) {
+        // Each hook names the magic it answers on itself.
+        ClientRequest hook(Request{ context, magic, 0, messageStr, socket, client, secureLayer.get(), peerIp });
+        if (magic == kPlexusTestDmTtl) plexusDm_.handleTestTtl(hook);
+        else if (magic == kPlexusTestHubTtl) hubs_.handleTestTtl(hook);
+        else if (magic == kPlexusTestHubMove) hubs_.handleTestMove(hook);
+        else plexusAdmin_.handleTest(hook);
         return true;
     }
 
@@ -624,10 +619,10 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
     // local one; DMHandler's other frames refuse one that does. Read whole only when the body may hold such a key.
     const FrameTable::Route* route = frames_.find(magic);
     if (route && route->spec->remote != Remote::None && PlexusDmHandler::mayNameServer(messageStr)) {
-        const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object();
-        if (services::plexusdm::namesServer(request)) {
-            if (route->spec->remote == Remote::Taken) plexusDm_.handleRemote(magic, request, socket, client, secureLayer.get());
-            else plexusDm_.refuseRemote(magic, socket, client, secureLayer.get());
+        ClientRequest remote(Request{ context, magic, route->spec->response, messageStr, socket, client, secureLayer.get(), peerIp });
+        if (services::plexusdm::namesServer(remote.body)) {
+            if (route->spec->remote == Remote::Taken) plexusDm_.handleRemote(remote);
+            else plexusDm_.refuseRemote(remote);
             return true;
         }
     }

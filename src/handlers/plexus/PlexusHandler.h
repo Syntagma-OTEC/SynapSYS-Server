@@ -21,8 +21,6 @@
 
 #include "src/handlers/base/FrameHandler.h"
 
-#include <string>
-
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
 
@@ -42,40 +40,32 @@ namespace synapsys::controller {
         using FramesOf::FramesOf;
 
         /** @brief The page: the own fingerprint, the links, the blocked servers. */
-        void handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleFetch(ClientRequest& r);
 
         /** @brief Adds a link: {alias, address, fingerprint}. */
-        void handleAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleAdd(ClientRequest& r);
 
         /** @brief Removes a link, its queue with it: {alias}. */
-        void handleRemove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRemove(ClientRequest& r);
 
         /** @brief Pauses or resumes a link: {alias, paused}. */
-        void handlePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePause(ClientRequest& r);
 
         /** @brief Approves the key a link presented instead of its pin: {alias, fingerprint}. */
-        void handleApprove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleApprove(ClientRequest& r);
 
         /** @brief Blocks or unblocks a server, linked or not: {fingerprint, blocked}. */
-        void handleBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleBlock(ClientRequest& r);
 
         /** @brief PLEXUS_USER_BLOCK {fingerprint|alias, name|userId, blocked}: one person on another server. */
-        void handleUserBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleUserBlock(ClientRequest& r);
 
         /** @brief Test hooks: one of kPlexusTestEnqueue, kPlexusTestObserved. The caller checked the hooks are on. */
-        void handleTest(quint32 magic, const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTest(ClientRequest& r);
 
     private:
-        /**
-         * @brief Logged in, an Administrator or the owner, within the query budget, and links exist.
-         *
-         * Answers on @p responseMagic when not, with @p naming (the alias or
-         * fingerprint asked about) beside the error.
-         *
-         * @return The account's id, or 0 when the request is refused.
-         */
-        uint64_t admit(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic,
-                       const QJsonObject& naming);
+        /** @brief Logged in, an Administrator or the owner, within the query budget, and links exist; else refused with the echo. */
+        bool admit(ClientRequest& r);
 
     public:
         static constexpr FrameSpec kFrames[] = {

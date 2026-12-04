@@ -14,7 +14,6 @@
 #include "src/utils/Clock.h"
 
 #include <QDateTime>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QHash>
 
@@ -190,205 +189,170 @@ void itemsGone(ServerContext& ctx, const std::vector<uint64_t>& itemIds) {
 
 }
 
-void WatchHandler::handleStart(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_START_RESPONSE)) return;
+void WatchHandler::handleStart(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_START_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
+    if (!ctx.watchSessions) return r.fail(ErrorCode::ServerError);
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Chat], QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_START_RESPONSE)) return;
-    if (!ctx.watchSessions) return fail("SERVER_ERROR");
-
-    const uint64_t source = idFrom(obj["sourceChannelId"]);
-    const uint64_t item = idFrom(obj["itemId"]);
-    const double duration = obj["durationMs"].toDouble(-1);
-    if (source == 0 || item == 0 || !obj["durationMs"].isDouble() || duration < 0 || duration > WatchSessions::kMaxDurationMs)
-        return fail("INVALID_FORMAT");
+    const uint64_t source = idFrom(r.body["sourceChannelId"]);
+    const uint64_t item = idFrom(r.body["itemId"]);
+    const double duration = r.body["durationMs"].toDouble(-1);
+    if (source == 0 || item == 0 || !r.body["durationMs"].isDouble() || duration < 0 || duration > WatchSessions::kMaxDurationMs)
+        return r.fail(ErrorCode::InvalidFormat);
 
     // From inside the call, by someone who may show something there.
-    if (!inStreamCall(ctx, userId, channel)) return fail("NOT_IN_CALL");
-    if (!hasChannelPermission(ctx, userId, QString::number(channel), ShareScreen)) return fail("FORBIDDEN");
+    if (!inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
+    if (!hasChannelPermission(ctx, r.userId, QString::number(channel), ShareScreen)) return r.fail(ErrorCode::Forbidden);
 
     // A video of a media channel they see, and nothing else.
-    if (!seesMedia(ctx, userId, source)) return fail("CHANNEL_NOT_FOUND");
+    if (!seesMedia(ctx, r.userId, source)) return r.fail(ErrorCode::ChannelNotFound);
     const std::optional<Message> m = ctx.messageController.message(item);
     if (!m || m->deleted() || m->channelId().toULongLong() != source || m->kind() != media::kMedia
         || m->target() != media::kindKey(media::Kind::Video))
-        return fail("ITEM_NOT_FOUND");
+        return r.fail(ErrorCode::ItemNotFound);
 
     // One a channel: its host may pick another; nobody else may take it over.
-    if (const auto running = ctx.watchSessions->session(channel); running && running->hostId != userId) return fail("SESSION_EXISTS");
+    if (const auto running = ctx.watchSessions->session(channel); running && running->hostId != r.userId) return r.fail(ErrorCode::SessionExists);
 
     WatchSessions::Session s;
     s.channelId = channel;
     s.sourceChannelId = source;
     s.itemId = item;
-    s.hostId = userId;
+    s.hostId = r.userId;
     s.durationMs = static_cast<qint64>(duration);
     s.atMs = nowMs();
     s.playing = true;
-    if (!ctx.watchSessions->start(s)) return fail("SESSION_EXISTS");
+    if (!ctx.watchSessions->start(s)) return r.fail(ErrorCode::SessionExists);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_START_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     watch::broadcast(ctx, channel);
 }
 
-void WatchHandler::handleControl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_CONTROL_RESPONSE)) return;
+void WatchHandler::handleControl(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const QString action = obj["action"].toString();
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_CONTROL_RESPONSE, 1,
-                                {{"channelId", QString::number(channel)}, {"action", action.left(8)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
+    const QString action = r.body["action"].toString();
+    r.echo("action", action.left(8));
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(controlLimiter(), QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_CONTROL_RESPONSE)) return;
-    if (action != QLatin1String("play") && action != QLatin1String("pause") && action != QLatin1String("seek")) return fail("INVALID_FORMAT");
-    if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) return fail("NOT_IN_CALL");
+    if (!r.budget(controlLimiter())) return;
+    if (action != QLatin1String("play") && action != QLatin1String("pause") && action != QLatin1String("seek")) return r.fail(ErrorCode::InvalidFormat);
+    if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
-    if (!s) return fail("NO_SESSION");
+    if (!s) return r.fail(ErrorCode::NoSession);
 
     // Judged now, not as it was at the start: a host who lost Share Screen, or sight of the item's channel, steers no more.
     if (!hostStillMay(ctx, *s)) {
         ctx.watchSessions->end(channel);
         watch::broadcast(ctx, channel);
-        return fail("NO_SESSION");
+        return r.fail(ErrorCode::NoSession);
     }
 
     // The host steers; with the switch on, anyone watching pauses and plays, but only the host seeks.
-    const bool host = s->hostId == userId;
-    if (!host && (action == QLatin1String("seek") || !s->everyonePause)) return fail("FORBIDDEN");
+    const bool host = s->hostId == r.userId;
+    if (!host && (action == QLatin1String("seek") || !s->everyonePause)) return r.fail(ErrorCode::Forbidden);
 
     qint64 to = -1;
     if (action == QLatin1String("seek")) {
-        const double at = obj["positionMs"].toDouble(-1);
-        if (!obj["positionMs"].isDouble() || at < 0 || at > WatchSessions::kMaxDurationMs) return fail("INVALID_FORMAT");
+        const double at = r.body["positionMs"].toDouble(-1);
+        if (!r.body["positionMs"].isDouble() || at < 0 || at > WatchSessions::kMaxDurationMs) return r.fail(ErrorCode::InvalidFormat);
         to = static_cast<qint64>(at);
     }
     std::optional<bool> playing;
     if (action == QLatin1String("play")) playing = true;
     if (action == QLatin1String("pause")) playing = false;
-    if (!ctx.watchSessions->control(channel, playing, to, nowMs())) return fail("NO_SESSION");
+    if (!ctx.watchSessions->control(channel, playing, to, nowMs())) return r.fail(ErrorCode::NoSession);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_CONTROL_RESPONSE, 0,
-                            {{"status", "success"}, {"channelId", QString::number(channel)}, {"action", action}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"action", action}});
     watch::broadcast(ctx, channel);
 }
 
-void WatchHandler::handleSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_SETTINGS_RESPONSE)) return;
+void WatchHandler::handleSettings(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_SETTINGS_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(controlLimiter(), QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_SETTINGS_RESPONSE)) return;
-    if (!obj["everyonePause"].isBool()) return fail("INVALID_FORMAT");
-    if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) return fail("NOT_IN_CALL");
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(controlLimiter())) return;
+    if (!r.body["everyonePause"].isBool()) return r.fail(ErrorCode::InvalidFormat);
+    if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
-    if (!s) return fail("NO_SESSION");
-    if (s->hostId != userId) return fail("FORBIDDEN");
+    if (!s) return r.fail(ErrorCode::NoSession);
+    if (s->hostId != r.userId) return r.fail(ErrorCode::Forbidden);
     if (!hostStillMay(ctx, *s)) {
         ctx.watchSessions->end(channel);
         watch::broadcast(ctx, channel);
-        return fail("NO_SESSION");
+        return r.fail(ErrorCode::NoSession);
     }
-    ctx.watchSessions->setEveryonePause(channel, obj["everyonePause"].toBool());
+    ctx.watchSessions->setEveryonePause(channel, r.body["everyonePause"].toBool());
 
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_SETTINGS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     watch::broadcast(ctx, channel);
 }
 
-void WatchHandler::handleStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_STATUS_RESPONSE)) return;
+void WatchHandler::handleStatus(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_STATUS_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(statusLimiter())) return;
 
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(statusLimiter(), QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_STATUS_RESPONSE)) return;
-
-    const QString load = obj["load"].toString();
+    const QString load = r.body["load"].toString();
     WatchSessions::Viewer v;
     if (load == QLatin1String("loading")) v.load = WatchSessions::Load::Loading;
     else if (load == QLatin1String("ready")) v.load = WatchSessions::Load::Ready;
     else if (load == QLatin1String("failed")) v.load = WatchSessions::Load::Failed;
-    else return fail("INVALID_FORMAT");
-    v.percent = std::clamp(obj["percent"].toInt(0), 0, 100);
-    if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) return fail("NOT_IN_CALL");
+    else return r.fail(ErrorCode::InvalidFormat);
+    v.percent = std::clamp(r.body["percent"].toInt(0), 0, 100);
+    if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
     // Told only when it says something new: a percent at a time is not news to everyone.
     const std::optional<WatchSessions::Session> before = ctx.watchSessions->session(channel);
-    if (!before) return fail("NO_SESSION");
-    const auto was = before->viewers.constFind(userId);
+    if (!before) return r.fail(ErrorCode::NoSession);
+    const auto was = before->viewers.constFind(r.userId);
     const bool changed = was == before->viewers.constEnd() || was->load != v.load || std::abs(was->percent - v.percent) >= 10;
-    ctx.watchSessions->setViewer(channel, userId, v);
+    ctx.watchSessions->setViewer(channel, r.userId, v);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_STATUS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     if (changed) watch::viewersChanged(ctx, channel);
 }
 
-void WatchHandler::handleStop(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_STOP_RESPONSE)) return;
+void WatchHandler::handleStop(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_STOP_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
-    };
-
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(controlLimiter(), QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_STOP_RESPONSE)) return;
-    if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) return fail("NOT_IN_CALL");
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(controlLimiter())) return;
+    if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
-    if (!s) return fail("NO_SESSION");
+    if (!s) return r.fail(ErrorCode::NoSession);
 
     // Its host, or whoever may already stop someone's stream there; the latter on the record.
-    const bool host = s->hostId == userId;
-    if (!host && !hasChannelPermission(ctx, userId, QString::number(channel), MuteMembers)) return fail("FORBIDDEN");
+    const bool host = s->hostId == r.userId;
+    if (!host && !hasChannelPermission(ctx, r.userId, QString::number(channel), MuteMembers)) return r.fail(ErrorCode::Forbidden);
     ctx.watchSessions->end(channel);
     if (!host)
-        recordAudit(ctx, userId, audit::MemberCallStopStream, AuditTarget::User, s->hostId,
+        recordAudit(ctx, r.userId, audit::MemberCallStopStream, AuditTarget::User, s->hostId,
                     { {"channelId", QString::number(channel)}, {"name", ctx.messageController.itemName(channel, false)},
                       {"what", QStringLiteral("watch")} });
 
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_STOP_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     watch::broadcast(ctx, channel);
 }
 
-void WatchHandler::handleGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_WATCH_GET_RESPONSE)) return;
+void WatchHandler::handleGet(ClientRequest& r) {
+    if (!r.loggedIn()) return;
 
-    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    const uint64_t channel = idFrom(obj["channelId"]);
-    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    if (!requestBudget(ctx.services.limiters[app::Limit::Query], QString::number(userId), clientSocket, secureLayer, MAGIC_WATCH_GET_RESPONSE)) return;
+    const uint64_t channel = r.named("channelId");
+    if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // Only from inside the call: what plays there is the call's business.
-    if (!ctx.watchSessions || !inStreamCall(ctx, userId, channel)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_WATCH_GET_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", "NOT_IN_CALL"}});
-        return;
-    }
+    if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
-    QJsonObject state = stateFor(ctx, channel, ctx.watchSessions->session(channel), userId);
+    QJsonObject state = stateFor(ctx, channel, ctx.watchSessions->session(channel), r.userId);
     state["status"] = "success";
-    secureLayer->sendSecure(clientSocket, MAGIC_WATCH_GET_RESPONSE, 0, state);
+    r.ok(state);
 }
 
 }
