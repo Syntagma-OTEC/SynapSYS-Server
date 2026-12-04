@@ -55,6 +55,7 @@
 
 #pragma once
 
+#include "src/model/AuditEntry.h"
 #include "src/rules/plexus/PlexusCallRules.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/plexus/link/PlexusLinks.h"
@@ -113,7 +114,7 @@ namespace synapsys::services {
             std::function<bool(uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload)> toDevice;
 
             /** @brief Records an audit entry as the console. */
-            std::function<void(const QString& action, const QJsonObject& details)> audit;
+            std::function<void(model::AuditAction action, const QJsonObject& details)> audit;
         };
 
         /** @brief What a ticket request came to. */

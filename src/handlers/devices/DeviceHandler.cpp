@@ -284,13 +284,13 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
     // Counts only: which devices an account runs on is nobody else's business.
     const auto auditRemoved = [&] {
         for (qsizetype i = 0; i < removed.size(); ++i)
-            recordAudit(ctx, userId, model::audit::DeviceRemoved, model::AuditTarget::User, userId,
+            recordAudit(ctx, userId, model::AuditAction::DeviceRemoved, model::AuditTarget::User, userId,
                         { {"version", static_cast<qint64>(publish.version)} });
     };
 
     // A device a backup code let in, and the one that made room for it: it says hello again to be linked.
     if (admitted) {
-        recordAudit(ctx, userId, model::audit::DeviceRecovered, model::AuditTarget::User, userId,
+        recordAudit(ctx, userId, model::AuditAction::DeviceRecovered, model::AuditTarget::User, userId,
                     { {"version", static_cast<qint64>(publish.version)}, {"removed", static_cast<int>(removed.size())} });
         auditRemoved();
         return false;
@@ -299,7 +299,7 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
     int added = 0;
     for (const QString& id : publish.devices)
         if (!stored.devices.contains(id)) ++added;
-    recordAudit(ctx, userId, model::audit::DeviceList, model::AuditTarget::User, userId,
+    recordAudit(ctx, userId, model::AuditAction::DeviceList, model::AuditTarget::User, userId,
                 { {"version", static_cast<qint64>(publish.version)}, {"added", added}, {"removed", static_cast<int>(removed.size())} });
     auditRemoved();
 

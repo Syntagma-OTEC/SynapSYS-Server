@@ -395,7 +395,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
                          {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
 
     announceDeviceList(ctx, userId, 0);
-    recordAudit(ctx, userId, model::audit::DeviceReset, model::AuditTarget::User, userId);
+    recordAudit(ctx, userId, model::AuditAction::DeviceReset, model::AuditTarget::User, userId);
 
     // Its hub cards name the old signing key: new ones go out.
     if (ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);

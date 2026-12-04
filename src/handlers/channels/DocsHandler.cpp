@@ -502,7 +502,7 @@ void DocsHandler::handleDelete(ClientRequest& r) {
 
     // Someone else's work, gone: on the record.
     if (othersWork)
-        recordAudit(ctx, r.userId, audit::MessagePageDelete, AuditTarget::Channel, page->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessagePageDelete, AuditTarget::Channel, page->channelId,
                     { {"name", ctx.messageController.itemName(page->channelId, false)}, {"pages", removed} });
 }
 
@@ -529,7 +529,7 @@ void DocsHandler::handleAccess(ClientRequest& r) {
     ctx.messageController.setDocAccess(pageId, channel, *rows);
     r.ok({{"status", "success"}, {"pageId", QString::number(pageId)}});
 
-    recordAudit(ctx, r.userId, audit::MessagePageAccess, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::MessagePageAccess, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"rows", static_cast<int>(rows->size())} });
 }
 
@@ -575,7 +575,7 @@ void DocsHandler::handleTemplateSave(ClientRequest& r) {
     r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"templateId", QString::number(templateId)}
     });
-    recordAudit(ctx, r.userId, audit::MessagePageTemplate, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::MessagePageTemplate, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
@@ -596,7 +596,7 @@ void DocsHandler::handleTemplateDelete(ClientRequest& r) {
     r.ok({
         {"status", "success"}, {"templateId", QString::number(templateId)}
     });
-    recordAudit(ctx, r.userId, audit::MessagePageTemplateDelete, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::MessagePageTemplateDelete, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
@@ -713,7 +713,7 @@ void DocsHandler::handleCommentResolve(ClientRequest& r) {
 
     // Someone else's thread, closed or opened by an editor: on the record.
     if (!author)
-        recordAudit(ctx, r.userId, r.body["resolved"].toBool() ? audit::MessagePageCommentResolve : audit::MessagePageCommentReopen,
+        recordAudit(ctx, r.userId, r.body["resolved"].toBool() ? AuditAction::MessagePageCommentResolve : AuditAction::MessagePageCommentReopen,
                     AuditTarget::Channel, channel, { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
@@ -750,7 +750,7 @@ void DocsHandler::handleCommentDelete(ClientRequest& r) {
         {"status", "success"}, {"commentId", QString::number(commentId)}
     });
     if (!author)
-        recordAudit(ctx, r.userId, audit::MessagePageCommentDelete, AuditTarget::Channel, channel,
+        recordAudit(ctx, r.userId, AuditAction::MessagePageCommentDelete, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)}, {"thread", comment->isThread()} });
 }
 

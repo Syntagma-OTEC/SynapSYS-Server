@@ -229,17 +229,17 @@ void CallHandler::handleModerate(ClientRequest& r) {
     r.echo("action", action.left(16));
 
     // What each action needs, and what it is recorded as.
-    struct Kind { const char* name; Permission needs; const QString* audited; };
+    struct Kind { const char* name; Permission needs; model::AuditAction audited; };
     static const Kind kinds[] = {
-        { "mute",       MuteMembers,   &audit::MemberCallMute },
-        { "unmute",     MuteMembers,   &audit::MemberCallUnmute },
-        { "deafen",     DeafenMembers, &audit::MemberCallDeafen },
-        { "undeafen",   DeafenMembers, &audit::MemberCallUndeafen },
-        { "disconnect", MoveMembers,   &audit::MemberCallDisconnect },
-        { "stopstream", MuteMembers,   &audit::MemberCallStopStream },
-        { "stage_up",   MuteMembers,   &audit::MemberCallStageUp },
-        { "stage_down", MuteMembers,   &audit::MemberCallStageDown },
-        { "lower_hand", MuteMembers,   &audit::MemberCallLowerHand },
+        { "mute",       MuteMembers,   AuditAction::MemberCallMute },
+        { "unmute",     MuteMembers,   AuditAction::MemberCallUnmute },
+        { "deafen",     DeafenMembers, AuditAction::MemberCallDeafen },
+        { "undeafen",   DeafenMembers, AuditAction::MemberCallUndeafen },
+        { "disconnect", MoveMembers,   AuditAction::MemberCallDisconnect },
+        { "stopstream", MuteMembers,   AuditAction::MemberCallStopStream },
+        { "stage_up",   MuteMembers,   AuditAction::MemberCallStageUp },
+        { "stage_down", MuteMembers,   AuditAction::MemberCallStageDown },
+        { "lower_hand", MuteMembers,   AuditAction::MemberCallLowerHand },
     };
     const Kind* kind = nullptr;
     for (const Kind& k : kinds)
@@ -262,7 +262,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
         const std::optional<ErrorCode> error = moderateStage(channel, target, action);
         if (error && *error != ErrorCode::Unchanged) return r.fail(*error);
         if (!error)
-            recordAudit(ctx, actorId, *kind->audited, AuditTarget::User, target,
+            recordAudit(ctx, actorId, kind->audited, AuditTarget::User, target,
                         { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
                                                      {"name", ctx.messageController.itemName(channel, false)} }} });
         r.ok({ {"status", "success"}, {"channelId", QString::number(channel)}, {"userId", QString::number(target)}, {"action", action} });
@@ -315,7 +315,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
     // Asking for what already holds changes nothing, and records nothing. The
     // channel goes in as a deleted message's does, hidden from who cannot see it.
     if (changed) {
-        recordAudit(ctx, actorId, *kind->audited, AuditTarget::User, target,
+        recordAudit(ctx, actorId, kind->audited, AuditTarget::User, target,
                     { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
                                                  {"name", ctx.messageController.itemName(channel, false)} }} });
     }
@@ -521,7 +521,7 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
     calls.announce(channel);
 
     if (!room.temporary)
-        recordAudit(ctx, actorId, isNew ? audit::ChannelRoomCreate : audit::ChannelRoomUpdate, AuditTarget::Channel, channel,
+        recordAudit(ctx, actorId, isNew ? AuditAction::ChannelRoomCreate : AuditAction::ChannelRoomUpdate, AuditTarget::Channel, channel,
                     roomDetails(ctx, channel, room.name));
 
     r.ok({ {"status", "success"}, {"channelId", QString::number(channel)}, {"roomId", QString::number(room.id)} });
@@ -546,7 +546,7 @@ void CallHandler::handleRoomDelete(ClientRequest& r) {
     if (!hasPermission(perms, ManageChannels) && !(room->temporary && room->createdBy == actorId)) return r.fail(ErrorCode::Forbidden);
 
     if (const QString error = calls.deleteRoom(channel, roomId); !error.isEmpty()) return r.fail(error);
-    if (!room->temporary) recordAudit(ctx, actorId, audit::ChannelRoomDelete, AuditTarget::Channel, channel, roomDetails(ctx, channel, room->name));
+    if (!room->temporary) recordAudit(ctx, actorId, AuditAction::ChannelRoomDelete, AuditTarget::Channel, channel, roomDetails(ctx, channel, room->name));
 
     r.ok({ {"status", "success"}, {"channelId", QString::number(channel)}, {"roomId", QString::number(roomId)} });
 }
@@ -599,7 +599,7 @@ void CallHandler::handleMove(ClientRequest& r) {
             calls.refreshGrants(target);
             calls.announce(channel);
             if (!self)
-                recordAudit(ctx, actorId, audit::MemberCallMove, AuditTarget::User, target,
+                recordAudit(ctx, actorId, AuditAction::MemberCallMove, AuditTarget::User, target,
                             roomDetails(ctx, channel, room.id == 0 ? QStringLiteral("lobby") : room.name));
             break;
     }
@@ -697,7 +697,7 @@ void CallHandler::handleVoiceSettings(ClientRequest& r) {
     if (!(calls.rooms().settings(channel) == settings)) {
         if (const QString error = calls.saveSettings(channel, settings); !error.isEmpty()) return r.fail(error);
         calls.announceRooms(channel);
-        recordAudit(ctx, actorId, audit::ChannelVoiceSettings, AuditTarget::Channel, channel, {
+        recordAudit(ctx, actorId, AuditAction::ChannelVoiceSettings, AuditTarget::Channel, channel, {
             {"name", ctx.messageController.itemName(channel, false)},
             {"bitrate", settings.bitrateKbps}, {"tempRooms", settings.temporaryRooms},
             {"maxRooms", settings.maxRooms}, {"defaultLimit", settings.defaultLimit},

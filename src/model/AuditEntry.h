@@ -49,7 +49,7 @@ namespace synapsys::model {
         QDateTime   at;            ///< When, in UTC.
         uint64_t    actorId = 0;   ///< Who did it; kAuditConsole for the server console, 0 for an account since forgotten.
         uint64_t    actorAlias = 0; ///< For a forgotten actor: one random number per forgotten account, so its entries still read as one.
-        QString     action;        ///< One of auditActions().
+        QString     action;        ///< An auditKey(), or a key an older server stored.
         AuditTarget targetKind = AuditTarget::None; ///< What it was done to.
         uint64_t    targetId = 0;  ///< Its id; 0 when there is none or it was forgotten.
         QJsonObject details;       ///< What changed; each action's fields are listed where it is recorded.
@@ -63,247 +63,146 @@ namespace synapsys::model {
         uint64_t    actorId = 0; ///< Only what this account did; 0 for anyone.
     };
 
-    /** @brief The actions an entry may record, by group. Append only: stored entries name them. */
-    namespace audit {
-        // Members
-        inline const QString MemberRegister   = QStringLiteral("member.register");
-        inline const QString MemberKick       = QStringLiteral("member.kick");
-        inline const QString MemberBan        = QStringLiteral("member.ban");
-        inline const QString MemberUnban      = QStringLiteral("member.unban");
-        inline const QString MemberDelete     = QStringLiteral("member.delete");
-        inline const QString MemberSelfDelete = QStringLiteral("member.self_delete");
-        inline const QString MemberRoleAdd    = QStringLiteral("member.role_add");
-        inline const QString MemberRoleRemove = QStringLiteral("member.role_remove");
-        inline const QString MemberOwner      = QStringLiteral("member.owner");
-        inline const QString MemberForcePassword = QStringLiteral("member.force_password");
-        inline const QString MemberRecover    = QStringLiteral("member.recover");
-        inline const QString MemberTimeout    = QStringLiteral("member.timeout");
-        inline const QString MemberTimeoutEnd = QStringLiteral("member.timeout_end");
-        inline const QString MemberCallMute = QStringLiteral("member.call_mute");
-        inline const QString MemberCallUnmute = QStringLiteral("member.call_unmute");
-        inline const QString MemberCallDeafen = QStringLiteral("member.call_deafen");
-        inline const QString MemberCallUndeafen = QStringLiteral("member.call_undeafen");
-        inline const QString MemberCallDisconnect = QStringLiteral("member.call_disconnect");
-        inline const QString MemberCallStopStream = QStringLiteral("member.call_stop_stream");
-        inline const QString MemberCallMove = QStringLiteral("member.call_move");
-        inline const QString MemberCallStageUp = QStringLiteral("member.call_stage_up");
-        inline const QString MemberCallStageDown = QStringLiteral("member.call_stage_down");
-        inline const QString MemberCallLowerHand = QStringLiteral("member.call_lower_hand");
-        // Linked devices, each by the account itself: a new list (details: version, added, removed, as counts),
-        // starting over with new keys, and a device the list no longer holds (details: version)
-        inline const QString DeviceList    = QStringLiteral("device.list");
-        inline const QString DeviceReset   = QStringLiteral("device.reset");
-        inline const QString DeviceRemoved = QStringLiteral("device.removed");
-        // A device added to the list once by a backup code's admit token (details: version, removed: 0 or the 1 that made room)
-        inline const QString DeviceRecovered = QStringLiteral("device.recovered");
-        // A backup code spent to open its wrap, the password kept (details: left, the codes still unspent)
-        inline const QString CodesOpened = QStringLiteral("codes.opened");
-        // The account's sealed history on the server, its switch turned on or off by the account itself
-        inline const QString SyncEnabled  = QStringLiteral("sync.enabled");
-        inline const QString SyncDisabled = QStringLiteral("sync.disabled");
-        // Roles
-        inline const QString RoleCreate  = QStringLiteral("role.create");
-        inline const QString RoleUpdate  = QStringLiteral("role.update");
-        inline const QString RoleDelete  = QStringLiteral("role.delete");
-        inline const QString RoleReorder = QStringLiteral("role.reorder");
-        // Roles members picked or dropped for themselves in a Roles channel: many, so a group of their own,
-        // left out of the whole log unless asked for.
-        inline const QString PickAdd     = QStringLiteral("pick.add");
-        inline const QString PickDrop    = QStringLiteral("pick.drop");
-        // Channels and categories
-        inline const QString CategoryCreate  = QStringLiteral("category.create");
-        inline const QString CategoryRename  = QStringLiteral("category.rename");
-        inline const QString CategoryDelete  = QStringLiteral("category.delete");
-        inline const QString ChannelCreate   = QStringLiteral("channel.create");
-        inline const QString ChannelRename   = QStringLiteral("channel.rename");
-        inline const QString ChannelDelete   = QStringLiteral("channel.delete");
-        /// Written by servers that had a default channel; kept so their entries still read and filter.
-        inline const QString ChannelDefault  = QStringLiteral("channel.default");
-        inline const QString ChannelMove     = QStringLiteral("channel.move");
-        inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
-        inline const QString ChannelRules    = QStringLiteral("channel.rules");
-        inline const QString ChannelForum    = QStringLiteral("channel.forum");
-        inline const QString ChannelList     = QStringLiteral("channel.list");
-        // A list template applied to a list; kept for the server, or removed
-        inline const QString ChannelListTemplateApply = QStringLiteral("channel.list_template_apply");
-        inline const QString ListTemplateSave         = QStringLiteral("channel.list_template_save");
-        inline const QString ListTemplateDelete       = QStringLiteral("channel.list_template_delete");
-        inline const QString ChannelSlowMode = QStringLiteral("channel.slowmode");
-        inline const QString ChannelVoiceSettings = QStringLiteral("channel.voice_settings");
-        inline const QString ChannelRoomCreate = QStringLiteral("channel.room_create");
-        inline const QString ChannelRoomUpdate = QStringLiteral("channel.room_update");
-        inline const QString ChannelRoomDelete = QStringLiteral("channel.room_delete");
-        inline const QString ChannelLock     = QStringLiteral("channel.lock");
-        inline const QString ChannelUnlock   = QStringLiteral("channel.unlock");
-        /// A reflex-made channel handed to the administrators: no reflex may delete or lock it any more.
-        inline const QString ChannelTakeOver = QStringLiteral("channel.takeover");
-        /// A Roles channel's page saved: its groups and the roles in them.
-        inline const QString ChannelRolesPage = QStringLiteral("channel.roles_page");
-        inline const QString ThreadRename    = QStringLiteral("thread.rename");
-        inline const QString ThreadDelete    = QStringLiteral("thread.delete");
-        inline const QString ThreadLock      = QStringLiteral("thread.lock");
-        inline const QString ThreadUnlock    = QStringLiteral("thread.unlock");
-        inline const QString ThreadArchive   = QStringLiteral("thread.archive");
-        inline const QString ThreadUnarchive = QStringLiteral("thread.unarchive");
-        /// A thread copied into a forum post, which it now points to, locked.
-        inline const QString ThreadToForum   = QStringLiteral("thread.to_forum");
-        /// A private thread's roles and people changed by a moderator: how many came and went.
-        inline const QString ThreadAudience  = QStringLiteral("thread.audience");
-        inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
-        inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
-        inline const QString OverwriteSync   = QStringLiteral("overwrite.sync");
-        inline const QString OverwriteDetach = QStringLiteral("overwrite.detach");
-        // Invites
-        inline const QString InviteCreate = QStringLiteral("invite.create");
-        inline const QString InviteRevoke = QStringLiteral("invite.revoke");
-        inline const QString InvitePause  = QStringLiteral("invite.pause");
-        inline const QString InviteResume = QStringLiteral("invite.resume");
-        // Messages
-        inline const QString MessageDelete     = QStringLiteral("message.delete");
-        inline const QString MessageBulkDelete = QStringLiteral("message.bulk_delete");
-        inline const QString MessageBulkMove   = QStringLiteral("message.bulk_move");
-        inline const QString MessagePin        = QStringLiteral("message.pin");
-        inline const QString MessageUnpin      = QStringLiteral("message.unpin");
-        inline const QString MessageCardClose  = QStringLiteral("message.card_close");
-        inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
-        // A docs page's access rows set; a docs template kept or removed
-        inline const QString MessagePageAccess         = QStringLiteral("message.page_access");
-        inline const QString MessagePageTemplate       = QStringLiteral("message.page_template");
-        inline const QString MessagePageTemplateDelete = QStringLiteral("message.page_template_delete");
-        // Someone else's comment on a docs page resolved, opened again, or deleted
-        inline const QString MessagePageCommentResolve = QStringLiteral("message.page_comment_resolve");
-        inline const QString MessagePageCommentReopen  = QStringLiteral("message.page_comment_reopen");
-        inline const QString MessagePageCommentDelete  = QStringLiteral("message.page_comment_delete");
-        // Someone else's announcement post, set to go out later, cancelled
-        inline const QString MessagePostScheduleCancel = QStringLiteral("message.post_schedule_cancel");
-        inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
-        inline const QString MessageReactionClear = QStringLiteral("message.reaction_clear");
-        inline const QString MessageForumSolve = QStringLiteral("message.forum_solve");
-        inline const QString MessageForumTags  = QStringLiteral("message.forum_tags");
-        // A forum post locked or unlocked, closed as a duplicate or reopened, or merged into another
-        inline const QString MessageForumLock      = QStringLiteral("message.forum_lock");
-        inline const QString MessageForumDuplicate = QStringLiteral("message.forum_duplicate");
-        inline const QString MessageForumMerge     = QStringLiteral("message.forum_merge");
-        inline const QString MessageItemEdit   = QStringLiteral("message.item_edit");
-        // A media album, changed or deleted by whoever manages media, not its maker
-        inline const QString MessageAlbumEdit   = QStringLiteral("message.album_edit");
-        inline const QString MessageAlbumDelete = QStringLiteral("message.album_delete");
-        // Events: somebody else's, changed or cancelled by whoever manages events
-        inline const QString EventEdit         = QStringLiteral("event.edit");
-        inline const QString EventDelete       = QStringLiteral("event.delete");
-        // Availability polls: somebody else's, closed or replaced by whoever manages events
-        inline const QString EventPollClose    = QStringLiteral("event.poll_close");
-        inline const QString EventPollReplace  = QStringLiteral("event.poll_replace");
-        // Settings
-        inline const QString SettingsUpdate    = QStringLiteral("settings.update");
-        inline const QString SettingsTemplateImport = QStringLiteral("settings.template_import");
-        inline const QString SettingsServerProfile  = QStringLiteral("settings.server_profile");
-        // The anchor's scrub found a part changed outside the server (details: part), or the operator accepted it
-        inline const QString SettingsIntegrityMismatch = QStringLiteral("settings.integrity_mismatch");
-        inline const QString SettingsIntegrityAccept   = QStringLiteral("settings.integrity_accept");
-        // Server emoji and stickers
-        inline const QString ExpressionAdd     = QStringLiteral("expression.add");
-        inline const QString ExpressionRename  = QStringLiteral("expression.rename");
-        inline const QString ExpressionDelete  = QStringLiteral("expression.delete");
-        // Reflexes: changes to them, and what they do that is not already a member's action
-        inline const QString ReflexCreate    = QStringLiteral("reflex.create");
-        inline const QString ReflexUpdate    = QStringLiteral("reflex.update");
-        inline const QString ReflexDelete    = QStringLiteral("reflex.delete");
-        inline const QString ReflexEnable    = QStringLiteral("reflex.enable");
-        inline const QString ReflexDisable   = QStringLiteral("reflex.disable");
-        inline const QString ReflexPauseAll  = QStringLiteral("reflex.pause_all");
-        inline const QString ReflexResumeAll = QStringLiteral("reflex.resume_all");
-        inline const QString ReflexPaused    = QStringLiteral("reflex.paused");
-        inline const QString ReflexPost      = QStringLiteral("reflex.post");
-        inline const QString ReflexRestore   = QStringLiteral("reflex.restore");
-        inline const QString ReflexValueCreate = QStringLiteral("reflex.value_create");
-        inline const QString ReflexValueUpdate = QStringLiteral("reflex.value_update");
-        inline const QString ReflexValueDelete = QStringLiteral("reflex.value_delete");
-        inline const QString ReflexValueSet    = QStringLiteral("reflex.value_set");
-        inline const QString ReflexPress       = QStringLiteral("reflex.press");
-        inline const QString ReflexStopRun     = QStringLiteral("reflex.stop_run");
-        inline const QString ReflexRunAgain    = QStringLiteral("reflex.run_again");
-        inline const QString ReflexRunNow      = QStringLiteral("reflex.run_now");
-        // Plexus links: the operator's changes, and what a link did by itself (actor: the console).
-        // Details: alias and fingerprint, never an address.
-        inline const QString PlexusLinkAdd        = QStringLiteral("plexus.link_add");
-        inline const QString PlexusLinkRemove     = QStringLiteral("plexus.link_remove");
-        inline const QString PlexusLinkPause      = QStringLiteral("plexus.link_pause");
-        inline const QString PlexusLinkResume     = QStringLiteral("plexus.link_resume");
-        inline const QString PlexusLinkAutoPause  = QStringLiteral("plexus.link_auto_pause");
-        inline const QString PlexusLinkKeyChanged = QStringLiteral("plexus.link_key_changed");
-        inline const QString PlexusLinkApprove    = QStringLiteral("plexus.link_approve");
-        inline const QString PlexusLinkKeyKept    = QStringLiteral("plexus.link_key_kept");
-        inline const QString PlexusServerBlock    = QStringLiteral("plexus.server_block");
-        inline const QString PlexusServerUnblock  = QStringLiteral("plexus.server_unblock");
-        inline const QString PlexusPeerLogForked  = QStringLiteral("plexus.peer_log_forked");
-        inline const QString PlexusUserBlock      = QStringLiteral("plexus.user_block");
-        inline const QString PlexusUserUnblock    = QStringLiteral("plexus.user_unblock");
-        // Calls across links: a linked server's media changed (its flags and how many addresses, never one), and a
-        // call this server hosts for a person over a link (counts only: no names, no content).
-        inline const QString PlexusMediaChanged   = QStringLiteral("plexus.media_changed");
-        inline const QString PlexusCallTicket     = QStringLiteral("plexus.call_ticket");
-        // Plexus Hubs: the operator's changes to hubs hosted here and to those taken part in.
-        inline const QString PlexusHubNew          = QStringLiteral("plexus.hub_new");
-        inline const QString PlexusHubInvite       = QStringLiteral("plexus.hub_invite");
-        inline const QString PlexusHubAnswer       = QStringLiteral("plexus.hub_answer");
-        inline const QString PlexusHubWithdraw     = QStringLiteral("plexus.hub_withdraw");
-        inline const QString PlexusHubRemoveServer = QStringLiteral("plexus.hub_remove_server");
-        inline const QString PlexusHubClose        = QStringLiteral("plexus.hub_close");
-        inline const QString PlexusHubMayJoin      = QStringLiteral("plexus.hub_may_join");
-        inline const QString PlexusHubChannel      = QStringLiteral("plexus.hub_channel");
-        // Protocol 65: hub roles and moderation; who acted is the operator, or for a hub staff member's signed act the
-        // server itself with the actor as name@alias in the details ("by").
-        inline const QString PlexusHubRole         = QStringLiteral("plexus.hub_role");
-        inline const QString PlexusHubKick         = QStringLiteral("plexus.hub_kick");
-        inline const QString PlexusHubBan          = QStringLiteral("plexus.hub_ban");
-        inline const QString PlexusHubUnban        = QStringLiteral("plexus.hub_unban");
-        inline const QString PlexusHubRemove       = QStringLiteral("plexus.hub_remove");
-        /** @brief A hub moderator muted, unmuted, disconnected or stopped the stream of someone in a hub call hosted here. */
-        inline const QString PlexusHubCallModerate = QStringLiteral("plexus.hub_call_moderate");
-        // Protocol 68: moving a hub. On the old host: start (the owner or the operator), the target's answer, done or
-        // failed; on the target: the operator's answer, done or failed. details carry hub, name, the other end and the reason.
-        inline const QString PlexusHubMoveStart    = QStringLiteral("plexus.hub_move_start");
-        inline const QString PlexusHubMoveAnswer   = QStringLiteral("plexus.hub_move_answer");
-        inline const QString PlexusHubMoveDone     = QStringLiteral("plexus.hub_move_done");
-        inline const QString PlexusHubMoveFailed   = QStringLiteral("plexus.hub_move_failed");
+    /** @brief Every action as X(name, key), in the stored order. Append only: stored entries name them by key. */
+#define SYNAPSYS_AUDIT_ACTIONS(X) \
+    /* Members */ \
+    X(MemberRegister, "member.register") X(MemberKick, "member.kick") X(MemberBan, "member.ban") \
+    X(MemberUnban, "member.unban") X(MemberDelete, "member.delete") X(MemberSelfDelete, "member.self_delete") \
+    X(MemberRoleAdd, "member.role_add") X(MemberRoleRemove, "member.role_remove") X(MemberOwner, "member.owner") \
+    X(MemberForcePassword, "member.force_password") X(MemberRecover, "member.recover") \
+    X(MemberTimeout, "member.timeout") X(MemberTimeoutEnd, "member.timeout_end") \
+    /* Members in calls, by a moderator */ \
+    X(MemberCallMute, "member.call_mute") X(MemberCallUnmute, "member.call_unmute") \
+    X(MemberCallDeafen, "member.call_deafen") X(MemberCallUndeafen, "member.call_undeafen") \
+    X(MemberCallDisconnect, "member.call_disconnect") X(MemberCallStopStream, "member.call_stop_stream") \
+    X(MemberCallMove, "member.call_move") X(MemberCallStageUp, "member.call_stage_up") \
+    X(MemberCallStageDown, "member.call_stage_down") X(MemberCallLowerHand, "member.call_lower_hand") \
+    /* The account's own devices, backup codes and synced history */ \
+    X(DeviceList, "device.list") /* A new list (details: version, added and removed as counts). */ \
+    X(DeviceReset, "device.reset") \
+    X(DeviceRemoved, "device.removed") /* A device the list no longer holds (details: version). */ \
+    /* Added once by a backup code's admit token (details: version, removed: 0 or 1). */ \
+    X(DeviceRecovered, "device.recovered") \
+    X(CodesOpened, "codes.opened") /* A backup code spent to open its wrap, the password kept (details: left). */ \
+    X(SyncEnabled, "sync.enabled") X(SyncDisabled, "sync.disabled") \
+    /* Roles, and roles members picked or dropped themselves */ \
+    X(RoleCreate, "role.create") X(RoleUpdate, "role.update") X(RoleDelete, "role.delete") \
+    X(RoleReorder, "role.reorder") \
+    X(PickAdd, "pick.add") /* Many: a group of their own, left out of the whole log unless asked for. */ \
+    X(PickDrop, "pick.drop") \
+    /* Channels, categories and threads */ \
+    X(CategoryCreate, "category.create") X(CategoryRename, "category.rename") X(CategoryDelete, "category.delete") \
+    X(ChannelCreate, "channel.create") X(ChannelRename, "channel.rename") X(ChannelDelete, "channel.delete") \
+    /* Written by servers that had a default channel; kept so their entries still read and filter. */ \
+    X(ChannelDefault, "channel.default") \
+    X(ChannelMove, "channel.move") X(ChannelReorder, "channel.reorder") X(ChannelRules, "channel.rules") \
+    X(ChannelForum, "channel.forum") X(ChannelList, "channel.list") \
+    /* A list template applied; the next two keep or remove one. */ \
+    X(ChannelListTemplateApply, "channel.list_template_apply") \
+    X(ListTemplateSave, "channel.list_template_save") X(ListTemplateDelete, "channel.list_template_delete") \
+    X(ChannelSlowMode, "channel.slowmode") X(ChannelLock, "channel.lock") X(ChannelUnlock, "channel.unlock") \
+    /* A reflex-made channel handed to the administrators: no reflex may delete or lock it any more. */ \
+    X(ChannelTakeOver, "channel.takeover") \
+    X(ChannelRolesPage, "channel.roles_page") /* A Roles channel's page saved: its groups and the roles in them. */ \
+    X(ThreadRename, "thread.rename") X(ThreadDelete, "thread.delete") X(ThreadLock, "thread.lock") \
+    X(ThreadUnlock, "thread.unlock") X(ThreadArchive, "thread.archive") X(ThreadUnarchive, "thread.unarchive") \
+    X(ThreadToForum, "thread.to_forum") /* A thread copied into a forum post, which it now points to, locked. */ \
+    /* A private thread's roles and people changed by a moderator: how many came and went. */ \
+    X(ThreadAudience, "thread.audience") \
+    /* Voice channels and their rooms, and permission overwrites */ \
+    X(ChannelVoiceSettings, "channel.voice_settings") X(ChannelRoomCreate, "channel.room_create") \
+    X(ChannelRoomUpdate, "channel.room_update") X(ChannelRoomDelete, "channel.room_delete") \
+    X(OverwriteSet, "overwrite.set") X(OverwriteClear, "overwrite.clear") X(OverwriteSync, "overwrite.sync") \
+    X(OverwriteDetach, "overwrite.detach") \
+    /* Invites */ \
+    X(InviteCreate, "invite.create") X(InviteRevoke, "invite.revoke") X(InvitePause, "invite.pause") \
+    X(InviteResume, "invite.resume") \
+    /* Messages and what is posted: someone else's, by whoever manages them */ \
+    X(MessageDelete, "message.delete") X(MessageBulkDelete, "message.bulk_delete") \
+    X(MessageBulkMove, "message.bulk_move") X(MessagePin, "message.pin") X(MessageUnpin, "message.unpin") \
+    X(MessageCardClose, "message.card_close") X(MessagePageDelete, "message.page_delete") \
+    /* A docs page's access rows set; the next two keep or remove a docs template. */ \
+    X(MessagePageAccess, "message.page_access") \
+    X(MessagePageTemplate, "message.page_template") X(MessagePageTemplateDelete, "message.page_template_delete") \
+    X(MessagePageCommentResolve, "message.page_comment_resolve") \
+    X(MessagePageCommentReopen, "message.page_comment_reopen") \
+    X(MessagePageCommentDelete, "message.page_comment_delete") \
+    /* Someone else's announcement post, set to go out later, cancelled. */ \
+    X(MessagePostScheduleCancel, "message.post_schedule_cancel") \
+    X(MessageItemDelete, "message.item_delete") X(MessageReactionClear, "message.reaction_clear") \
+    X(MessageForumSolve, "message.forum_solve") X(MessageForumTags, "message.forum_tags") \
+    X(MessageForumLock, "message.forum_lock") X(MessageForumDuplicate, "message.forum_duplicate") \
+    X(MessageForumMerge, "message.forum_merge") X(MessageItemEdit, "message.item_edit") \
+    X(MessageAlbumEdit, "message.album_edit") X(MessageAlbumDelete, "message.album_delete") \
+    /* Events and availability polls: someone else's */ \
+    X(EventEdit, "event.edit") X(EventDelete, "event.delete") X(EventPollClose, "event.poll_close") \
+    X(EventPollReplace, "event.poll_replace") \
+    /* Settings */ \
+    X(SettingsUpdate, "settings.update") X(SettingsTemplateImport, "settings.template_import") \
+    X(SettingsServerProfile, "settings.server_profile") \
+    /* The anchor's scrub found a part changed outside the server (details: part). */ \
+    X(SettingsIntegrityMismatch, "settings.integrity_mismatch") \
+    X(SettingsIntegrityAccept, "settings.integrity_accept") \
+    /* Server emoji and stickers */ \
+    X(ExpressionAdd, "expression.add") X(ExpressionRename, "expression.rename") \
+    X(ExpressionDelete, "expression.delete") \
+    /* Reflexes: changes, and what they do that is not a member's action */ \
+    X(ReflexCreate, "reflex.create") X(ReflexUpdate, "reflex.update") X(ReflexDelete, "reflex.delete") \
+    X(ReflexEnable, "reflex.enable") X(ReflexDisable, "reflex.disable") X(ReflexPauseAll, "reflex.pause_all") \
+    X(ReflexResumeAll, "reflex.resume_all") X(ReflexPaused, "reflex.paused") X(ReflexPost, "reflex.post") \
+    X(ReflexRestore, "reflex.restore") X(ReflexValueCreate, "reflex.value_create") \
+    X(ReflexValueUpdate, "reflex.value_update") X(ReflexValueDelete, "reflex.value_delete") \
+    X(ReflexValueSet, "reflex.value_set") X(ReflexPress, "reflex.press") X(ReflexStopRun, "reflex.stop_run") \
+    X(ReflexRunAgain, "reflex.run_again") X(ReflexRunNow, "reflex.run_now") \
+    /* Plexus links: the operator's changes, and what a link did itself as the console (never an address) */ \
+    X(PlexusLinkAdd, "plexus.link_add") X(PlexusLinkRemove, "plexus.link_remove") \
+    X(PlexusLinkPause, "plexus.link_pause") X(PlexusLinkResume, "plexus.link_resume") \
+    X(PlexusLinkAutoPause, "plexus.link_auto_pause") X(PlexusLinkKeyChanged, "plexus.link_key_changed") \
+    X(PlexusLinkApprove, "plexus.link_approve") X(PlexusLinkKeyKept, "plexus.link_key_kept") \
+    X(PlexusServerBlock, "plexus.server_block") X(PlexusServerUnblock, "plexus.server_unblock") \
+    X(PlexusPeerLogForked, "plexus.peer_log_forked") X(PlexusUserBlock, "plexus.user_block") \
+    X(PlexusUserUnblock, "plexus.user_unblock") \
+    /* Calls across links (counts and flags only, never an address or a name) */ \
+    X(PlexusMediaChanged, "plexus.media_changed") \
+    X(PlexusCallTicket, "plexus.call_ticket") /* A call this server hosts for a person over a link. */ \
+    /* Plexus Hubs: the operator's changes; from hub_role on also a staff member's signed act ("by" in details) */ \
+    X(PlexusHubNew, "plexus.hub_new") X(PlexusHubInvite, "plexus.hub_invite") X(PlexusHubAnswer, "plexus.hub_answer") \
+    X(PlexusHubWithdraw, "plexus.hub_withdraw") X(PlexusHubRemoveServer, "plexus.hub_remove_server") \
+    X(PlexusHubClose, "plexus.hub_close") X(PlexusHubMayJoin, "plexus.hub_may_join") \
+    X(PlexusHubChannel, "plexus.hub_channel") X(PlexusHubRole, "plexus.hub_role") X(PlexusHubKick, "plexus.hub_kick") \
+    X(PlexusHubBan, "plexus.hub_ban") X(PlexusHubUnban, "plexus.hub_unban") X(PlexusHubRemove, "plexus.hub_remove") \
+    /* A hub moderator acted on someone in a hub call hosted here. */ \
+    X(PlexusHubCallModerate, "plexus.hub_call_moderate") \
+    /* A hub move on the old host or the target (details: hub, name, the other end, the reason). */ \
+    X(PlexusHubMoveStart, "plexus.hub_move_start") \
+    X(PlexusHubMoveAnswer, "plexus.hub_move_answer") X(PlexusHubMoveDone, "plexus.hub_move_done") \
+    X(PlexusHubMoveFailed, "plexus.hub_move_failed")
+
+    /** @brief The actions an entry may record. */
+    enum class AuditAction : int {
+#define SYNAPSYS_AUDIT_NAME(name, key) name,
+        SYNAPSYS_AUDIT_ACTIONS(SYNAPSYS_AUDIT_NAME)
+#undef SYNAPSYS_AUDIT_NAME
+    };
+
+    namespace detail {
+#define SYNAPSYS_AUDIT_KEY(name, key) key,
+        inline constexpr const char* kAuditKeys[] = { SYNAPSYS_AUDIT_ACTIONS(SYNAPSYS_AUDIT_KEY) };
+#undef SYNAPSYS_AUDIT_KEY
     }
 
-    /** @return Every action there is. */
+    /** @return The key @p action is stored and shown under. */
+    inline QString auditKey(AuditAction action) {
+        return QString::fromLatin1(detail::kAuditKeys[static_cast<int>(action)]);
+    }
+
+    /** @return Every action's key, in the enum's order. */
     inline const QStringList& auditActions() {
-        using namespace audit;
-        static const QStringList all = {
-            MemberRegister, MemberKick, MemberBan, MemberUnban, MemberDelete, MemberSelfDelete,
-            MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
-            MemberTimeout, MemberTimeoutEnd,
-            MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
-            MemberCallStageUp, MemberCallStageDown, MemberCallLowerHand,
-            DeviceList, DeviceReset, DeviceRemoved, DeviceRecovered, CodesOpened, SyncEnabled, SyncDisabled,
-            RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
-            CategoryCreate, CategoryRename, CategoryDelete,
-            ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ChannelList, ChannelListTemplateApply, ListTemplateSave, ListTemplateDelete, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
-            ThreadLock, ThreadUnlock, ThreadArchive, ThreadUnarchive, ThreadToForum, ThreadAudience,
-            ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
-            OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
-            InviteCreate, InviteRevoke, InvitePause, InviteResume,
-            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessagePageAccess, MessagePageTemplate,
-            MessagePageTemplateDelete, MessagePageCommentResolve, MessagePageCommentReopen, MessagePageCommentDelete, MessagePostScheduleCancel, MessageItemDelete,
-            MessageReactionClear, MessageForumSolve, MessageForumTags, MessageForumLock, MessageForumDuplicate, MessageForumMerge,
-            MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
-            EventEdit, EventDelete, EventPollClose, EventPollReplace,
-            SettingsUpdate, SettingsTemplateImport, SettingsServerProfile, SettingsIntegrityMismatch, SettingsIntegrityAccept,
-            ExpressionAdd, ExpressionRename, ExpressionDelete,
-            ReflexCreate, ReflexUpdate, ReflexDelete, ReflexEnable, ReflexDisable, ReflexPauseAll, ReflexResumeAll,
-            ReflexPaused, ReflexPost, ReflexRestore, ReflexValueCreate, ReflexValueUpdate, ReflexValueDelete, ReflexValueSet,
-            ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
-            PlexusLinkAdd, PlexusLinkRemove, PlexusLinkPause, PlexusLinkResume, PlexusLinkAutoPause,
-            PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
-            PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
-            PlexusHubNew, PlexusHubInvite, PlexusHubAnswer, PlexusHubWithdraw, PlexusHubRemoveServer, PlexusHubClose,
-            PlexusHubMayJoin, PlexusHubChannel, PlexusHubRole, PlexusHubKick, PlexusHubBan, PlexusHubUnban, PlexusHubRemove,
-            PlexusHubCallModerate, PlexusHubMoveStart, PlexusHubMoveAnswer, PlexusHubMoveDone, PlexusHubMoveFailed,
-        };
+        static const QStringList all = [] {
+            QStringList keys;
+            for (const char* key : detail::kAuditKeys) keys << QString::fromLatin1(key);
+            return keys;
+        }();
         return all;
     }
 

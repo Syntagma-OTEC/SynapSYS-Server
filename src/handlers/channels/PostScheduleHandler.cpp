@@ -298,7 +298,7 @@ void PostScheduleHandler::handleCancel(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"groupId", QString::number(groupId)}});
     if (author != r.userId)
-        recordAudit(ctx, r.userId, audit::MessagePostScheduleCancel, AuditTarget::Channel, group.front().channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessagePostScheduleCancel, AuditTarget::Channel, group.front().channelId,
                     { {"name", ctx.messageController.itemName(group.front().channelId, false)}, {"copies", static_cast<int>(group.size())} });
 }
 }

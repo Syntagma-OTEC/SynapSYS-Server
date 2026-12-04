@@ -69,7 +69,7 @@ void CodesHandler::handleOpen(ClientRequest& r) {
     r.ok(out);
 
     // A code spent without a password reset: if it was not the account's holder, this is where it shows.
-    recordAudit(ctx, r.userId, model::audit::CodesOpened, model::AuditTarget::User, r.userId, { {"left", left} });
+    recordAudit(ctx, r.userId, model::AuditAction::CodesOpened, model::AuditTarget::User, r.userId, { {"left", left} });
 }
 
 void CodesHandler::handleWrapsSet(ClientRequest& r) {

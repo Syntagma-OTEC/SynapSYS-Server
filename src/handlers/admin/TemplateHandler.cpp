@@ -339,7 +339,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
     lastImportAt.store(QDateTime::currentMSecsSinceEpoch());
     lock.unlock();
 
-    recordAudit(ctx, actorId, audit::SettingsTemplateImport, AuditTarget::None, 0, {
+    recordAudit(ctx, actorId, AuditAction::SettingsTemplateImport, AuditTarget::None, 0, {
         {"template", plan.name}, {"mode", replace ? "replace" : "add"},
         {"roles", static_cast<int>(plan.roles.size())}, {"categories", static_cast<int>(plan.categories.size())},
         {"channels", static_cast<int>(plan.channels.size())}, {"everyone", everyoneChanged}, {"replaced", replaced},

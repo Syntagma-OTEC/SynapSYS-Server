@@ -69,7 +69,7 @@ namespace {
         const auto role = ctx.roles.role(roleId);
         QJsonObject details{ {"role", QJsonObject{ {"id", QString::number(roleId)}, {"name", role ? role->name : QString()} }},
                              {"channel", QString::number(channel)} };
-        const QString action = picked ? audit::PickAdd : audit::PickDrop;
+        const AuditAction action = picked ? AuditAction::PickAdd : AuditAction::PickDrop;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const QPair<uint64_t, quint64> key{ userId, roleId };
 
@@ -83,24 +83,15 @@ namespace {
         }
         if (last) {
             details["count"] = last->count + 1;
-            if (ctx.userDatabase.updateAuditEntry(last->entryId, action, details)) {
+            if (ctx.userDatabase.updateAuditEntry(last->entryId, model::auditKey(action), details)) {
                 std::lock_guard<std::mutex> lock(mutex);
                 folds.insert(key, PickFold{ last->entryId, now, last->count + 1 });
                 return;
             }
         }
 
-        model::AuditEntry entry;
-        entry.id = generateSnowflake();
-        entry.actorId = userId;
-        entry.action = action;
-        entry.targetKind = AuditTarget::User;
-        entry.targetId = userId;
-        entry.details = details;
-        if (!ctx.userDatabase.appendAuditEntry(entry)) {
-            qWarning() << "Audit log: could not record" << action;
-            return;
-        }
+        const uint64_t entryId = recordAudit(ctx, userId, action, AuditTarget::User, userId, details);
+        if (entryId == 0) return;
 
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -110,7 +101,7 @@ namespace {
                 old = now - old->atMs >= kFoldPicksMs ? folds.erase(old) : std::next(old);
             if (folds.size() >= kMaxFolds) folds.clear();
         }
-        folds.insert(key, PickFold{ entry.id, now, 1 });
+        folds.insert(key, PickFold{ entryId, now, 1 });
     }
 
     /** @return The counts of the roles on a page, as JSON. */
@@ -210,7 +201,7 @@ void RoleMenuHandler::handleSave(ClientRequest& r) {
         if (before.groupOf(roleId) < 0) added.append(QString::number(roleId));
     for (quint64 roleId : before.roleIds())
         if (menu.groupOf(roleId) < 0) removed.append(QString::number(roleId));
-    recordAudit(ctx, r.userId, audit::ChannelRolesPage, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ChannelRolesPage, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"groups", static_cast<int>(menu.groups.size())},
                   {"roles", static_cast<int>(menu.roleIds().size())}, {"added", added}, {"removed", removed} });
 

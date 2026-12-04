@@ -462,11 +462,11 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
 
     host.peersChanged = [&ctx] { plexusPeersChanged(ctx); };
 
-    host.audit = [&ctx](const QString& action, const QJsonObject& details) {
+    host.audit = [&ctx](model::AuditAction action, const QJsonObject& details) {
         recordAudit(ctx, model::kAuditConsole, action, model::AuditTarget::None, 0, details);
     };
 
-    host.auditAs = [&ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
+    host.auditAs = [&ctx](uint64_t actor, model::AuditAction action, const QJsonObject& details) {
         recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
     };
 

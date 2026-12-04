@@ -696,7 +696,7 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
             std::lock_guard<std::mutex> lock(blockedMutex_);
             was = blockedUsers_.erase({ fingerprint, userId }) > 0;
         }
-        if (was && host_.auditAs) host_.auditAs(actor, model::audit::PlexusUserUnblock, details);
+        if (was && host_.auditAs) host_.auditAs(actor, model::AuditAction::PlexusUserUnblock, details);
         return QString();
     }
 
@@ -712,7 +712,7 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
         std::lock_guard<std::mutex> lock(blockedMutex_);
         blockedUsers_[{ fingerprint, userId }] = row;
     }
-    if (host_.auditAs) host_.auditAs(actor, model::audit::PlexusUserBlock, details);
+    if (host_.auditAs) host_.auditAs(actor, model::AuditAction::PlexusUserBlock, details);
 
     // Every member's conversation with them ends, told as the server's doing; what they left here goes. Their server
     // blocked too has no route, but its link and what was kept for it are there: forgotten all the same, or the

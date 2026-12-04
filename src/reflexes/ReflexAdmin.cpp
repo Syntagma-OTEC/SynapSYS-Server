@@ -348,7 +348,7 @@ namespace synapsys::controller {
         }
         // Its history says it was stopped, and by whom.
         endWaiting(runId, QStringLiteral("stopped"), QStringLiteral("STOPPED_BY_HAND"), QJsonObject{ {"by", QString::number(actorId)} });
-        recordAudit(ctx_, actorId, audit::ReflexStopRun, AuditTarget::None, 0,
+        recordAudit(ctx_, actorId, AuditAction::ReflexStopRun, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)}, {"run", QString::number(runId)} });
         broadcastChanged();
         return {};
@@ -368,7 +368,7 @@ namespace synapsys::controller {
         const UseResult admitted = admit(id, event.actorId ? event.actorId : event.memberId);
         if (!admitted.error.isEmpty()) return admitted.error;
         if (!queue(id, event)) return QStringLiteral("SERVER_BUSY");
-        recordAudit(ctx_, actorId, audit::ReflexRunAgain, AuditTarget::None, 0,
+        recordAudit(ctx_, actorId, AuditAction::ReflexRunAgain, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, nameOf(id))}, {"run", QString::number(runId)} });
         return {};
     }
@@ -412,7 +412,7 @@ namespace synapsys::controller {
         const UseResult admitted = admit(id, 0);
         if (!admitted.error.isEmpty()) return admitted.error;
         if (!queue(id, e)) return QStringLiteral("SERVER_BUSY");
-        recordAudit(ctx_, actorId, audit::ReflexRunNow, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, nameOf(id))} });
+        recordAudit(ctx_, actorId, AuditAction::ReflexRunNow, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, nameOf(id))} });
         return {};
     }
 
@@ -676,7 +676,7 @@ namespace synapsys::controller {
         ctx_.messageController.reflexStore().saveReflexRow(Rows::Values, MessageDatabase::ReflexRow{
             id, 0, madeMs, QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact)) });
 
-        recordAudit(ctx_, actorId, created ? audit::ReflexValueCreate : audit::ReflexValueUpdate, AuditTarget::None, 0,
+        recordAudit(ctx_, actorId, created ? AuditAction::ReflexValueCreate : AuditAction::ReflexValueUpdate, AuditTarget::None, 0,
                     QJsonObject{ {"value", v.key} });
         result.id = id;
         return result;
@@ -703,7 +703,7 @@ namespace synapsys::controller {
             postDefs_.clear();
         }
         ctx_.messageController.reflexStore().removeReflexRow(Rows::Values, id);
-        recordAudit(ctx_, actorId, audit::ReflexValueDelete, AuditTarget::None, 0, QJsonObject{ {"value", d->value.key} });
+        recordAudit(ctx_, actorId, AuditAction::ReflexValueDelete, AuditTarget::None, 0, QJsonObject{ {"value", d->value.key} });
         result.id = id;
         return result;
     }
@@ -735,7 +735,7 @@ namespace synapsys::controller {
             return QStringLiteral("INVALID_FORMAT");
         }
 
-        recordAudit(ctx_, actorId, audit::ReflexValueSet, member != 0 ? AuditTarget::User : AuditTarget::None, member, details);
+        recordAudit(ctx_, actorId, AuditAction::ReflexValueSet, member != 0 ? AuditTarget::User : AuditTarget::None, member, details);
         return {};
     }
 }

@@ -1315,7 +1315,7 @@ void PlexusDm::forked(const Route& route, const Sth& held, const Sth& heard) {
     qWarning().noquote() << "plexus: the key log of linked server" << route.alias << "contradicts itself (heads of size" << held.size
                          << "and" << heard.size << "do not fit together): key fetches from it are refused from now on";
     if (host_.audit)
-        host_.audit(model::audit::PlexusPeerLogForked,
+        host_.audit(model::AuditAction::PlexusPeerLogForked,
                     QJsonObject{ {"alias", route.alias}, {"fingerprint", plexus::formatFingerprint(route.fingerprint)},
                                  {"reason", QStringLiteral("contradiction")},
                                  {"heldSize", static_cast<qint64>(held.size)}, {"heardSize", static_cast<qint64>(heard.size)} });
@@ -1334,7 +1334,7 @@ void PlexusDm::setUnproven(const Route& route, bool unproven) {
         qWarning().noquote() << "plexus: linked server" << route.alias << "never proved its larger key log head extends the one held:"
                              << "key fetches from it are refused until it does";
         if (host_.audit)
-            host_.audit(model::audit::PlexusPeerLogForked, QJsonObject{ {"alias", route.alias}, {"reason", QStringLiteral("unproven")},
+            host_.audit(model::AuditAction::PlexusPeerLogForked, QJsonObject{ {"alias", route.alias}, {"reason", QStringLiteral("unproven")},
                                                                         {"fingerprint", plexus::formatFingerprint(route.fingerprint)} });
     }
     if (host_.peersChanged) host_.peersChanged();

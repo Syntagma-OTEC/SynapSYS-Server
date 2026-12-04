@@ -1138,7 +1138,7 @@ namespace synapsys::controller {
         }
         if (!audited.isEmpty()) details["args"] = audited;
         if (untilMs > 0) details["until"] = QString::number(untilMs);
-        recordAudit(ctx_, saver, audit::ReflexPaused, AuditTarget::None, 0, details);
+        recordAudit(ctx_, saver, AuditAction::ReflexPaused, AuditTarget::None, 0, details);
 
         sendToManagers(MAGIC_REFLEX_NOTICE, QJsonObject{ {"id", QString::number(id)}, {"name", name}, {"reason", reason},
                                                          {"args", args} }, channel);
@@ -1852,7 +1852,7 @@ namespace synapsys::controller {
         // Held while it or a version of it shows them; what no version names goes.
         holdMedia(id);
 
-        recordAudit(ctx_, actorId, restoredFrom > 0 ? audit::ReflexRestore : created ? audit::ReflexCreate : audit::ReflexUpdate,
+        recordAudit(ctx_, actorId, restoredFrom > 0 ? AuditAction::ReflexRestore : created ? AuditAction::ReflexCreate : AuditAction::ReflexUpdate,
                     AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, def->name)}, {"enabled", enabled} });
         armSchedule(id);
 
@@ -1919,7 +1919,7 @@ namespace synapsys::controller {
         holdMedia(id);
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-schedule:") + QString::number(id));
 
-        recordAudit(ctx_, actorId, audit::ReflexDelete, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, name)} });
+        recordAudit(ctx_, actorId, AuditAction::ReflexDelete, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, name)} });
         rebuildMessageIndex();
         broadcastChanged();
         return {};
@@ -1982,7 +1982,7 @@ namespace synapsys::controller {
             return SaveResult{ id, QStringLiteral("SERVER_ERROR"), {} };
         }
         if (switched) addVersion(id, actorId, kept, enabled, QJsonArray{ enabled ? QStringLiteral("enabled") : QStringLiteral("disabled") });
-        recordAudit(ctx_, actorId, enabled ? audit::ReflexEnable : audit::ReflexDisable, AuditTarget::None, 0,
+        recordAudit(ctx_, actorId, enabled ? AuditAction::ReflexEnable : AuditAction::ReflexDisable, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)} });
         armSchedule(id);
 
@@ -1999,7 +1999,7 @@ namespace synapsys::controller {
             return;
         }
         ctx_.userDatabase.storeServerSetting(kPausedAllSetting, paused ? QStringLiteral("1") : QStringLiteral("0"));
-        recordAudit(ctx_, actorId, paused ? audit::ReflexPauseAll : audit::ReflexResumeAll, AuditTarget::None, 0);
+        recordAudit(ctx_, actorId, paused ? AuditAction::ReflexPauseAll : AuditAction::ReflexResumeAll, AuditTarget::None, 0);
 
         // Running again: the runs that came due meanwhile carry on now, the rest at their time.
         if (!paused) {

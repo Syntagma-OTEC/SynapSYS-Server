@@ -113,7 +113,7 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
             scheduleTimeoutEnd(ctx, targetUserId, until);
             QJsonObject details{ {"until", QString::number(until)}, {"seconds", static_cast<int>(seconds)} };
             if (!reason.isEmpty()) details["reason"] = reason;
-            recordAudit(ctx, actorId, audit::MemberTimeout, AuditTarget::User, targetUserId, details);
+            recordAudit(ctx, actorId, AuditAction::MemberTimeout, AuditTarget::User, targetUserId, details);
             timeoutChanged = true;
             break;
         }
@@ -121,7 +121,7 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
         case UserAction::EndTimeout:
             if (!ctx.roles.clearTimeout(targetUserId)) return r.fail(ErrorCode::NotTimedOut);
             ctx.services.scheduler.cancel(QStringLiteral("timeout:") + QString::number(targetUserId));
-            recordAudit(ctx, actorId, audit::MemberTimeoutEnd, AuditTarget::User, targetUserId);
+            recordAudit(ctx, actorId, AuditAction::MemberTimeoutEnd, AuditTarget::User, targetUserId);
             timeoutChanged = true;
             break;
 

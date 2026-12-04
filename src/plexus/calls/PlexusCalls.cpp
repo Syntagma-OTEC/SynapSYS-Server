@@ -392,7 +392,7 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
             hosted_[key].ticketMs = now;
         }
         if (replaced) endHosted(*replaced, QStringLiteral("host"), true);
-        if (created && host_.audit) host_.audit(model::audit::PlexusCallTicket, { {"alias", route.alias}, {"calls", onLink} });
+        if (created && host_.audit) host_.audit(model::AuditAction::PlexusCallTicket, { {"alias", route.alias}, {"calls", onLink} });
         updateLive(route.linkId);
 
         const qint64 seconds = QDateTime::currentSecsSinceEpoch();
@@ -598,7 +598,7 @@ void PlexusCalls::onTicket(quint64 linkId, const QString& callId, const QJsonObj
     }
 
     answer(QString());
-    if (created && host_.audit && route) host_.audit(model::audit::PlexusCallTicket, { {"alias", route->alias}, {"calls", onLink} });
+    if (created && host_.audit && route) host_.audit(model::AuditAction::PlexusCallTicket, { {"alias", route->alias}, {"calls", onLink} });
     updateLive(linkId);
 }
 

@@ -201,7 +201,7 @@ void ThreadHandler::handleRename(ClientRequest& r) {
 
     // Somebody else's, renamed by a moderator, is something to account for.
     if (thread->createdBy != actorId)
-        recordAudit(ctx, actorId, audit::ThreadRename, AuditTarget::Channel, thread->channelId,
+        recordAudit(ctx, actorId, AuditAction::ThreadRename, AuditTarget::Channel, thread->channelId,
                     thread->isPrivate ? QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"private", true} }
                                       : QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"from", before}, {"to", name} });
 }
@@ -240,7 +240,7 @@ void ThreadHandler::handleDelete(ClientRequest& r) {
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}});
     ctx.messageController.broadcastThreadDeleted(id, gone->channelId, &*gone);
 
-    recordAudit(ctx, actorId, audit::ThreadDelete, AuditTarget::Channel, gone->channelId,
+    recordAudit(ctx, actorId, AuditAction::ThreadDelete, AuditTarget::Channel, gone->channelId,
                 withThread({ {"name", ctx.messageController.itemName(gone->channelId, false)}, {"messages", thread->messageCount} }, *gone));
 }
 
@@ -330,7 +330,7 @@ void ThreadHandler::handleMark(ClientRequest& r, bool archive) {
 
     // Somebody else's, by a moderator, is something to account for.
     if (!a.own)
-        recordAudit(ctx, actorId, archive ? (on ? audit::ThreadArchive : audit::ThreadUnarchive) : (on ? audit::ThreadLock : audit::ThreadUnlock),
+        recordAudit(ctx, actorId, archive ? (on ? AuditAction::ThreadArchive : AuditAction::ThreadUnarchive) : (on ? AuditAction::ThreadLock : AuditAction::ThreadUnlock),
                     AuditTarget::Channel, a.thread->channelId,
                     withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)} }, *a.thread));
 }
@@ -374,7 +374,7 @@ void ThreadHandler::handleToForum(ClientRequest& r) {
     }
 
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}, {"forumId", QString::number(forum)}, {"postId", QString::number(post)}});
-    recordAudit(ctx, actorId, audit::ThreadToForum, AuditTarget::Channel, a.thread->channelId,
+    recordAudit(ctx, actorId, AuditAction::ThreadToForum, AuditTarget::Channel, a.thread->channelId,
                 { {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"thread", a.thread->name},
                   {"forum", ctx.messageController.itemName(forum, false)} });
 }
@@ -427,7 +427,7 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
         for (quint64 m : a.thread->members) removed += members->contains(m) ? 0 : 1;
         for (quint64 role : *roles) added += a.thread->roles.contains(role) ? 0 : 1;
         for (quint64 role : a.thread->roles) removed += roles->contains(role) ? 0 : 1;
-        recordAudit(ctx, actorId, audit::ThreadAudience, AuditTarget::Channel, a.thread->channelId,
+        recordAudit(ctx, actorId, AuditAction::ThreadAudience, AuditTarget::Channel, a.thread->channelId,
                     withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"added", added},
                                  {"removed", removed} }, *a.thread));
     }

@@ -286,7 +286,7 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         r.ok(payload);
         // By id: the name is looked up when the log is read. Not the invite
         // code, which someone reading the log could otherwise try elsewhere.
-        recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::audit::MemberRegister,
+        recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::AuditAction::MemberRegister,
                     synapsys::model::AuditTarget::User, static_cast<uint64_t>(userId));
 
         // The reflexes waiting for a member to join hear of it now, with the account in place.

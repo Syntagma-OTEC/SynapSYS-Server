@@ -510,7 +510,7 @@ namespace synapsys::controller {
                 msg.setInvocation(r.event.actorId, r.event.trigger == rx::Trigger::Command ? QStringLiteral("command") : QStringLiteral("action"),
                                   r.event.invocationName, sealedArgs);
             if (!ctx_.messageController.handleClientMessage(msg, {}, nullptr, mediaIds)) return false;
-            recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
+            recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
                         QJsonObject{ {"reflex", r.reflexJson}, {"channel", channel} });
             return true;
         };
@@ -825,7 +825,7 @@ namespace synapsys::controller {
                 if (ctx_.roles.timedOutUntil(whom) > until) return Flow::Go;
                 if (const QString result = ctx_.roles.setTimeout(whom, until, r.saver); !result.isEmpty()) return fail(result, args);
                 scheduleTimeoutEnd(ctx_, whom, until);
-                recordAudit(ctx_, r.saver, audit::MemberTimeout, AuditTarget::User, whom,
+                recordAudit(ctx_, r.saver, AuditAction::MemberTimeout, AuditTarget::User, whom,
                             QJsonObject{ {"until", QString::number(until)}, {"seconds", step.seconds}, {"reflex", r.reflexJson} });
                 announceTimeoutChange(ctx_, whom);
                 return Flow::Go;

@@ -311,26 +311,31 @@ namespace synapsys::controller {
         return content.toUcs4().size() >= 2;
     }
 
-    void recordAudit(ServerContext& ctx, uint64_t actorId, const QString& action, model::AuditTarget kind,
+    uint64_t recordAudit(ServerContext& ctx, uint64_t actorId, model::AuditAction action, model::AuditTarget kind,
                uint64_t targetId, const QJsonObject& details) {
         model::AuditEntry entry;
-        entry.id = generateSnowflake();
         entry.actorId = actorId;
-        entry.action = action;
+        entry.action = model::auditKey(action);
         entry.targetKind = kind;
         entry.targetId = targetId;
         entry.details = details;
-        if (!ctx.userDatabase.appendAuditEntry(entry))
-            qWarning() << "Audit log: could not record" << action;
+        return recordAudit(ctx, std::move(entry));
+    }
+
+    uint64_t recordAudit(ServerContext& ctx, model::AuditEntry entry) {
+        entry.id = generateSnowflake();
+        if (!ctx.userDatabase.appendAuditEntry(entry)) {
+            qWarning() << "Audit log: could not record" << entry.action;
+            return 0;
+        }
 
         // At most once an hour, whichever worker gets there first. The
         // hourly retention sweep prunes too, for a server nobody moderates.
         static std::atomic<qint64> nextPrune{0};
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         qint64 due = nextPrune.load();
-        if (now < due || !nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) return;
-
-        pruneAuditLog(ctx);
+        if (now >= due && nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) pruneAuditLog(ctx);
+        return entry.id;
     }
 
     int pruneAuditLog(ServerContext& ctx) {

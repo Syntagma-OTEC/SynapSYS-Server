@@ -175,7 +175,7 @@ void ForumHandler::handleSolve(ClientRequest& r) {
 
     // Somebody else's post, settled or reopened by a moderator: on the record.
     if (post->authorId != r.userId)
-        recordAudit(ctx, r.userId, audit::MessageForumSolve, AuditTarget::Channel, post->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessageForumSolve, AuditTarget::Channel, post->channelId,
                     { {"name", ctx.messageController.itemName(post->channelId, false)},
                       {"messageId", QString::number(postId)}, {"solved", !reopen} });
 }
@@ -201,7 +201,7 @@ void ForumHandler::handleTags(ClientRequest& r) {
     r.ok({{"status", "success"}, {"postId", QString::number(postId)}});
 
     if (post->authorId != r.userId)
-        recordAudit(ctx, r.userId, audit::MessageForumTags, AuditTarget::Channel, post->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessageForumTags, AuditTarget::Channel, post->channelId,
                     { {"name", ctx.messageController.itemName(post->channelId, false)}, {"messageId", QString::number(postId)} });
 }
 
@@ -247,7 +247,7 @@ void ForumHandler::handleSettingsSave(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
 
-    recordAudit(ctx, r.userId, audit::ChannelForum, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ChannelForum, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"tags", static_cast<int>(tagIds->size())}, {"qa", qa} });
 }
 
@@ -323,7 +323,7 @@ void ForumHandler::handleLock(ClientRequest& r) {
     r.ok({{"status", "success"}, {"postId", QString::number(postId)}});
 
     if (locked != post->state.locked)
-        recordAudit(ctx, r.userId, audit::MessageForumLock, AuditTarget::Channel, post->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessageForumLock, AuditTarget::Channel, post->channelId,
                     { {"name", ctx.messageController.itemName(post->channelId, false)},
                       {"messageId", QString::number(postId)}, {"locked", locked} });
 }
@@ -361,7 +361,7 @@ void ForumHandler::handleDuplicate(ClientRequest& r) {
     QJsonObject details{ {"name", ctx.messageController.itemName(post->channelId, false)},
                          {"messageId", QString::number(postId)}, {"duplicate", !reopen} };
     if (!reopen) details["originalId"] = QString::number(originalId);
-    recordAudit(ctx, r.userId, audit::MessageForumDuplicate, AuditTarget::Channel, post->channelId, details);
+    recordAudit(ctx, r.userId, AuditAction::MessageForumDuplicate, AuditTarget::Channel, post->channelId, details);
 }
 
 void ForumHandler::handleMerge(ClientRequest& r) {
@@ -394,7 +394,7 @@ void ForumHandler::handleMerge(ClientRequest& r) {
         {"status", "success"}, {"postId", QString::number(postId)}, {"intoId", QString::number(intoId)}, {"moved", moved}
     });
 
-    recordAudit(ctx, r.userId, audit::MessageForumMerge, AuditTarget::Channel, post->channelId,
+    recordAudit(ctx, r.userId, AuditAction::MessageForumMerge, AuditTarget::Channel, post->channelId,
                 { {"name", ctx.messageController.itemName(post->channelId, false)}, {"messageId", QString::number(postId)},
                   {"intoId", QString::number(intoId)}, {"count", moved} });
 }

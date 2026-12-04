@@ -254,14 +254,18 @@ namespace synapsys::controller {
      *
      * @param ctx The server's shared state and services.
      * @param actorId Who did it; model::kAuditConsole for the console.
-     * @param action One of model::auditActions().
+     * @param action What was done.
      * @param kind What it was done to.
      * @param targetId Its id, or 0.
      * @param details What changed. Ids and names of channels, categories and
      *        roles only: never a username, which is sealed where this is not.
+     * @return The entry's id; 0 if it could not be written.
      */
-    void recordAudit(ServerContext& ctx, uint64_t actorId, const QString& action, model::AuditTarget kind,
+    uint64_t recordAudit(ServerContext& ctx, uint64_t actorId, model::AuditAction action, model::AuditTarget kind,
                uint64_t targetId, const QJsonObject& details = {});
+
+    /** @brief Writes @p entry, its actor, action and details set, under a new id. @return Its id; 0 if not written. */
+    uint64_t recordAudit(ServerContext& ctx, model::AuditEntry entry);
 
     /**
      * @return @p details naming @p thread for the audit log: its name, or for a private one only that it was

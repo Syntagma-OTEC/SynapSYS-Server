@@ -397,7 +397,7 @@ void PlexusHubs::takeProbe(const Route& route, const QJsonObject& frame) {
         started.insert(QStringLiteral("byFp"), p.byFp);
         started.insert(QStringLiteral("byUserId"), QString::number(p.byUserId));
     }
-    audit(p.auditActor, model::audit::PlexusHubMoveStart, started);
+    audit(p.auditActor, model::AuditAction::PlexusHubMoveStart, started);
     infoChanged(p.hub);
     adminChanged();
     hubsChanged();
@@ -451,7 +451,7 @@ QString PlexusHubs::cancelOut(const QString& hub, const QString& reason, bool te
         details.insert(QStringLiteral("byFp"), byFp);
         details.insert(QStringLiteral("byUserId"), QString::number(byUserId));
     }
-    audit(auditActor ? auditActor : model::kAuditConsole, model::audit::PlexusHubMoveFailed, details);
+    audit(auditActor ? auditActor : model::kAuditConsole, model::AuditAction::PlexusHubMoveFailed, details);
     infoChanged(hub);
     adminChanged();
     hubsChanged();
@@ -485,7 +485,7 @@ void PlexusHubs::failIn(const QString& hub, const QString& reason, bool tellPeer
     if (tellPeer)
         if (const auto route = routeByFp(row.peer)) enqueue(*route, hm::kind::Cancel, hm::CancelItem{ hub, reason }.body());
 
-    audit(model::kAuditConsole, model::audit::PlexusHubMoveFailed,
+    audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveFailed,
           { {"hub", hub}, {"name", row.name}, {"reason", reason}, {"fingerprint", row.peer}, {"role", "target"} });
     adminChanged();
     hubsChanged();
@@ -572,12 +572,12 @@ QString PlexusHubs::answerMove(uint64_t actor, const QString& hostFp, const QStr
                 moves_.erase(hub);
             }
             hostStore_.deleteMove(hub);
-            audit(actor, model::audit::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", false} });
+            audit(actor, model::AuditAction::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", false} });
             adminChanged();
             hubsChanged();
             return QString();
         }
-        audit(actor, model::audit::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", false} });
+        audit(actor, model::AuditAction::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", false} });
         failIn(hub, QStringLiteral("cancelled"), true);
         return QString();
     }
@@ -628,7 +628,7 @@ QString PlexusHubs::answerMove(uint64_t actor, const QString& hostFp, const QStr
         hostStore_.deleteMove(hub);
         return QStringLiteral("NOT_FOUND");
     }
-    audit(actor, model::audit::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", true} });
+    audit(actor, model::AuditAction::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", true} });
     adminChanged();
     hubsChanged();
 
@@ -690,7 +690,7 @@ PlexusHubs::Handled PlexusHubs::onMoveAnswer(const Item& item) {
     // Moderators' mutes stay: a move called off opens the hub again as it was; they go at the switch.
     if (PlexusHubCalls* calls = calls_.load()) calls->hubGone(a->hub, QStringLiteral("moved"), true);
 
-    audit(model::kAuditConsole, model::audit::PlexusHubMoveAnswer,
+    audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveAnswer,
           { {"hub", a->hub}, {"name", row.name}, {"target", route->alias}, {"accept", true} });
     infoChanged(a->hub);
     adminChanged();
@@ -885,7 +885,7 @@ void PlexusHubs::finishSwitch(MoveRow row) {
         moves_.erase(row.hub);
     }
 
-    audit(model::kAuditConsole, model::audit::PlexusHubMoveDone,
+    audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveDone,
           { {"hub", row.hub}, {"name", row.name}, {"to", target ? target->alias : QString()}, {"fingerprint", moved->newFp}, {"role", "old"} });
     if (host_.toAccounts && !own.isEmpty())
         host_.toAccounts(own, MAGIC_HUB_MOVED, QJsonObject{ {"oldHostFp", QString()}, {"hub", row.hub}, {"newHostFp", moved->newFp},
@@ -967,7 +967,7 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
         moves_.erase(m.hub);
     }
 
-    audit(model::kAuditConsole, model::audit::PlexusHubMoveDone,
+    audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveDone,
           { {"hub", m.hub}, {"name", row.name}, {"from", oldHost.alias}, {"fingerprint", oldHost.fp}, {"role", "target"} });
     // Leaves and withdraws that came while it was staged, now that it is a hub of this server's.
     takeHeld(m.hub, true);
@@ -1039,7 +1039,7 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
     if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(oldHost.linkId, m.hub, 0, QStringLiteral("moved"));
 
     // Recorded at this end too: which host moved the hub where, and whether this server went along.
-    audit(model::kAuditConsole, model::audit::PlexusHubMoveDone,
+    audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveDone,
           { {"hub", m.hub}, {"name", taken->name}, {"from", oldHost.alias}, {"fingerprint", oldHost.fp}, {"to", m.newFp},
             {"role", "member"}, {"outcome", follows ? "followed" : "left"} });
 

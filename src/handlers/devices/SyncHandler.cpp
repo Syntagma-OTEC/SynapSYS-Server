@@ -654,7 +654,7 @@ void SyncHandler::handleSetEnabled(ClientRequest& r) {
     r.ok({{"status", "success"}, {"enabled", set.enabled}, {"used", set.used}, {"cap", maxSyncLogBytes()}});
 
     if (set.changed)
-        recordAudit(ctx, r.userId, set.enabled ? model::audit::SyncEnabled : model::audit::SyncDisabled, model::AuditTarget::User, r.userId);
+        recordAudit(ctx, r.userId, set.enabled ? model::AuditAction::SyncEnabled : model::AuditAction::SyncDisabled, model::AuditTarget::User, r.userId);
 }
 
 void SyncHandler::handlePeerOffer(ClientRequest& r) {

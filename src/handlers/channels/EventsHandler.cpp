@@ -300,7 +300,7 @@ void EventsHandler::handleEdit(ClientRequest& r) {
 
     // Somebody else's, changed by whoever manages events, is something to account for.
     if (record.info.organizerId != r.userId)
-        recordAudit(ctx, r.userId, audit::EventEdit, AuditTarget::Channel, record.info.channelId,
+        recordAudit(ctx, r.userId, AuditAction::EventEdit, AuditTarget::Channel, record.info.channelId,
                     { {"name", ctx.messageController.itemName(record.info.channelId, false)} });
 }
 
@@ -318,7 +318,7 @@ void EventsHandler::handleDelete(ClientRequest& r) {
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
     if (access->event->info.organizerId != r.userId)
-        recordAudit(ctx, r.userId, audit::EventDelete, AuditTarget::Channel, channel,
+        recordAudit(ctx, r.userId, AuditAction::EventDelete, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)} });
 }
 

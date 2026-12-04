@@ -73,7 +73,7 @@ void RulesHandler::handleSave(ClientRequest& r) {
     const auto saved = ctx.messageController.saveRules(channel, content, r.userId, reagree);
     r.ok({{"status", "success"}, {"version", saved.version}});
 
-    recordAudit(ctx, r.userId, audit::ChannelRules, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ChannelRules, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"version", saved.version}, {"reagree", reagree} });
 
     ctx.messageController.broadcastRulesUpdate();

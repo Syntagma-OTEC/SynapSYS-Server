@@ -683,7 +683,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostModerate(const Who& actor, const QSt
 
     // Audited on the host, under the account when the moderator is one of its own, else the server, with who did it.
     if (host_.audit)
-        host_.audit(actor.linkId ? model::kAuditConsole : actor.userId, model::audit::PlexusHubCallModerate,
+        host_.audit(actor.linkId ? model::kAuditConsole : actor.userId, model::AuditAction::PlexusHubCallModerate,
                     { {"hub", hub}, {"name", h->name}, {"channel", channel}, {"action", action},
                       {"target", hubs_.nameOf(hub, targetFp, targetUserId)}, {"by", hubs_.nameOf(hub, actor.fp, actor.userId)} });
     return out;

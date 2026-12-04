@@ -303,7 +303,7 @@ namespace synapsys::controller {
         uint64_t made = 0;
         const QSet<QString> media = rx::mediaIdsOf(step);
         if (!ctx_.messageController.handleClientMessage(msg, {}, &made, QVector<QString>(media.begin(), media.end()))) return false;
-        recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
+        recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
                     QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(channelId)} });
 
         if (pressable && made != 0) {
@@ -527,7 +527,7 @@ namespace synapsys::controller {
             });
         }
         if (!decided.isEmpty()) pushPostState(channel, messageId, QJsonObject{ {"decided", decided} });
-        recordAudit(ctx_, userId, audit::ReflexPress, AuditTarget::Channel, auditPlaceOf(ctx_, channel),
+        recordAudit(ctx_, userId, AuditAction::ReflexPress, AuditTarget::Channel, auditPlaceOf(ctx_, channel),
                     QJsonObject{ {"reflex", reflexDetail(posted->row.owner, posted->def->name)}, {"button", b.label} });
         return result;
     }
@@ -941,7 +941,7 @@ namespace synapsys::controller {
                     if (was == step.seconds) continue;
                     if (const QString result = ctx_.roles.setSlowMode(channel, step.seconds); !result.isEmpty())
                         return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
-                    recordAudit(ctx_, r.saver, audit::ChannelSlowMode, AuditTarget::Channel, channel,
+                    recordAudit(ctx_, r.saver, AuditAction::ChannelSlowMode, AuditTarget::Channel, channel,
                                 QJsonObject{ {"name", ctx_.messageController.itemName(channel, false)}, {"from", was}, {"to", step.seconds},
                                              {"reflex", r.reflexJson} });
 
@@ -1004,7 +1004,7 @@ namespace synapsys::controller {
                         if (const QString result = ctx_.roles.setLock(channel, false, 0, r.saver, {}); !result.isEmpty())
                             return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
                         ctx_.services.scheduler.cancel(QStringLiteral("lock:") + QString::number(channel));
-                        recordAudit(ctx_, r.saver, audit::ChannelUnlock, AuditTarget::Channel, channel,
+                        recordAudit(ctx_, r.saver, AuditAction::ChannelUnlock, AuditTarget::Channel, channel,
                                     QJsonObject{ {"name", name}, {"reflex", r.reflexJson} });
                         continue;
                     }
@@ -1023,7 +1023,7 @@ namespace synapsys::controller {
                         const auto found = ctx_.roles.role(role);
                         exempt.append(QJsonObject{ {"id", QString::number(role)}, {"name", found ? found->name : QString()} });
                     }
-                    recordAudit(ctx_, r.saver, audit::ChannelLock, AuditTarget::Channel, channel,
+                    recordAudit(ctx_, r.saver, AuditAction::ChannelLock, AuditTarget::Channel, channel,
                                 QJsonObject{ {"name", name}, {"minutes", step.minutes}, {"until", QString::number(until)},
                                              {"exempt", exempt}, {"reflex", r.reflexJson} });
                 }
@@ -1042,7 +1042,7 @@ namespace synapsys::controller {
                 if (step.minutes == 0) {
                     ctx_.services.invitePause.resume();
                     ctx_.services.scheduler.cancel(QStringLiteral("invite-pause"));
-                    recordAudit(ctx_, r.saver, audit::InviteResume, AuditTarget::None, 0, QJsonObject{ {"reflex", r.reflexJson} });
+                    recordAudit(ctx_, r.saver, AuditAction::InviteResume, AuditTarget::None, 0, QJsonObject{ {"reflex", r.reflexJson} });
                 } else {
                     // A pause already set to last longer, or until resumed by hand, is left as it is.
                     const qint64 until = nowMs() + static_cast<qint64>(step.minutes) * 60 * 1000;
@@ -1050,7 +1050,7 @@ namespace synapsys::controller {
                         return Flow::Go;
                     if (const QString result = ctx_.services.invitePause.pause(until, false, r.saver); !result.isEmpty()) return failRun(r, result);
                     scheduleInvitePauseEnd(ctx_, until);
-                    recordAudit(ctx_, r.saver, audit::InvitePause, AuditTarget::None, 0,
+                    recordAudit(ctx_, r.saver, AuditAction::InvitePause, AuditTarget::None, 0,
                                 QJsonObject{ {"minutes", step.minutes}, {"until", QString::number(until)}, {"reflex", r.reflexJson} });
                 }
                 broadcastInvitePause(ctx_);
@@ -1108,7 +1108,7 @@ namespace synapsys::controller {
                     const QString channel = ctx_.messageController.getChannelIdForMessage(id);
                     if (!ctx_.messageController.deleteMessage(id, author, ctx_.state.hardDelete)) continue;
                     const uint64_t place = auditPlaceOf(ctx_, channel.toULongLong());
-                    recordAudit(ctx_, r.saver, audit::MessageDelete, AuditTarget::User, author,
+                    recordAudit(ctx_, r.saver, AuditAction::MessageDelete, AuditTarget::User, author,
                                 QJsonObject{ {"inChannel", QJsonObject{ {"id", QString::number(place)},
                                                                         {"name", ctx_.messageController.itemName(place, false)} }},
                                              {"reflex", r.reflexJson} });
@@ -1199,7 +1199,7 @@ namespace synapsys::controller {
                 spec.multiple = step.on;
                 const QDateTime closesAt = step.duration > 0 ? QDateTime::currentDateTimeUtc().addSecs(step.duration) : QDateTime();
                 ctx_.messageController.createCard(card, spec.toJson(), closesAt);
-                recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, step.channel),
+                recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, step.channel),
                             QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(step.channel)}, {"made", "poll"} });
                 return Flow::Go;
             }
@@ -1238,7 +1238,7 @@ namespace synapsys::controller {
                 if (id == 0) return failRun(r, QStringLiteral("EVENT_LIMIT"));
                 record.info.id = id;
                 ctx_.messageController.broadcastEvents(step.channel, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
-                recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, step.channel,
+                recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, step.channel,
                             QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(step.channel)}, {"made", "event"} });
 
                 // The calendars are looked at again, for an event soon that may watch this one.
@@ -1270,8 +1270,8 @@ namespace synapsys::controller {
                 const bool done = archive ? ctx_.messageController.setThreadArchive(thread, step.on, true)
                                           : ctx_.messageController.setThreadLock(thread, step.on, true);
                 if (!done) return failRun(r, QStringLiteral("NOT_A_THREAD"));
-                recordAudit(ctx_, r.saver, archive ? (step.on ? audit::ThreadArchive : audit::ThreadUnarchive)
-                                                   : (step.on ? audit::ThreadLock : audit::ThreadUnlock),
+                recordAudit(ctx_, r.saver, archive ? (step.on ? AuditAction::ThreadArchive : AuditAction::ThreadUnarchive)
+                                                   : (step.on ? AuditAction::ThreadLock : AuditAction::ThreadUnlock),
                             AuditTarget::Channel, parent,
                             withThread({ {"name", ctx_.messageController.itemName(parent, false)}, {"reflex", r.reflexJson} }, *now));
                 return Flow::Go;
@@ -1320,7 +1320,7 @@ namespace synapsys::controller {
                 if (item.title.isEmpty() || content.isEmpty()
                     || ctx_.messageController.createListItem(step.channel, item, content, r.saver, &made) != MessageController::ListResult::Done)
                     return failRun(r, QStringLiteral("POST_FAILED"));
-                recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, step.channel,
+                recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, step.channel,
                             QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(step.channel)}, {"made", "list_item"} });
                 return Flow::Go;
             }
@@ -1351,7 +1351,7 @@ namespace synapsys::controller {
                 uint64_t made = 0;
                 if (ctx_.messageController.createForumPost(msg, {}, {}, title, &made) != MessageController::ForumPostResult::Done)
                     return failRun(r, QStringLiteral("THREAD_LIMIT"));
-                recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, step.channel,
+                recordAudit(ctx_, r.saver, AuditAction::ReflexPost, AuditTarget::Channel, step.channel,
                             QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(step.channel)}, {"made", "forum_post"} });
                 return Flow::Go;
             }
@@ -1604,7 +1604,7 @@ namespace synapsys::controller {
             const auto it = entries_.constFind(row->owner);
             if (it != entries_.constEnd() && it->def) name = it->def->name;
         }
-        recordAudit(ctx_, 0, audit::ChannelSlowMode, AuditTarget::Channel, channel,
+        recordAudit(ctx_, 0, AuditAction::ChannelSlowMode, AuditTarget::Channel, channel,
                     QJsonObject{ {"name", ctx_.messageController.itemName(channel, false)}, {"from", data.value("set").toInt()}, {"to", was},
                                  {"reflex", reflexDetail(row->owner, name)} });
         ctx_.messageController.broadcastChannelStructure();

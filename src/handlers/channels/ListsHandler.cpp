@@ -251,7 +251,7 @@ void ListsHandler::handleEdit(ClientRequest& r) {
 
     // Somebody else's words, rewritten by a manager, go on the record; moving and ticking items do not.
     if (access.item->info.createdBy != r.userId && access.item->info.assignee != r.userId)
-        recordAudit(ctx, r.userId, audit::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
                     { {"name", ctx.messageController.itemName(access.item->channelId, false)}, {"itemId", QString::number(itemId)} });
 }
 
@@ -368,7 +368,7 @@ void ListsHandler::handleDelete(ClientRequest& r) {
 
     // Somebody else's item, or others' comments, gone: on the record.
     if (!maker || othersComments)
-        recordAudit(ctx, r.userId, audit::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
+        recordAudit(ctx, r.userId, AuditAction::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
                     { {"name", ctx.messageController.itemName(access.item->channelId, false)} });
 }
 
@@ -425,7 +425,7 @@ void ListsHandler::handleSettingsSave(ClientRequest& r) {
     ctx.messageController.saveListSettings(channel, settings, r.userId);
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
-    recordAudit(ctx, r.userId, audit::ChannelList, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ChannelList, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
 }
@@ -478,7 +478,7 @@ void ListsHandler::handleTemplateSave(ClientRequest& r) {
     r.ok({
         {"status", "success"}, {"templateId", QString::number(record.id)}
     });
-    recordAudit(ctx, r.userId, audit::ListTemplateSave, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ListTemplateSave, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"template", (*content)["name"].toString()} });
 }
 
@@ -504,7 +504,7 @@ void ListsHandler::handleTemplateDelete(ClientRequest& r) {
         {"status", "success"}, {"templateId", QString::number(templateId)}
     });
     const auto content = lists::templateFrom(QJsonDocument::fromJson(kept->content.toUtf8()).object());
-    recordAudit(ctx, r.userId, audit::ListTemplateDelete, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ListTemplateDelete, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"template", content ? (*content)["name"].toString() : QString()} });
 }
 
@@ -553,7 +553,7 @@ void ListsHandler::handleTemplateApply(ClientRequest& r) {
     if (result != ListResult::Done) return r.fail(errorFor(result));
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
-    recordAudit(ctx, r.userId, audit::ChannelListTemplateApply, AuditTarget::Channel, channel,
+    recordAudit(ctx, r.userId, AuditAction::ChannelListTemplateApply, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"items", static_cast<int>(items.size())} });
 }

@@ -17,6 +17,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <optional>
+
 using namespace synapsys::model;
 
 namespace synapsys::controller {
@@ -107,7 +109,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
     QString result;
     quint64 touched = 0;
     QVector<uint64_t> formerHolders;
-    QString audited;
+    std::optional<AuditAction> audited;
     QJsonObject auditDetails;
 
     if (action == QLatin1String("create")) {
@@ -127,7 +129,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
         // Only what the actor holds: a role is a way to hand permissions on.
         if (!canGrant(actorPerms, def.permissions)) return r.fail(ErrorCode::CannotGrant);
         result = ctx.roles.createRole(def, &touched);
-        audited = audit::RoleCreate;
+        audited = AuditAction::RoleCreate;
         auditDetails = { {"name", def.name}, {"permissions", QString::number(def.permissions)},
                          {"color", static_cast<qint64>(def.color)}, {"hoist", def.hoist}, {"mentionable", def.mentionable} };
         if (def.divider) auditDetails["divider"] = true;
@@ -170,7 +172,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
         if (def.hoist != existing->hoist) auditDetails["hoist"] = def.hoist;
         if (def.mentionable != existing->mentionable) auditDetails["mentionable"] = def.mentionable;
         if (!auditDetails.isEmpty()) {
-            audited = audit::RoleUpdate;
+            audited = AuditAction::RoleUpdate;
             auditDetails["role"] = def.name;
         }
     } else if (action == QLatin1String("delete")) {
@@ -184,7 +186,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
 
         result = ctx.roles.deleteRole(roleId);
         touched = roleId;
-        audited = audit::RoleDelete;
+        audited = AuditAction::RoleDelete;
         auditDetails = { {"name", existing->name} };
     } else if (action == QLatin1String("to_divider")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
@@ -197,7 +199,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
         result = ctx.roles.toDivider(roleId, name, &formerHolders);
         touched = roleId;
 
-        audited = audit::RoleUpdate;
+        audited = AuditAction::RoleUpdate;
         auditDetails = { {"role", name}, {"divider", true}, {"holders", formerHolders.size()} };
         if (name != existing->name) auditDetails["name"] = QJsonObject{ {"from", existing->name}, {"to", name} };
     } else if (action == QLatin1String("reorder")) {
@@ -215,16 +217,16 @@ void RoleHandler::handleManage(ClientRequest& r) {
 
         if (order.isEmpty()) return r.fail(ErrorCode::InvalidFormat);
         result = ctx.roles.reorder(order);
-        audited = audit::RoleReorder;
+        audited = AuditAction::RoleReorder;
     } else {
         return r.fail(ErrorCode::UnknownAction);
     }
 
     if (!result.isEmpty()) return r.fail(result);
 
-    if (!audited.isEmpty())
-        recordAudit(ctx, actorId, audited, audited == audit::RoleReorder ? AuditTarget::None : AuditTarget::Role,
-              audited == audit::RoleReorder ? 0 : touched, auditDetails);
+    if (audited)
+        recordAudit(ctx, actorId, *audited, audited == AuditAction::RoleReorder ? AuditTarget::None : AuditTarget::Role,
+              audited == AuditAction::RoleReorder ? 0 : touched, auditDetails);
 
     qInfo() << r.client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
     r.ok({{"status", "success"}, {"action", action}, {"roleId", QString::number(touched)}});
@@ -265,7 +267,7 @@ void RoleHandler::handleSettingsUpdate(ClientRequest& r) {
     if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) return r.fail(ErrorCode::InvalidFormat);
 
     if (previous != static_cast<int>(asked)) {
-        recordAudit(ctx, actorId, audit::SettingsUpdate, AuditTarget::None, 0,
+        recordAudit(ctx, actorId, AuditAction::SettingsUpdate, AuditTarget::None, 0,
                     { {"name", name}, {"from", previous}, {"to", static_cast<int>(asked)} });
         ctx.messageController.broadcastLimits(ctx.services.settings.values());
     }
@@ -345,7 +347,7 @@ void RoleHandler::handleServerProfileUpdate(ClientRequest& r) {
         }
         if (motdChanged) details["motd"] = true;
         if (pictureChanged) details["picture"] = icon.isEmpty() ? QStringLiteral("removed") : QStringLiteral("set");
-        recordAudit(ctx, actorId, audit::SettingsServerProfile, AuditTarget::None, 0, details);
+        recordAudit(ctx, actorId, AuditAction::SettingsServerProfile, AuditTarget::None, 0, details);
 
         // Everyone online at once; the still picture only when it changed (up to 256 KB to each of them), the
         // animated one asked for by its hash.
@@ -391,7 +393,7 @@ void RoleHandler::handleInviteCreate(ClientRequest& r) {
     if (code.isEmpty()) return r.fail(ErrorCode::TooManyInvites);
 
     // How long it lasts, never the code: whoever reads the log could register with it.
-    recordAudit(ctx, actorId, audit::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
+    recordAudit(ctx, actorId, AuditAction::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
     qInfo() << r.client.user.username() << "created an invite code, valid" << hours << "h";
 
     r.ok({
@@ -439,7 +441,7 @@ void RoleHandler::handleInviteRevoke(ClientRequest& r) {
     // Whose it was is on the record, unless it was nobody's.
     QJsonObject detail;
     if (creatorId != 0) detail["member"] = QJsonObject{ {"id", QString::number(creatorId)} };
-    recordAudit(ctx, actorId, audit::InviteRevoke, AuditTarget::Invite, 0, detail);
+    recordAudit(ctx, actorId, AuditAction::InviteRevoke, AuditTarget::Invite, 0, detail);
     r.ok({{"status", "success"}, {"code", code}});
     broadcastInvites(ctx);
 }
@@ -458,7 +460,7 @@ void RoleHandler::handleInvitePause(ClientRequest& r) {
         if (!ctx.services.invitePause.resume()) return r.fail(ErrorCode::NotPaused);
 
         ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
-        recordAudit(ctx, actorId, audit::InviteResume, AuditTarget::None, 0, {});
+        recordAudit(ctx, actorId, AuditAction::InviteResume, AuditTarget::None, 0, {});
     } else if (action == QLatin1String("pause")) {
         // A whole number of minutes: 0 lasts until someone resumes, else up to a day.
         const QJsonValue minutesValue = r.body["minutes"];
@@ -474,7 +476,7 @@ void RoleHandler::handleInvitePause(ClientRequest& r) {
 
         if (indefinite) ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
         else scheduleInvitePauseEnd(ctx, until);
-        recordAudit(ctx, actorId, audit::InvitePause, AuditTarget::None, 0,
+        recordAudit(ctx, actorId, AuditAction::InvitePause, AuditTarget::None, 0,
                     { {"minutes", static_cast<int>(minutes)}, {"until", QString::number(until)} });
     } else {
         return r.fail(ErrorCode::InvalidFormat);
@@ -542,7 +544,7 @@ void RoleHandler::handleExpressionAdd(ClientRequest& r) {
     default:                                                 return r.fail(ErrorCode::ServerError);
     }
 
-    recordAudit(ctx, actorId, audit::ExpressionAdd, AuditTarget::None, 0,
+    recordAudit(ctx, actorId, AuditAction::ExpressionAdd, AuditTarget::None, 0,
                 { {"name", e.name}, {"kind", ex::kindName(e.kind)}, {"animated", e.animated} });
 
     r.ok({{"status", "success"}, {"expression", e.toJson()}});
@@ -575,7 +577,7 @@ void RoleHandler::handleExpressionRename(ClientRequest& r) {
     }
 
     if (before != renamed.name) {
-        recordAudit(ctx, actorId, audit::ExpressionRename, AuditTarget::None, 0,
+        recordAudit(ctx, actorId, AuditAction::ExpressionRename, AuditTarget::None, 0,
                     { {"from", before}, {"to", renamed.name}, {"kind", ex::kindName(renamed.kind)} });
         ctx.messageController.broadcastExpressions(expressionList(ctx));
     }
@@ -603,7 +605,7 @@ void RoleHandler::handleExpressionDelete(ClientRequest& r) {
     // Reactions with it go with it; the messages that name it keep its name in its place.
     if (removed.kind == ex::Kind::Emoji) ctx.messageController.removeReactionKey(ex::customReactionKey(removed.id));
 
-    recordAudit(ctx, actorId, audit::ExpressionDelete, AuditTarget::None, 0,
+    recordAudit(ctx, actorId, AuditAction::ExpressionDelete, AuditTarget::None, 0,
                 { {"name", removed.name}, {"kind", ex::kindName(removed.kind)}, {"animated", removed.animated} });
 
     r.ok({{"status", "success"}, {"id", QString::number(id)}});

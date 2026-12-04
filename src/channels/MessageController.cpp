@@ -38,10 +38,10 @@ namespace {
      * @return 0 if it is neither a number nor a client id already resolved.
      */
     /** @brief An audit entry for something a batch did, its actor filled in by whoever ran the batch. */
-    void note(std::vector<model::AuditEntry>& done, const QString& action, model::AuditTarget kind, uint64_t id,
+    void note(std::vector<model::AuditEntry>& done, model::AuditAction action, model::AuditTarget kind, uint64_t id,
               const QJsonObject& details) {
         model::AuditEntry e;
-        e.action = action;
+        e.action = model::auditKey(action);
         e.targetKind = kind;
         e.targetId = id;
         e.details = details;
@@ -655,7 +655,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     }
     if (detaching && !roles_->synced(id)) details["detached"] = true;
 
-    note(done, clear ? model::audit::OverwriteClear : model::audit::OverwriteSet,
+    note(done, clear ? model::AuditAction::OverwriteClear : model::AuditAction::OverwriteSet,
          category ? model::AuditTarget::Category : model::AuditTarget::Channel, id, details);
     return true;
 }
@@ -674,7 +674,7 @@ bool MessageController::applySyncOp(const QJsonObject& op, const QHash<QString, 
     const QString result = sync ? roles_->sync(id) : roles_->detach(id, categoryId);
     if (!result.isEmpty()) { error = result; return false; }
 
-    note(done, sync ? model::audit::OverwriteSync : model::audit::OverwriteDetach, model::AuditTarget::Channel, id,
+    note(done, sync ? model::AuditAction::OverwriteSync : model::AuditAction::OverwriteDetach, model::AuditTarget::Channel, id,
          { {"name", msgDb.itemName(id, false)}, {"inCategory", itemRef(categoryId, msgDb.itemName(categoryId, true))} });
     return true;
 }
@@ -697,7 +697,7 @@ bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString
 
     uint64_t newId = msgDb.createCategory(name.toStdString());
     mappings[clientId] = newId;
-    note(done, model::audit::CategoryCreate, model::AuditTarget::Category, newId, { {"name", name} });
+    note(done, model::AuditAction::CategoryCreate, model::AuditTarget::Category, newId, { {"name", name} });
     return true;
 }
 
@@ -744,7 +744,7 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
     placed.insert(newId, catId);
-    note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
+    note(done, model::AuditAction::ChannelCreate, model::AuditTarget::Channel, newId,
          { {"name", name}, {"type", model::channelTypeKey(type)},
            {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
     return true;
@@ -795,7 +795,7 @@ bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QStri
         return false;
     }
 
-    note(done, isCategory ? model::audit::CategoryRename : model::audit::ChannelRename,
+    note(done, isCategory ? model::AuditAction::CategoryRename : model::AuditAction::ChannelRename,
          isCategory ? model::AuditTarget::Category : model::AuditTarget::Channel, id,
          { {"from", before}, {"to", name} });
     return true;
@@ -897,7 +897,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     QJsonObject details{ {"name", name} };
     if (isCategory) details["channels"] = static_cast<int>(removedChannels.size());
-    note(done, isCategory ? model::audit::CategoryDelete : model::audit::ChannelDelete,
+    note(done, isCategory ? model::AuditAction::CategoryDelete : model::AuditAction::ChannelDelete,
          isCategory ? model::AuditTarget::Category : model::AuditTarget::Channel, id, details);
     return true;
 }
@@ -966,7 +966,7 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
             return false;
         }
 
-        note(done, model::audit::ChannelMove, model::AuditTarget::Channel, move.channel, {
+        note(done, model::AuditAction::ChannelMove, model::AuditTarget::Channel, move.channel, {
             {"name", msgDb.itemName(move.channel, false)},
             {"fromCategory", itemRef(move.from, msgDb.itemName(move.from, true))},
             {"toCategory", itemRef(move.to, msgDb.itemName(move.to, true))},
@@ -974,7 +974,7 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
         });
     }
     if (reordered && moves.empty())
-        note(done, model::audit::ChannelReorder, model::AuditTarget::None, 0, {});
+        note(done, model::AuditAction::ChannelReorder, model::AuditTarget::None, 0, {});
     return true;
 }
 

@@ -98,7 +98,7 @@ namespace synapsys::services {
 
     private:
         /** @brief Writes the action's audit entry under @p by. */
-        void audit(const CheckedActor& by, const QString& action, uint64_t targetId, const QJsonObject& details = {});
+        void audit(const CheckedActor& by, model::AuditAction action, uint64_t targetId, const QJsonObject& details = {});
 
         model::ServerContext& ctx_;
     };

@@ -80,6 +80,7 @@
 
 #pragma once
 
+#include "src/model/AuditEntry.h"
 #include "src/rules/plexus/PlexusCallRules.h"
 #include "src/plexus/link/PlexusDialer.h"
 #include "src/rules/plexus/PlexusRules.h"
@@ -187,8 +188,8 @@ namespace synapsys::services {
         using Adopter = std::function<bool(int fd, std::shared_ptr<network::SecureLayer> layer,
                                            std::shared_ptr<plexus::Session> session, QByteArray leftover)>;
 
-        /** @brief Records an audit entry: actor, action (model::audit), details. */
-        using AuditSink = std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)>;
+        /** @brief Records an audit entry: actor, action, details. */
+        using AuditSink = std::function<void(uint64_t actor, model::AuditAction action, const QJsonObject& details)>;
 
         /** @brief What a connection does after a frame. */
         enum class FrameResult { Close, Keep, Up };
@@ -539,7 +540,7 @@ namespace synapsys::services {
         std::shared_ptr<Link> byAlias(const QString& alias) const;
         std::shared_ptr<Link> byFingerprint(const QByteArray& fingerprint) const;
 
-        void audit(uint64_t actor, const QString& action, const QJsonObject& details);
+        void audit(uint64_t actor, model::AuditAction action, const QJsonObject& details);
 
         /** @brief The timers, shortened under test hooks. */
         qint64 backoffBaseMs() const;

@@ -167,7 +167,7 @@ void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
 
     // A recovery is a new password nobody logged in to choose: if it was not
     // the account's holder, this is where an administrator can see it.
-    recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
+    recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::AuditAction::MemberRecover,
                 synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "seed"} });
 }
 
@@ -231,7 +231,7 @@ void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
     if (opening.opened) addOpening(answer, opening);
     r.ok(answer);
 
-    recordAudit(ctx, userId, synapsys::model::audit::MemberRecover,
+    recordAudit(ctx, userId, synapsys::model::AuditAction::MemberRecover,
                 synapsys::model::AuditTarget::User, userId, { {"by", "backupCode"} });
 }
 

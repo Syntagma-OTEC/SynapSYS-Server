@@ -333,7 +333,7 @@ void WatchHandler::handleStop(ClientRequest& r) {
     if (!host && !hasChannelPermission(ctx, r.userId, QString::number(channel), MuteMembers)) return r.fail(ErrorCode::Forbidden);
     ctx.watchSessions->end(channel);
     if (!host)
-        recordAudit(ctx, r.userId, audit::MemberCallStopStream, AuditTarget::User, s->hostId,
+        recordAudit(ctx, r.userId, AuditAction::MemberCallStopStream, AuditTarget::User, s->hostId,
                     { {"channelId", QString::number(channel)}, {"name", ctx.messageController.itemName(channel, false)},
                       {"what", QStringLiteral("watch")} });
 

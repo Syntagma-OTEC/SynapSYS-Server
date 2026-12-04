@@ -233,7 +233,7 @@ std::vector<std::pair<QString, QByteArray>> PlexusHubs::takeSentAway(quint64 lin
     return out;
 }
 
-void PlexusHubs::audit(uint64_t actor, const QString& action, const QJsonObject& details) {
+void PlexusHubs::audit(uint64_t actor, model::AuditAction action, const QJsonObject& details) {
     if (host_.audit) host_.audit(actor, action, details);
 }
 
@@ -1336,7 +1336,7 @@ QString PlexusHubs::create(uint64_t actor, uint64_t creator, const QString& name
     }
 
     *hubId = hub.id;
-    audit(actor, model::audit::PlexusHubNew, { {"hub", hub.id}, {"name", name} });
+    audit(actor, model::AuditAction::PlexusHubNew, { {"hub", hub.id}, {"name", name} });
     adminChanged();
     hubsChanged();
     return QString();
@@ -1368,7 +1368,7 @@ QString PlexusHubs::invite(uint64_t actor, const QString& hubId, const QString& 
         return error;
     }
 
-    audit(actor, model::audit::PlexusHubInvite, { {"hub", hubId}, {"name", hub->name}, {"alias", route->alias} });
+    audit(actor, model::AuditAction::PlexusHubInvite, { {"hub", hubId}, {"name", hub->name}, {"alias", route->alias} });
     adminChanged();
     return QString();
 }
@@ -1389,7 +1389,7 @@ QString PlexusHubs::answer(uint64_t actor, const QString& hostFp, const QString&
         return QStringLiteral("SERVER_ERROR");
     }
 
-    audit(actor, model::audit::PlexusHubAnswer, { {"hub", hub}, {"name", taken->name}, {"host", route->alias}, {"accept", accept} });
+    audit(actor, model::AuditAction::PlexusHubAnswer, { {"hub", hub}, {"name", taken->name}, {"host", route->alias}, {"accept", accept} });
     adminChanged();
     if (accept) hubsChanged();
     return QString();
@@ -1405,7 +1405,7 @@ QString PlexusHubs::withdraw(uint64_t actor, const QString& hostFp, const QStrin
     const QString error = enqueue(*route, kind::Withdraw, WithdrawItem{ hub }.body());
     if (!error.isEmpty()) return error;
     takenGone(route->linkId, hub);
-    audit(actor, model::audit::PlexusHubWithdraw, { {"hub", hub}, {"name", taken->name}, {"host", route->alias} });
+    audit(actor, model::AuditAction::PlexusHubWithdraw, { {"hub", hub}, {"name", taken->name}, {"host", route->alias} });
     return QString();
 }
 
@@ -1419,7 +1419,7 @@ QString PlexusHubs::removeServer(uint64_t actor, const QString& hubId, const QSt
 
     serverGone(hubId, fp, true);
     const auto route = routeByFp(fp);
-    audit(actor, model::audit::PlexusHubRemoveServer,
+    audit(actor, model::AuditAction::PlexusHubRemoveServer,
           { {"hub", hubId}, {"name", hub->name}, {"fingerprint", fp}, {"alias", route ? route->alias : QString()} });
     return QString();
 }
@@ -1453,7 +1453,7 @@ QString PlexusHubs::close(uint64_t actor, const QString& hubId) {
     // Its calls end (protocol 67), outside the act lock: they tell their people.
     if (PlexusHubCalls* calls = calls_.load()) calls->hubGone(hubId);
 
-    audit(actor, model::audit::PlexusHubClose, { {"hub", hubId}, {"name", hub->name} });
+    audit(actor, model::AuditAction::PlexusHubClose, { {"hub", hubId}, {"name", hub->name} });
     adminChanged();
     hubsChanged();
     return QString();
@@ -1480,7 +1480,7 @@ QString PlexusHubs::setMayJoin(uint64_t actor, const QString& hostFp, const QStr
         name = taken->name;
     }
 
-    audit(actor, model::audit::PlexusHubMayJoin, { {"hub", hub}, {"name", name}, {"on", on} });
+    audit(actor, model::AuditAction::PlexusHubMayJoin, { {"hub", hub}, {"name", name}, {"on", on} });
     adminChanged();
     hubsChanged();
     return QString();
@@ -1510,7 +1510,7 @@ QString PlexusHubs::channelOp(uint64_t actor, const QString& hubId, const QStrin
     *channelOut = touched.id;
     QJsonObject details{ {"hub", hubId}, {"name", hub->name}, {"op", op}, {"channel", touched.id}, {"channelName", touched.name} };
     if (op == QLatin1String("settings")) details.insert(QStringLiteral("maxStreams"), touched.maxStreams);
-    audit(actor, model::audit::PlexusHubChannel, details);
+    audit(actor, model::AuditAction::PlexusHubChannel, details);
     // Members fetch the list again (protocol 65); servers get the new channels with hub/info.
     publishHubEvent(hubId, QJsonObject{ {"kind", "channels"} });
     infoChanged(hubId);

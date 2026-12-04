@@ -326,7 +326,7 @@ int Server::run(QCoreApplication& app) {
         }
 
         const auto ctx = &*serverContext_;
-        plexus_->setAuditSink([ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
+        plexus_->setAuditSink([ctx](uint64_t actor, synapsys::model::AuditAction action, const QJsonObject& details) {
             synapsys::controller::recordAudit(*ctx, actor, action, synapsys::model::AuditTarget::None, 0, details);
         });
         plexus_->setChangeListener([ctx] { synapsys::controller::plexusLinksChanged(*ctx); });
@@ -364,7 +364,7 @@ int Server::run(QCoreApplication& app) {
             for (const anchor::Part& p : parts) {
                 if (!p.bucket.empty() && !channels.contains(QString::fromStdString(p.bucket))) channels << QString::fromStdString(p.bucket);
                 synapsys::controller::recordAudit(*serverContext_, synapsys::model::kAuditConsole,
-                                                  synapsys::model::audit::SettingsIntegrityMismatch, synapsys::model::AuditTarget::None, 0,
+                                                  synapsys::model::AuditAction::SettingsIntegrityMismatch, synapsys::model::AuditTarget::None, 0,
                                                   { {"part", p.describe()} });
             }
             messageController_->broadcastIntegrityReadOnly(channels);

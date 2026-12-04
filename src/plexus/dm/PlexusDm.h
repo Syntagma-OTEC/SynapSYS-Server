@@ -50,6 +50,7 @@
 
 #pragma once
 
+#include "src/model/AuditEntry.h"
 #include "src/rules/plexus/PlexusDmRules.h"
 #include "src/plexus/dm/PlexusDmStore.h"
 #include "src/rules/plexus/PlexusPeopleRules.h"
@@ -97,7 +98,7 @@ namespace synapsys::services {
             std::function<void()> peersChanged;
 
             /** @brief Records an audit entry as the console. */
-            std::function<void(const QString& action, const QJsonObject& details)> audit;
+            std::function<void(model::AuditAction action, const QJsonObject& details)> audit;
 
             /** @brief Whether a member has a connection now (Invisible counts: their text arrives live anyway). */
             std::function<bool(uint64_t userId)> online;
@@ -106,7 +107,7 @@ namespace synapsys::services {
             std::function<bool(uint64_t userId, const QString& deviceId)> connected;
 
             /** @brief Records an audit entry as @p actor (an operator's block of a person on another server). */
-            std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> auditAs;
+            std::function<void(uint64_t actor, model::AuditAction action, const QJsonObject& details)> auditAs;
         };
 
         /** @brief One linked server as a frame is routed to it. */

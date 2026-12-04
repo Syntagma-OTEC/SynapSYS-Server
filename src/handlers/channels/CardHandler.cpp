@@ -146,7 +146,7 @@ void CardHandler::handleClose(ClientRequest& r) {
     if (author != r.userId) {
         const uint64_t place = ctx.messageController.parentOf(card->channelId);
         const uint64_t channel = place != 0 ? place : card->channelId;
-        recordAudit(ctx, r.userId, audit::MessageCardClose, AuditTarget::Channel, channel,
+        recordAudit(ctx, r.userId, AuditAction::MessageCardClose, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)}, {"kind", card->kind},
                       {"messageId", QString::number(id)} });
     }

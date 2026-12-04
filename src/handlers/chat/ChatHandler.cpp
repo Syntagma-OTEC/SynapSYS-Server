@@ -136,7 +136,7 @@ namespace {
     /** @brief Puts the others' threads an author's delete took along on the record, thread by thread. */
     void auditThreadsTaken(ServerContext& ctx, uint64_t actor, const std::vector<model::Thread>& threads) {
         for (const model::Thread& t : threads)
-            recordAudit(ctx, actor, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
+            recordAudit(ctx, actor, model::AuditAction::ThreadDelete, model::AuditTarget::Channel, t.channelId,
                         withThread({ {"name", ctx.messageController.itemName(t.channelId, false)}, {"messages", t.messageCount} }, t));
     }
 }
@@ -694,7 +694,7 @@ void ChatHandler::handleMessageDelete(ClientRequest& r) {
     // Someone else's is moderation; one's own is nobody's business.
     if (!isOwnMessage) {
         const uint64_t place = auditPlaceOf(ctx, actualChannel.toULongLong());
-        recordAudit(ctx, requesterUserId, model::audit::MessageDelete, model::AuditTarget::User, authorUserId,
+        recordAudit(ctx, requesterUserId, model::AuditAction::MessageDelete, model::AuditTarget::User, authorUserId,
               { {"inChannel", QJsonObject{ {"id", QString::number(place)},
                                            {"name", ctx.messageController.itemName(place, false)} }} });
     }
@@ -775,7 +775,7 @@ void ChatHandler::handlePinSet(ClientRequest& r) {
 
     // Which message, never what it says.
     const uint64_t place = auditPlaceOf(ctx, channelId.toULongLong());
-    recordAudit(ctx, actorId, pin ? model::audit::MessagePin : model::audit::MessageUnpin, model::AuditTarget::Channel,
+    recordAudit(ctx, actorId, pin ? model::AuditAction::MessagePin : model::AuditAction::MessageUnpin, model::AuditTarget::Channel,
                 place, { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId} });
 }
 
@@ -902,7 +902,7 @@ void ChatHandler::clearReaction(ClientRequest& r, const QString& messageId, cons
 
     // Other people's reactions, taken off: on the record, as other moderation is.
     const uint64_t place = auditPlaceOf(ctx, where.toULongLong());
-    recordAudit(ctx, actorId, model::audit::MessageReactionClear, model::AuditTarget::Channel, place,
+    recordAudit(ctx, actorId, model::AuditAction::MessageReactionClear, model::AuditTarget::Channel, place,
                 { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId}, {"key", key} });
 }
 
@@ -1180,7 +1180,7 @@ void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
     // One entry per channel, for the messages that were not the requester's own.
     for (auto it = othersDeleted.constBegin(); it != othersDeleted.constEnd(); ++it) {
         const uint64_t place = auditPlaceOf(ctx, it.key().toULongLong());
-        recordAudit(ctx, requesterUserId, model::audit::MessageBulkDelete, model::AuditTarget::Channel, place,
+        recordAudit(ctx, requesterUserId, model::AuditAction::MessageBulkDelete, model::AuditTarget::Channel, place,
               { {"name", ctx.messageController.itemName(place, false)}, {"count", it.value()} });
     }
 
@@ -1289,7 +1289,7 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
 
     const uint64_t fromPlace = auditPlaceOf(ctx, sourceChannelId.toULongLong());
     const uint64_t toPlace = auditPlaceOf(ctx, targetChannelId.toULongLong());
-    recordAudit(ctx, requesterUserId, model::audit::MessageBulkMove, model::AuditTarget::Channel, fromPlace, {
+    recordAudit(ctx, requesterUserId, model::AuditAction::MessageBulkMove, model::AuditTarget::Channel, fromPlace, {
         {"name", ctx.messageController.itemName(fromPlace, false)},
         {"toChannel", QJsonObject{ {"id", QString::number(toPlace)},
                                    {"name", ctx.messageController.itemName(toPlace, false)} }},

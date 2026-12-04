@@ -1243,7 +1243,7 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
         recountRoot();
         if (attachments_) attachments_->removeHubFilesOfPosts(hubId, { target->postId });
         search_.removed(hubId, target->postId);
-        out.audits.emplace_back(fp == ownFp_ ? userId : model::kAuditConsole, model::audit::PlexusHubRemove,
+        out.audits.emplace_back(fp == ownFp_ ? userId : model::kAuditConsole, model::AuditAction::PlexusHubRemove,
                                 QJsonObject{ {"hub", hubId}, {"name", hub->name}, {"channel", act.channel}, {"postId", act.postId},
                                              {"author", nameOf(hubId, target->fp, target->userId)}, {"by", nameOf(hubId, fp, userId)} });
         target->text.clear();
@@ -1359,7 +1359,7 @@ void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank,
         out->hubEvents.push_back(QJsonObject{ {"kind", "channels"} });
         out->info = true;
         out->admin = true;
-        out->audits.emplace_back(auditActor, model::audit::PlexusHubChannel,
+        out->audits.emplace_back(auditActor, model::AuditAction::PlexusHubChannel,
                                  QJsonObject{ {"hub", hub.id}, {"name", hub.name}, {"op", act.sub}, {"channel", touched.id},
                                               {"channelName", touched.name}, {"by", nameOf(hub.id, actor.card.fp, actor.card.userId)} });
     } else {
@@ -1402,7 +1402,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
         out->admin = true;
         details.insert(QStringLiteral("role"), role);
         details.insert(QStringLiteral("was"), was);
-        out->audits.emplace_back(auditActor, model::audit::PlexusHubRole, details);
+        out->audits.emplace_back(auditActor, model::AuditAction::PlexusHubRole, details);
         return;
     }
 
@@ -1410,7 +1410,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
         // Out, as by a leave of their own; posts stay, and they may join again (E4).
         if (!joined) return fail("NOT_MEMBER");
         if (!takeOut(hub.id, fp, userId, QStringLiteral("removed"), out)) return fail("SERVER_ERROR");
-        out->audits.emplace_back(auditActor, model::audit::PlexusHubKick, details);
+        out->audits.emplace_back(auditActor, model::AuditAction::PlexusHubKick, details);
         return;
     }
 
@@ -1435,7 +1435,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
         if (*already && !joined && !removePosts) return;             // Banned already: nothing changes.
         out->admin = true;
         details.insert(QStringLiteral("removePosts"), removePosts);
-        out->audits.emplace_back(auditActor, model::audit::PlexusHubBan, details);
+        out->audits.emplace_back(auditActor, model::AuditAction::PlexusHubBan, details);
         return;
     }
 
@@ -1453,7 +1453,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
             return fail("NOT_ALLOWED");
         if (!hostStore_.deleteBan(hub.id, fp, userId)) return fail("SERVER_ERROR");
         out->admin = true;
-        out->audits.emplace_back(auditActor, model::audit::PlexusHubUnban, details);
+        out->audits.emplace_back(auditActor, model::AuditAction::PlexusHubUnban, details);
         return;
     }
     fail("INVALID_FORMAT");

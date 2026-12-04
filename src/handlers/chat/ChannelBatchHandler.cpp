@@ -579,7 +579,10 @@ void ChannelBatchHandler::handleChannelUpdates(ClientRequest& r) {
     // What was checked, not what was sent.
     bool success = ctx.messageController.applyChannelBatch(canonical, tempToReal, errorReason, &applied);
     // Whatever took effect, the part before a failure included.
-    for (const model::AuditEntry& e : applied) recordAudit(ctx, actorId, e.action, e.targetKind, e.targetId, e.details);
+    for (model::AuditEntry& e : applied) {
+        e.actorId = actorId;
+        recordAudit(ctx, std::move(e));
+    }
 
     if (success) {
         QJsonObject mappings;
@@ -659,7 +662,7 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
             const QString result = ctx.roles.setSlowMode(c.channel, c.seconds);
             if (!result.isEmpty()) return r.fail(result);
             if (before != c.seconds)
-                recordAudit(ctx, actorId, audit::ChannelSlowMode, AuditTarget::Channel, c.channel,
+                recordAudit(ctx, actorId, AuditAction::ChannelSlowMode, AuditTarget::Channel, c.channel,
                             { {"name", name}, {"from", before}, {"to", c.seconds} });
             continue;
         }
@@ -670,7 +673,7 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
             const QString result = ctx.roles.setLock(c.channel, false, 0, actorId, {});
             if (!result.isEmpty()) return r.fail(result);
             ctx.services.scheduler.cancel(key);
-            if (wasLocked) recordAudit(ctx, actorId, audit::ChannelUnlock, AuditTarget::Channel, c.channel, { {"name", name} });
+            if (wasLocked) recordAudit(ctx, actorId, AuditAction::ChannelUnlock, AuditTarget::Channel, c.channel, { {"name", name} });
             continue;
         }
 
@@ -686,7 +689,7 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
             const auto def = ctx.roles.role(role);
             exempt.append(QJsonObject{ {"id", QString::number(role)}, {"name", def ? def->name : QString()} });
         }
-        recordAudit(ctx, actorId, audit::ChannelLock, AuditTarget::Channel, c.channel,
+        recordAudit(ctx, actorId, AuditAction::ChannelLock, AuditTarget::Channel, c.channel,
                     { {"name", name}, {"minutes", c.minutes}, {"until", QString::number(until)}, {"exempt", exempt} });
     }
 

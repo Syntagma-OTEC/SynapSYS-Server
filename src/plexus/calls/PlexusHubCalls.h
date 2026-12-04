@@ -51,6 +51,7 @@
 
 #pragma once
 
+#include "src/model/AuditEntry.h"
 #include "src/rules/plexus/PlexusHubCallRules.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/services/RateLimiter.h"
@@ -100,7 +101,7 @@ namespace synapsys::services {
             std::function<int(const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload)> toAccounts;
 
             /** @brief Records an audit entry as @p actor (model::kAuditConsole for the server itself). */
-            std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> audit;
+            std::function<void(uint64_t actor, model::AuditAction action, const QJsonObject& details)> audit;
         };
 
         /** @brief Answers the client that asked: called exactly once, on any thread, with the payload's status and fields. */

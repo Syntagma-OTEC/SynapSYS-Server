@@ -244,7 +244,7 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
     }
 
     // Somebody else's album, changed by a manager: on the record. The name is sealed, so the record has its id.
-    auto record = [&](const QString& action) {
+    auto record = [&](model::AuditAction action) {
         if (maker) return;
         recordAudit(ctx, r.userId, action, AuditTarget::Channel, album->channelId,
                     { {"name", ctx.messageController.itemName(album->channelId, false)}, {"albumId", QString::number(albumId)},
@@ -254,7 +254,7 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
     if (op == QLatin1String("delete")) {
         if (const QString error = ctx.mediaAlbums->remove(albumId); !error.isEmpty()) return r.fail(error);
         ctx.messageController.attachments().removeForAlbums({ albumId });
-        record(audit::MessageAlbumDelete);
+        record(AuditAction::MessageAlbumDelete);
         return done(album->channelId, true);
     }
 
@@ -356,7 +356,7 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
     }
     // The cover's own file it had before, let go of.
     if (!replaced.isEmpty() && replaced != bound) ctx.messageController.attachments().remove(replaced);
-    record(audit::MessageAlbumEdit);
+    record(AuditAction::MessageAlbumEdit);
     done(album->channelId, false);
 }
 

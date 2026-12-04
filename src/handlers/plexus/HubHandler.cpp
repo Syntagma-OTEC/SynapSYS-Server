@@ -585,7 +585,7 @@ services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx) {
     };
     host.hubsChanged = [&ctx] { sendToSignedIn(ctx, MAGIC_HUB_CHANGED, false); };
     host.adminChanged = [&ctx] { sendToSignedIn(ctx, MAGIC_HUB_ADMIN_CHANGED, true); };
-    host.audit = [&ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
+    host.audit = [&ctx](uint64_t actor, model::AuditAction action, const QJsonObject& details) {
         recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
     };
     // The operator's blocks of people on other servers: a ban in every hub hosted here, hidden from this server's members.

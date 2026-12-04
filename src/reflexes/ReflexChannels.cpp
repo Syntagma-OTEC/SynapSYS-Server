@@ -259,11 +259,11 @@ namespace synapsys::controller {
         std::vector<AuditEntry> applied;
         const bool ok = ctx_.messageController.applyChannelBatch(ops, mappings, error, &applied);
         const uint64_t channel = mappings.value(key, 0);
-        for (const AuditEntry& e : applied) {
-            QJsonObject details = e.details;
-            details["reflex"] = r.reflexJson;
-            if (e.action == audit::ChannelCreate) details["for"] = QJsonObject{ {"id", QString::number(member)} };
-            recordAudit(ctx_, r.saver, e.action, e.targetKind, e.targetId, details);
+        for (AuditEntry& e : applied) {
+            e.actorId = r.saver;
+            e.details["reflex"] = r.reflexJson;
+            if (e.action == auditKey(AuditAction::ChannelCreate)) e.details["for"] = QJsonObject{ {"id", QString::number(member)} };
+            recordAudit(ctx_, std::move(e));
         }
         if (!ok || channel == 0) {
             // Never left open to everyone: what was made is taken back.
@@ -273,7 +273,11 @@ namespace synapsys::controller {
                 QString ignoredError;
                 ctx_.messageController.applyChannelBatch(QJsonArray{ QJsonObject{ {"type", "delete_channel"}, {"id", QString::number(channel)} } },
                                                          ignored, ignoredError, &undone);
-                for (const AuditEntry& e : undone) recordAudit(ctx_, r.saver, e.action, e.targetKind, e.targetId, QJsonObject{ {"reflex", r.reflexJson} });
+                for (AuditEntry& e : undone) {
+                    e.actorId = r.saver;
+                    e.details = QJsonObject{ {"reflex", r.reflexJson} };
+                    recordAudit(ctx_, std::move(e));
+                }
             }
             ctx_.messageController.broadcastChannelStructure();
             return failRun(r, QStringLiteral("CREATE_FAILED"), QJsonObject{ {"error", error} });
@@ -341,12 +345,12 @@ namespace synapsys::controller {
         std::vector<AuditEntry> applied;
         const bool ok = ctx_.messageController.applyChannelBatch(
             QJsonArray{ QJsonObject{ {"type", "delete_channel"}, {"id", QString::number(made.channel)} } }, mappings, error, &applied);
-        for (const AuditEntry& e : applied) {
-            QJsonObject details = e.details;
-            details["reflex"] = reflex;
-            details["reason"] = why;
-            if (made.member != 0) details["for"] = QJsonObject{ {"id", QString::number(made.member)} };
-            recordAudit(ctx_, actorId, e.action, e.targetKind, e.targetId, details);
+        for (AuditEntry& e : applied) {
+            e.actorId = actorId;
+            e.details["reflex"] = reflex;
+            e.details["reason"] = why;
+            if (made.member != 0) e.details["for"] = QJsonObject{ {"id", QString::number(made.member)} };
+            recordAudit(ctx_, std::move(e));
         }
         ctx_.messageController.broadcastChannelStructure();
         return ok;
@@ -371,7 +375,7 @@ namespace synapsys::controller {
         // For good: the reflex loses every right to it, and its permissions are edited like any channel's.
         ctx_.messageController.reflexStore().removeReflexRow(Rows::Made, channelId);
         ctx_.messageController.setReflexChannel(channelId, 0);
-        recordAudit(ctx_, actorId, audit::ChannelTakeOver, AuditTarget::Channel, channelId,
+        recordAudit(ctx_, actorId, AuditAction::ChannelTakeOver, AuditTarget::Channel, channelId,
                     QJsonObject{ {"name", ctx_.messageController.itemName(channelId, false)}, {"reflex", reflexDetail(made->reflex, name)} });
         ctx_.messageController.broadcastChannelStructure();
         return {};

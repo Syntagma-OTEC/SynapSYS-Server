@@ -22,7 +22,7 @@ std::optional<CheckedActor> MemberActions::authorize(Actor actor, uint64_t targe
     return CheckedActor(actor);
 }
 
-void MemberActions::audit(const CheckedActor& by, const QString& action, uint64_t targetId, const QJsonObject& details) {
+void MemberActions::audit(const CheckedActor& by, model::AuditAction action, uint64_t targetId, const QJsonObject& details) {
     controller::recordAudit(ctx_, by.actor.isConsole ? model::kAuditConsole : by.actor.userId, action, model::AuditTarget::User, targetId,
                 details);
 }
@@ -54,7 +54,7 @@ std::optional<int> MemberActions::ban(const CheckedActor& by, const model::User&
     if (!ctx_.userDatabase.deactivateUser(target.userId())) return std::nullopt;
 
     depart(departure(userId, false), QStringLiteral("banned"), false, false);
-    audit(by, model::audit::MemberBan, userId);
+    audit(by, model::AuditAction::MemberBan, userId);
     if (ctx_.reflexes) ctx_.reflexes->memberLeft(userId, target.username(), target.displayName(), true, true);
 
     // Every session: a ban that leaves one of them signed in is not a ban.
@@ -67,14 +67,14 @@ bool MemberActions::unban(const CheckedActor& by, const model::User& target) {
     const auto userId = static_cast<uint64_t>(target.userId());
     if (!ctx_.userDatabase.reactivateUser(target.userId())) return false;
 
-    audit(by, model::audit::MemberUnban, userId);
+    audit(by, model::AuditAction::MemberUnban, userId);
     if (ctx_.reflexes) ctx_.reflexes->memberUnbanned(userId);
     if (ctx_.presence) ctx_.presence->refreshUserList();
     return true;
 }
 
 int MemberActions::kick(const CheckedActor& by, uint64_t targetId) {
-    audit(by, model::audit::MemberKick, targetId);
+    audit(by, model::AuditAction::MemberKick, targetId);
     const int ended = controller::disconnectUserSessions(ctx_, targetId, QStringLiteral("KICKED_BY_ADMIN"));
     if (ctx_.presence) ctx_.presence->refreshUserList();
     return ended;
@@ -88,7 +88,7 @@ QString MemberActions::changeRole(const CheckedActor& by, uint64_t targetId, qui
     const auto role = ctx_.roles.role(roleId);
     QJsonObject details{ {"role", QJsonObject{ {"id", QString::number(roleId)}, {"name", role ? role->name : QString()} }} };
     if (!reflex.isEmpty()) details["reflex"] = reflex;
-    audit(by, give ? model::audit::MemberRoleAdd : model::audit::MemberRoleRemove, targetId, details);
+    audit(by, give ? model::AuditAction::MemberRoleAdd : model::AuditAction::MemberRoleRemove, targetId, details);
 
     // What reflexes wait for is a role changed by a person: nothing a reflex does sets one off.
     if (reflex.isEmpty() && ctx_.reflexes) ctx_.reflexes->roleChanged(targetId, roleId, give);
@@ -115,7 +115,7 @@ QString MemberActions::setOwner(const CheckedActor& by, const model::User& targe
     if (previous != 0) controller::syncRolesToLiveClients(ctx_, previous);
     controller::syncRolesToLiveClients(ctx_, userId);
     controller::RoleHandler::announceRoleChange(ctx_);
-    audit(by, model::audit::MemberOwner, userId);
+    audit(by, model::AuditAction::MemberOwner, userId);
     return {};
 }
 
@@ -179,8 +179,8 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
     // That an account went by its own hand is told by and to whom only if it let its traces stay; reflexes likewise.
     const bool self = !by.actor.isConsole && by.actor.userId == userId;
     const bool named = !options.removeMetadata;
-    if (self) controller::recordAudit(ctx_, named ? userId : 0, model::audit::MemberSelfDelete, model::AuditTarget::User, named ? userId : 0);
-    else audit(by, model::audit::MemberDelete, userId);
+    if (self) controller::recordAudit(ctx_, named ? userId : 0, model::AuditAction::MemberSelfDelete, model::AuditTarget::User, named ? userId : 0);
+    else audit(by, model::AuditAction::MemberDelete, userId);
     if (ctx_.reflexes) ctx_.reflexes->memberLeft(userId, target.username(), target.displayName(), named, false);
     if (ctx_.presence) ctx_.presence->refreshUserList();
     return true;

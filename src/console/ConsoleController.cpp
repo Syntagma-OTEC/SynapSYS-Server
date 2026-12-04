@@ -944,7 +944,7 @@ void ConsoleController::endSteps() {
                 log(ok ? std::string("[INFO] Accepted: the anchor holds what the databases hold now.")
                        : "[WARN] [INTEGRITY] Not accepted: " + why.toStdString());
                 if (ok)
-                    recordAudit(ctx_, model::kAuditConsole, model::audit::SettingsIntegrityAccept, model::AuditTarget::None, 0,
+                    recordAudit(ctx_, model::kAuditConsole, model::AuditAction::SettingsIntegrityAccept, model::AuditTarget::None, 0,
                                 { {"part", what == QLatin1String("all") ? QStringLiteral("everything") : what} });
             } catch (const std::exception& e) {
                 log(std::string("[WARN] [INTEGRITY] Accepting failed: ") + e.what());
@@ -1838,7 +1838,7 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
     // Ends every session and every remembered login, so nothing signed in
     // with the old password stays.
     const int n = disconnectUserSessions(ctx_, userId, "KICKED_BY_ADMIN");
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberForcePassword, model::AuditTarget::User, userId);
+    recordAudit(ctx_, model::kAuditConsole, model::AuditAction::MemberForcePassword, model::AuditTarget::User, userId);
     if (recoverable) {
         log("[INFO] The password of " + u.username().toStdString() + " is revoked (" + std::to_string(n)
             + " session(s) ended). Tell them to sign in with their recovery phrase or a backup code.");
@@ -2305,7 +2305,7 @@ void ConsoleController::generateInvite(const QStringList& args) {
         log("[ERR] " + std::to_string(InviteCodeService::kMaxLive) + " codes are already waiting; revoke some first");
         return;
     }
-    recordAudit(ctx_, model::kAuditConsole, model::audit::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
+    recordAudit(ctx_, model::kAuditConsole, model::AuditAction::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
 
     // On the screen for the operator to hand out, never in the log file:
     // a code is a way in for whoever reads it first.
@@ -2345,7 +2345,7 @@ void ConsoleController::revokeInvite(const QStringList& args) {
         return;
     }
 
-    recordAudit(ctx_, model::kAuditConsole, model::audit::InviteRevoke, model::AuditTarget::Invite, 0);
+    recordAudit(ctx_, model::kAuditConsole, model::AuditAction::InviteRevoke, model::AuditTarget::Invite, 0);
     log("[INFO] Revoked an invite code");
     logSensitive("[INFO] Revoked invite code " + code.toStdString());
     broadcastInvites(ctx_);

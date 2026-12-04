@@ -195,7 +195,7 @@ void SchedulingHandler::handleCreate(ClientRequest& r) {
 
     // Somebody else's, still open, ended by whoever manages events, is something to account for.
     if (replaced && replaced->createdBy != r.userId && replaced->open(now))
-        recordAudit(ctx, r.userId, audit::EventPollReplace, AuditTarget::Channel, channel,
+        recordAudit(ctx, r.userId, AuditAction::EventPollReplace, AuditTarget::Channel, channel,
                     { {"name", ctx.messageController.itemName(channel, false)} });
 }
 
@@ -242,7 +242,7 @@ void SchedulingHandler::handleClose(ClientRequest& r) {
     ctx.messageController.broadcastScheduling(poll.channelId, QStringLiteral("poll"), QJsonObject{ {"poll", poll.toJson()} });
 
     if (poll.createdBy != r.userId)
-        recordAudit(ctx, r.userId, audit::EventPollClose, AuditTarget::Channel, poll.channelId,
+        recordAudit(ctx, r.userId, AuditAction::EventPollClose, AuditTarget::Channel, poll.channelId,
                     { {"name", ctx.messageController.itemName(poll.channelId, false)} });
 }
 

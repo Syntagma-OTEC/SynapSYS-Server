@@ -79,6 +79,7 @@
 
 #pragma once
 
+#include "src/model/AuditEntry.h"
 #include "src/store/mongo/AttachmentDatabase.h"
 #include "src/rules/plexus/PlexusHubMoveRules.h"
 #include "src/rules/plexus/PlexusHubRules.h"
@@ -141,7 +142,7 @@ namespace synapsys::services {
             std::function<void()> adminChanged;
 
             /** @brief Records an audit entry as @p actor (model::kAuditConsole for the console or the server itself). */
-            std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> audit;
+            std::function<void(uint64_t actor, model::AuditAction action, const QJsonObject& details)> audit;
 
             /** @brief Whether this server's operator blocked person @p userId of the server with raw fingerprint @p fingerprint. */
             std::function<bool(const QByteArray& fingerprint, uint64_t userId)> operatorBlocked;
@@ -648,7 +649,7 @@ namespace synapsys::services {
             std::vector<QJsonObject> hubEvents;          ///< role, out, channels: as they go (hub and hostFp added).
             plexushub::HostStore::Removal removal;       ///< A ban's removePosts: one remove event each for those shown.
             std::vector<Out> outs;
-            std::vector<std::tuple<uint64_t, QString, QJsonObject>> audits;   ///< (actor, action, details), recorded once applied.
+            std::vector<std::tuple<uint64_t, model::AuditAction, QJsonObject>> audits;   ///< (actor, action, details), recorded once applied.
             std::vector<QString> callsEnded;   ///< Channels whose call ends (removed, or another type): told to the calls in publish().
             bool info = false;       ///< Counts or channels changed: hub/info.
             bool admin = false;      ///< Roles or bans changed: HUB_ADMIN_CHANGED.
@@ -857,7 +858,7 @@ namespace synapsys::services {
         /** @brief Sends a live request and keeps it waiting; @p reply gets HOST_OFFLINE when it cannot go. */
         void ask(const Route& route, Pending pending, QJsonObject frame);
 
-        void audit(uint64_t actor, const QString& action, const QJsonObject& details);
+        void audit(uint64_t actor, model::AuditAction action, const QJsonObject& details);
         void hubsChanged();
         void adminChanged();
 

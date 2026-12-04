@@ -366,7 +366,7 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
         peersChanged_ = true;
     }
 
-    audit(actor, model::audit::PlexusLinkAdd, { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)} });
+    audit(actor, model::AuditAction::PlexusLinkAdd, { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)} });
     wake();
     return {};
 }
@@ -416,7 +416,7 @@ QString PlexusLinks::removeLocked(const QString& aliasText, uint64_t actor, quin
     // Its conversations, heads and mailbox rows went with its row (cascade); the caller tells the DM side, outside the lock.
     *droppedId = link->row.id;
 
-    audit(actor, model::audit::PlexusLinkRemove, { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
+    audit(actor, model::AuditAction::PlexusLinkRemove, { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
     wake();
     return {};
 }
@@ -461,7 +461,7 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
     const bool saved = saveRow(link);
     QJsonObject details{ {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} };
     if (!saved) details.insert(QStringLiteral("savePending"), true);
-    audit(actor, paused ? model::audit::PlexusLinkPause : model::audit::PlexusLinkResume, details);
+    audit(actor, paused ? model::AuditAction::PlexusLinkPause : model::AuditAction::PlexusLinkResume, details);
     if (!saved) qWarning().noquote() << "plexus: link" << alias << "is" << (paused ? "paused" : "resumed") << "but not saved yet; it is tried again";
     wake();
     return {};
@@ -581,10 +581,10 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
     }
 
     if (keep)
-        audit(actor, model::audit::PlexusLinkKeyKept,
+        audit(actor, model::AuditAction::PlexusLinkKeyKept,
               { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)}, {"presented", formatFingerprint(presented)} });
     else
-        audit(actor, model::audit::PlexusLinkApprove,
+        audit(actor, model::AuditAction::PlexusLinkApprove,
               { {"alias", alias}, {"from", formatFingerprint(before)}, {"fingerprint", formatFingerprint(*fingerprint)} });
     wake();
     return {};
@@ -673,7 +673,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
 
     QJsonObject details{ {"fingerprint", formatFingerprint(*fingerprint)} };
     if (!alias.isEmpty()) details.insert(QStringLiteral("alias"), alias);
-    audit(actor, blocked ? model::audit::PlexusServerBlock : model::audit::PlexusServerUnblock, details);
+    audit(actor, blocked ? model::AuditAction::PlexusServerBlock : model::AuditAction::PlexusServerUnblock, details);
     wake();
     return {};
 }
@@ -1740,7 +1740,7 @@ void PlexusLinks::takeHeldMedia() {
 void PlexusLinks::auditMedia(const QString& alias, const QByteArray& fingerprint, const plexuscall::Media& media, const QStringList& refused) {
     // A server's media addresses are its operator's to see, never a person's: written as announced, with those
     // the relay does not take because no connection of the link came from or went to them.
-    audit(model::kAuditConsole, model::audit::PlexusMediaChanged,
+    audit(model::kAuditConsole, model::AuditAction::PlexusMediaChanged,
           { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"host", media.host}, {"relay", media.relay},
             {"ips", QJsonArray::fromStringList(media.ips)}, {"refused", QJsonArray::fromStringList(refused)} });
 }
@@ -1814,7 +1814,7 @@ void PlexusLinks::strike(const std::shared_ptr<Link>& link, const char* why) {
     linkCut(link->row.id);
     qWarning().noquote() << "plexus: link" << alias << "paused automatically after" << kStrikesToPause
                          << "strikes in ten minutes:" << why << "- resume it by hand";
-    audit(model::kAuditConsole, model::audit::PlexusLinkAutoPause,
+    audit(model::kAuditConsole, model::AuditAction::PlexusLinkAutoPause,
           { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"strikes", kStrikesToPause} });
     wake();
 }
@@ -1917,7 +1917,7 @@ void PlexusLinks::finishDial(quint64 linkId, DialOutcome outcome) {
         qWarning().noquote() << "plexus: link" << alias << "presented another key:" << formatFingerprint(outcome.presentedFingerprint)
                              << "instead of" << formatFingerprint(pinned)
                              << "- cut off until approved (/plexus approve" << alias << "<fingerprint>)";
-        audit(model::kAuditConsole, model::audit::PlexusLinkKeyChanged,
+        audit(model::kAuditConsole, model::AuditAction::PlexusLinkKeyChanged,
               { {"alias", alias}, {"fingerprint", formatFingerprint(pinned)}, {"presented", formatFingerprint(outcome.presentedFingerprint)} });
     }
     wake();
@@ -2384,7 +2384,7 @@ std::shared_ptr<PlexusLinks::Link> PlexusLinks::byFingerprint(const QByteArray& 
     return nullptr;
 }
 
-void PlexusLinks::audit(uint64_t actor, const QString& action, const QJsonObject& details) {
+void PlexusLinks::audit(uint64_t actor, model::AuditAction action, const QJsonObject& details) {
     if (audit_) audit_(actor, action, details);
 }
 
