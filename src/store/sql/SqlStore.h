@@ -8,6 +8,7 @@
 #include "src/store/sql/Transaction.h"
 
 #include <exception>
+#include <utility>
 
 namespace synapsys::services {
 
@@ -46,8 +47,13 @@ namespace synapsys::services {
 
         bool exec(QSqlQuery& q, const char* what) const { return sql::exec(q, log_, what); }
 
-        /** @brief Reads @p table's sealed columns, @p rest after the FROM, for a store's start. @throws std::runtime_error */
-        void selectAll(QSqlQuery& q, const QString& table, const QString& rest = {}) const;
+        /** @brief Calls @p row for each row of @p table (@p rest after the FROM) that keeps its seal. @throws std::runtime_error */
+        template <typename Row>
+        void forEachSealed(QSqlDatabase& db, const QString& table, const QString& rest, Row row) const {
+            QSqlQuery q(db);
+            select(q, table, rest);
+            while (nextSealed(q, table)) row(std::as_const(q));
+        }
 
         /** @brief Prepares @p text, binds @p binds and runs it, logged as exec() is. */
         bool run(QSqlQuery& q, const QString& text, const QVariantMap& binds, const char* what) const {
@@ -62,6 +68,9 @@ namespace synapsys::services {
         ConnectionPool::ConnectionGuard acquire() { return pool_.acquire(); }
 
     private:
+        void select(QSqlQuery& q, const QString& table, const QString& rest) const;
+        static bool nextSealed(QSqlQuery& q, const QString& table);
+
         ConnectionPool& pool_;
         const char* log_;
         bool reportFailedBody_;

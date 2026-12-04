@@ -16,15 +16,13 @@ namespace {
 
 InvitePause::InvitePause(UserDatabase& db) : SqlStore(db.pool(), "invite pause:") {
     auto guard = acquire();
-    QSqlQuery q(guard.db());
-    selectAll(q, QStringLiteral("invite_pause"), QStringLiteral("WHERE id = 1"));
 
     // A row without the server's seal counts as no pause at all.
-    if (q.next() && rowseal::verify(QStringLiteral("invite_pause"), q.record())) {
+    forEachSealed(guard.db(), QStringLiteral("invite_pause"), QStringLiteral("WHERE id = 1"), [this](const QSqlQuery& q) {
         state_.untilMs = q.value("until_ms").toLongLong();
         state_.indefinite = q.value("indefinite").toBool();
         state_.by      = q.value("paused_by").toULongLong();
-    }
+    });
 }
 
 InvitePause::State InvitePause::state() const {

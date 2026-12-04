@@ -5,7 +5,6 @@
 #include "src/utils/Clock.h"
 
 #include <QDateTime>
-#include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
 #include <algorithm>
@@ -13,23 +12,45 @@
 #include <stdexcept>
 
 using synapsys::services::RoleService;
+using synapsys::services::Transaction;
+using synapsys::services::sql::u64;
 using namespace synapsys::model;
 namespace rowseal = synapsys::services::rowseal;
 
 namespace {
-    QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
-
     using synapsys::utils::nowMs;
-
-    /** @brief A SELECT of every column the seal of @p table covers, for rows then given to rowseal::verify(). */
-    QString sealedSelect(const QString& table, const QString& rest = QString()) {
-        QString sql = QStringLiteral("SELECT %1 FROM %2").arg(rowseal::selectList(table), table);
-        if (!rest.isEmpty()) sql += QLatin1Char(' ') + rest;
-        return sql;
-    }
 
     /** @brief The binds that name one role's row. */
     QVariantMap roleKey(quint64 id) { return { { QStringLiteral(":id"), u64(id) } }; }
+
+    /** @brief The binds that name one holder's row of user_roles. */
+    QVariantMap holderKey(uint64_t userId, quint64 roleId) { return { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(roleId) } }; }
+
+    /** @brief Writes and seals a new role's row. */
+    bool insertRole(Transaction& tx, const RoleDef& r) {
+        QSqlQuery q(tx.db());
+        q.prepare(QStringLiteral(
+            "INSERT INTO roles (role_id, name, color, position, permissions, hoist, mentionable, is_divider) "
+            "VALUES (:id, :name, :color, :position, :perms, :hoist, :mentionable, :divider)"));
+        q.bindValue(":id", u64(r.id));
+        q.bindValue(":name", r.name);
+        q.bindValue(":color", r.color);
+        q.bindValue(":position", r.position);
+        q.bindValue(":perms", u64(r.permissions));
+        q.bindValue(":hoist", r.hoist ? 1 : 0);
+        q.bindValue(":mentionable", r.mentionable ? 1 : 0);
+        q.bindValue(":divider", r.divider ? 1 : 0);
+        return tx.exec(q) && rowseal::reseal(tx.db(), QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(r.id));
+    }
+
+    /** @brief Gives @p roleId to @p userId; the row is its key alone, so sealing one already there says nothing new. */
+    bool giveRole(Transaction& tx, uint64_t userId, quint64 roleId) {
+        QSqlQuery q(tx.db());
+        q.prepare(QStringLiteral("INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
+        q.bindValue(":u", u64(userId));
+        q.bindValue(":r", u64(roleId));
+        return tx.exec(q) && rowseal::reseal(tx.db(), QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"), holderKey(userId, roleId));
+    }
 
     /** @brief A divider as it is kept: its name and place, and nothing it could give. */
     RoleDef asDivider(RoleDef r) {
@@ -68,7 +89,7 @@ bool RoleService::nameTakenBy(quint64 exceptId, const QString& name) const {
     return false;
 }
 
-RoleService::RoleService(UserDatabase& db) : db_(db) {
+RoleService::RoleService(UserDatabase& db) : SqlStore(db.pool(), "RoleService:") {
     WriteLock lock(*this);
     lock.apply([this] { load(); });
 }
@@ -83,18 +104,10 @@ void RoleService::load() {
     moderation_.clear();
     owner_ = 0;
 
-    auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
+    auto guard = acquire();
 
-    // A row without the server's seal is read as not there: a role that fails
-    // does not exist, a holder row that fails is a role the member lacks, an
-    // overwrite that fails grants and denies nothing. The builtins come back
-    // with their defaults below.
-    if (!q.exec(sealedSelect(QStringLiteral("roles"))))
-        throw std::runtime_error("RoleService: cannot read roles: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("roles"), q.record())) continue;
+    // An unsealed row is not there: a failed role does not exist, a failed holder row is a role not held, a failed overwrite grants nothing.
+    forEachSealed(guard.db(), QStringLiteral("roles"), {}, [&](const QSqlQuery& q) {
         RoleDef r;
         r.id          = q.value("role_id").toULongLong();
         r.name        = q.value("name").toString();
@@ -108,73 +121,51 @@ void RoleService::load() {
         if (r.isEveryone()) r.position = kEveryonePosition;
         if (r.isOwner()) { r.position = kOwnerPosition; r.permissions = kAllPermissions; }
         roles_.insert(r.id, r);
-    }
+    });
 
     // The builtins exist whatever the table says, so nothing below has to check.
     if (!roles_.contains(kEveryoneRoleId)) roles_.insert(kEveryoneRoleId, everyoneRole());
     if (!roles_.contains(kOwnerRoleId))    roles_.insert(kOwnerRoleId, ownerRole());
 
-    if (!q.exec(sealedSelect(QStringLiteral("user_roles"))))
-        throw std::runtime_error("RoleService: cannot read user roles: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("user_roles"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("user_roles"), {}, [&](const QSqlQuery& q) {
         const uint64_t user = q.value("user_id").toULongLong();
         const quint64 role = q.value("role_id").toULongLong();
-        if (!roles_.contains(role) || roles_.value(role).divider) continue;
-        if (role == kOwnerRoleId) { owner_ = user; continue; }
+        if (!roles_.contains(role) || roles_.value(role).divider) return;
+        if (role == kOwnerRoleId) { owner_ = user; return; }
         userRoles_[user].append(role);
         holderAddedLocked(role);
-    }
+    });
 
-    if (!q.exec(sealedSelect(QStringLiteral("permission_overwrites"))))
-        throw std::runtime_error("RoleService: cannot read overwrites: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("permission_overwrites"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("permission_overwrites"), {}, [&](const QSqlQuery& q) {
         Overwrite w;
         w.id    = q.value("role_id").toULongLong();
         w.allow = q.value("allow_bits").toULongLong() & kChannelPermissions;
         w.deny  = q.value("deny_bits").toULongLong() & kChannelPermissions & ~w.allow;
         w.required = q.value("required").toInt() != 0 && !w.isEveryone();
-        if (!roles_.contains(w.id) || roles_.value(w.id).divider) continue;
+        if (!roles_.contains(w.id) || roles_.value(w.id).divider) return;
         overwrites_[targetKey(q.value("target_id").toULongLong(), q.value("target_kind").toInt() == 1)].append(w);
-    }
+    });
 
-    if (!q.exec(sealedSelect(QStringLiteral("member_overwrites"))))
-        throw std::runtime_error("RoleService: cannot read member overwrites: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("member_overwrites"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("member_overwrites"), {}, [&](const QSqlQuery& q) {
         Overwrite w;
         w.member = true;
         w.id     = q.value("user_id").toULongLong();
         w.allow  = q.value("allow_bits").toULongLong() & kChannelPermissions;
         w.deny   = q.value("deny_bits").toULongLong() & kChannelPermissions & ~w.allow;
-        if (w.id == 0) continue;
+        if (w.id == 0) return;
         overwrites_[targetKey(q.value("target_id").toULongLong(), q.value("target_kind").toInt() == 1)].append(w);
-    }
+    });
 
-    if (!q.exec(sealedSelect(QStringLiteral("channel_own_permissions"))))
-        throw std::runtime_error("RoleService: cannot read channel sets: " + q.lastError().text().toStdString());
+    forEachSealed(guard.db(), QStringLiteral("channel_own_permissions"), {}, [&](const QSqlQuery& q) {
+        ownSets_.insert(q.value("channel_id").toULongLong());
+    });
 
-    while (q.next())
-        if (rowseal::verify(QStringLiteral("channel_own_permissions"), q.record())) ownSets_.insert(q.value("channel_id").toULongLong());
+    // Time-outs that ended while the server was down are left to the start timers; the clock check ignores them meanwhile.
+    forEachSealed(guard.db(), QStringLiteral("member_timeouts"), {}, [&](const QSqlQuery& q) {
+        timeouts_.insert(q.value("user_id").toULongLong(), q.value("until_ms").toLongLong());
+    });
 
-    // Time-outs that ended while the server was down are left for the
-    // timers set at start to clear; the clock check ignores them meanwhile.
-    if (!q.exec(sealedSelect(QStringLiteral("member_timeouts"))))
-        throw std::runtime_error("RoleService: cannot read time-outs: " + q.lastError().text().toStdString());
-
-    while (q.next())
-        if (rowseal::verify(QStringLiteral("member_timeouts"), q.record()))
-            timeouts_.insert(q.value("user_id").toULongLong(), q.value("until_ms").toLongLong());
-
-    if (!q.exec(sealedSelect(QStringLiteral("channel_moderation"))))
-        throw std::runtime_error("RoleService: cannot read channel moderation: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("channel_moderation"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("channel_moderation"), {}, [&](const QSqlQuery& q) {
         ChannelModeration m;
         const int slow = q.value("slow_seconds").toInt();
         m.slowSeconds = model::isSlowModeChoice(slow) ? slow : 0;
@@ -182,18 +173,14 @@ void RoleService::load() {
         m.lockUntilMs = std::max<qint64>(0, q.value("lock_until_ms").toLongLong());
         m.lockedBy    = q.value("locked_by").toULongLong();
         moderation_.insert(q.value("channel_id").toULongLong(), m);
-    }
+    });
 
-    if (!q.exec(sealedSelect(QStringLiteral("channel_lock_exempt"))))
-        throw std::runtime_error("RoleService: cannot read lock exemptions: " + q.lastError().text().toStdString());
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("channel_lock_exempt"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("channel_lock_exempt"), {}, [&](const QSqlQuery& q) {
         const quint64 role = q.value("role_id").toULongLong();
         auto it = moderation_.find(q.value("channel_id").toULongLong());
-        if (it == moderation_.end() || !roles_.contains(role) || roles_.value(role).divider || role == kEveryoneRoleId) continue;
+        if (it == moderation_.end() || !roles_.contains(role) || roles_.value(role).divider || role == kEveryoneRoleId) return;
         it->exempt.append(role);
-    }
+    });
 
     resortLocked();
     recountMembersLocked();
@@ -446,9 +433,9 @@ QString RoleService::renumberInto(QHash<quint64, RoleDef>& next) {
 
     // All of it or none: next changes only once the commit has.
     if (!moved.isEmpty()) {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("renumbering roles");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         QSqlQuery q(db);
         q.prepare(QStringLiteral("UPDATE roles SET position = :p WHERE role_id = :id"));
@@ -456,16 +443,10 @@ QString RoleService::renumberInto(QHash<quint64, RoleDef>& next) {
             rowseal::Hold hold;
             q.bindValue(":p", position);
             q.bindValue(":id", u64(id));
-            if (!hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(id)) || !q.exec() || !hold.reseal(db)) {
-                qWarning() << "renumbering roles failed:" << q.lastError().text();
-                db.rollback();
+            if (!hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(id)) || !tx.exec(q) || !hold.reseal(db))
                 return QStringLiteral("SERVER_ERROR");
-            }
         }
-        if (!db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     for (int i = 0; i < ordered.size(); ++i) ordered[i]->position = i + 1;
@@ -491,31 +472,8 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     r.selfAssignable = false;   // a choice made on the role once it is there, by someone who sees what it allows
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-
-        QSqlQuery q(db);
-        q.prepare(QStringLiteral(
-            "INSERT INTO roles (role_id, name, color, position, permissions, hoist, mentionable, is_divider) "
-            "VALUES (:id, :name, :color, :position, :perms, :hoist, :mentionable, :divider)"));
-        q.bindValue(":id", u64(r.id));
-        q.bindValue(":name", r.name);
-        q.bindValue(":color", r.color);
-        q.bindValue(":position", r.position);
-        q.bindValue(":perms", u64(r.permissions));
-        q.bindValue(":hoist", r.hoist ? 1 : 0);
-        q.bindValue(":mentionable", r.mentionable ? 1 : 0);
-        q.bindValue(":divider", r.divider ? 1 : 0);
-        if (!q.exec()) {
-            qWarning() << "createRole failed:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
-        if (!rowseal::reseal(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(r.id)) || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        auto tx = transaction("creating a role");
+        if (!tx || !insertRole(tx, r) || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     // Placed on a copy, so no reader sees the new role before it has its place.
@@ -567,14 +525,9 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
 
     QVector<RoleDef> made;
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("creating roles");
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
-        QSqlQuery q(db);
-        q.prepare(QStringLiteral(
-            "INSERT INTO roles (role_id, name, color, position, permissions, hoist, mentionable, is_divider) "
-            "VALUES (:id, :name, :color, :position, :perms, :hoist, :mentionable, :divider)"));
         for (const RoleDef& def : defs) {
             RoleDef r = def.divider ? asDivider(def) : def;
             r.id = generateSnowflake();
@@ -582,27 +535,11 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
             r.permissions &= kAllPermissions;
             r.selfAssignable = false;   // an imported role is never one members may pick until the owner says so
 
-            q.bindValue(":id", u64(r.id));
-            q.bindValue(":name", r.name);
-            q.bindValue(":color", r.color);
-            q.bindValue(":position", r.position);
-            q.bindValue(":perms", u64(r.permissions));
-            q.bindValue(":hoist", r.hoist ? 1 : 0);
-            q.bindValue(":mentionable", r.mentionable ? 1 : 0);
-            q.bindValue(":divider", r.divider ? 1 : 0);
-            if (!q.exec()
-                || !rowseal::reseal(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(r.id))) {
-                qWarning() << "createRoles failed:" << q.lastError().text();
-                db.rollback();
-                return QStringLiteral("SERVER_ERROR");
-            }
+            if (!insertRole(tx, r)) return QStringLiteral("SERVER_ERROR");
             made.append(r);
         }
 
-        if (!db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     QHash<quint64, RoleDef> next = roles_;
@@ -664,16 +601,13 @@ QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
     }
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("updating a role");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         // Its place and kind are not written here, so the row is sealed again only if it held.
         rowseal::Hold hold;
-        if (!hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(r.id))) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(r.id))) return QStringLiteral("SERVER_ERROR");
 
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
@@ -686,15 +620,7 @@ QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
         q.bindValue(":mentionable", r.mentionable ? 1 : 0);
         q.bindValue(":pick", r.selfAssignable ? 1 : 0);
         q.bindValue(":id", u64(r.id));
-        if (!q.exec()) {
-            qWarning() << "updateRole failed:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
-        if (!hold.reseal(db) || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!tx.exec(q) || !hold.reseal(db) || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     lock.apply([&] {
@@ -712,14 +638,9 @@ QString RoleService::deleteRole(quint64 id) {
 
     {
         // Assignments and overwrites go with it through the foreign keys; deleteRows tells the anchor of those too.
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-        if (!rowseal::deleteRows(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(id)) || !db.commit()) {
-            qWarning() << "deleteRole failed";
-            db.rollback();
+        auto tx = transaction("deleting a role");
+        if (!tx || !rowseal::deleteRows(tx.db(), QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(id)) || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     QHash<quint64, RoleDef> next = roles_;
@@ -757,9 +678,9 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
     if (name != it->name && nameTakenBy(id, name)) return QStringLiteral("NAME_TAKEN");
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("turning a role into a divider");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         rowseal::Hold hold;
 
@@ -771,29 +692,18 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
         turn.bindValue(":id", u64(id));
 
         if (!hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(id))
-            || !turn.exec() || !rowseal::deleteRows(db, QStringLiteral("user_roles"), QStringLiteral("role_id = :id"), roleKey(id))
-            || !hold.reseal(db) || !db.commit()) {
-            qWarning() << "toDivider failed:" << turn.lastError().text();
-            db.rollback();
+            || !tx.exec(turn) || !rowseal::deleteRows(db, QStringLiteral("user_roles"), QStringLiteral("role_id = :id"), roleKey(id))
+            || !hold.reseal(db) || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     RoleDef r = asDivider(*it);
     r.name = name;
 
-    // A divider leaves no channel open to anyone; its rows go with the
-    // memory, and are skipped by the next load if this delete fails.
+    // A divider leaves no channel open to anyone; its rows go with the memory, and the next load skips them if this fails.
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        const bool cleared = db.transaction()
-                             && rowseal::deleteRows(db, QStringLiteral("channel_lock_exempt"), QStringLiteral("role_id = :id"), roleKey(id))
-                             && db.commit();
-        if (!cleared) {
-            db.rollback();
-            qWarning() << "toDivider: lock exemptions not cleared";
-        }
+        auto tx = transaction("clearing a divider's lock exemptions");
+        if (tx && rowseal::deleteRows(tx.db(), QStringLiteral("channel_lock_exempt"), QStringLiteral("role_id = :id"), roleKey(id))) tx.commit();
     }
 
     lock.apply([&] {
@@ -854,26 +764,8 @@ QString RoleService::assign(uint64_t userId, quint64 roleId, std::optional<uint6
     if (userRoles_.value(userId).contains(roleId)) return {};
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-
-        // The row is its key alone: sealing one that was already there says nothing it did not.
-        QSqlQuery q(db);
-        q.prepare(QStringLiteral("INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
-        q.bindValue(":u", u64(userId));
-        q.bindValue(":r", u64(roleId));
-        if (!q.exec()) {
-            qWarning() << "assign role failed:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
-        if (!rowseal::reseal(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"),
-                             { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(roleId) } })
-            || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        auto tx = transaction("giving a role");
+        if (!tx || !giveRole(tx, userId, roleId) || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     lock.apply([&] {
@@ -896,16 +788,10 @@ QString RoleService::unassign(uint64_t userId, quint64 roleId, std::optional<uin
     if (it->divider) return QStringLiteral("DIVIDER");
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-        if (!rowseal::deleteRows(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"),
-                                 { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(roleId) } })
-            || !db.commit()) {
-            qWarning() << "unassign role failed";
-            db.rollback();
+        auto tx = transaction("taking a role");
+        if (!tx || !rowseal::deleteRows(tx.db(), QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"), holderKey(userId, roleId))
+            || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     lock.apply([&] {
@@ -942,28 +828,13 @@ QString RoleService::swapRoles(uint64_t userId, const QVector<quint64>& drop, st
     if (taking.isEmpty() && !giving) return {};
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("swapping roles");
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
-        QSqlQuery q(db);
         bool ok = true;
         for (quint64 roleId : std::as_const(taking))
-            ok = ok && rowseal::deleteRows(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"),
-                                           { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(roleId) } });
-        if (ok && giving) {
-            q.prepare(QStringLiteral("INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
-            q.bindValue(":u", u64(userId));
-            q.bindValue(":r", u64(*add));
-            ok = q.exec()
-              && rowseal::reseal(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"),
-                                 { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(*add) } });
-        }
-        if (!ok || !db.commit()) {
-            qWarning() << "swap roles failed:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+            ok = ok && rowseal::deleteRows(tx.db(), QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"), holderKey(userId, roleId));
+        if (!ok || (giving && !giveRole(tx, userId, *add)) || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     lock.apply([&] {
@@ -982,9 +853,9 @@ QString RoleService::swapRoles(uint64_t userId, const QVector<quint64>& drop, st
 QString RoleService::setOwner(uint64_t userId) {
     WriteLock lock(*this);
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("setting the owner");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         QSqlQuery set(db);
         set.prepare(QStringLiteral("INSERT INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
@@ -992,21 +863,17 @@ QString RoleService::setOwner(uint64_t userId) {
         set.bindValue(":r", u64(kOwnerRoleId));
 
         if (!rowseal::deleteRows(db, QStringLiteral("user_roles"), QStringLiteral("role_id = :r"), { { QStringLiteral(":r"), u64(kOwnerRoleId) } })
-            || !set.exec()
-            || !rowseal::reseal(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"),
-                                { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":r"), u64(kOwnerRoleId) } })
-            || !db.commit()) {
-            qWarning() << "setOwner failed:" << set.lastError().text();
-            db.rollback();
+            || !tx.exec(set)
+            || !rowseal::reseal(db, QStringLiteral("user_roles"), QStringLiteral("user_id = :u AND role_id = :r"), holderKey(userId, kOwnerRoleId))
+            || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     lock.apply([&] { owner_ = userId; });
     return {};
 }
 
-bool RoleService::writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const Overwrite& entry) {
+bool RoleService::writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const Overwrite& entry) const {
     const QString table = entry.member ? QStringLiteral("member_overwrites") : QStringLiteral("permission_overwrites");
     const QString subject = entry.member ? QStringLiteral("user_id") : QStringLiteral("role_id");
 
@@ -1028,35 +895,23 @@ bool RoleService::writeEntry(QSqlDatabase& db, uint64_t targetId, bool category,
     q.bindValue(":k", category ? 1 : 0);
     q.bindValue(":s", u64(entry.id));
 
-    if (!q.exec()) {
-        qWarning() << "Writing an overwrite failed:" << q.lastError().text();
-        return false;
-    }
-
     // Every sealed column is written above: the row is the server's whole, whatever was there.
-    return rowseal::reseal(db, table, where, key);
+    return exec(q, "writing an overwrite") && rowseal::reseal(db, table, where, key);
 }
 
 bool RoleService::writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t categoryId) {
     // Whatever a synced channel had left behind goes first: the copy is all it holds.
-    for (const QString& table : { QStringLiteral("permission_overwrites"), QStringLiteral("member_overwrites") }) {
-        if (!rowseal::deleteRows(db, table, QStringLiteral("target_id = :t AND target_kind = 0"), { { QStringLiteral(":t"), u64(channelId) } })) {
-            qWarning() << "Copying a category's set failed";
-            return false;
-        }
-    }
+    for (const QString& table : { QStringLiteral("permission_overwrites"), QStringLiteral("member_overwrites") })
+        if (!rowseal::deleteRows(db, table, QStringLiteral("target_id = :t AND target_kind = 0"), { { QStringLiteral(":t"), u64(channelId) } })) return false;
 
-    // A row already there is one the load did not take, so one that failed its
-    // seal: written over whole, every sealed column, so the seal covers only what the server said.
+    // A row already there failed its seal at load: written over whole, so the seal covers only what the server said.
     const QVariantMap byChannel{ { QStringLiteral(":c"), u64(channelId) } };
     QSqlQuery own(db);
     own.prepare(QStringLiteral("INSERT INTO channel_own_permissions (channel_id, pending_fold) VALUES (:c, 0) "
                                "ON DUPLICATE KEY UPDATE pending_fold = 0"));
     own.bindValue(":c", u64(channelId));
-    if (!own.exec() || !rowseal::reseal(db, QStringLiteral("channel_own_permissions"), QStringLiteral("channel_id = :c"), byChannel)) {
-        qWarning() << "Copying a category's set failed:" << own.lastError().text();
+    if (!exec(own, "copying a category's set") || !rowseal::reseal(db, QStringLiteral("channel_own_permissions"), QStringLiteral("channel_id = :c"), byChannel))
         return false;
-    }
 
     for (const Overwrite& w : overwrites_.value(targetKey(categoryId, true)))
         if (!writeEntry(db, channelId, false, w)) return false;
@@ -1102,9 +957,9 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
     const bool dropPick = !w.member && roles_.value(w.id).selfAssignable && !everydayOnly(w.allow);
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("setting an overwrite");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, w);
         if (written && dropPick) {
@@ -1112,12 +967,9 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
             QSqlQuery q(db);
             q.prepare(QStringLiteral("UPDATE roles SET self_assignable = 0 WHERE role_id = :id"));
             q.bindValue(":id", u64(w.id));
-            written = hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(w.id)) && q.exec() && hold.reseal(db);
+            written = hold.read(db, QStringLiteral("roles"), QStringLiteral("role_id = :id"), roleKey(w.id)) && tx.exec(q) && hold.reseal(db);
         }
-        if (!written || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!written || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     const QVector<Overwrite> after = withEntry(before, w);
@@ -1150,15 +1002,9 @@ QString RoleService::clearOverwrite(uint64_t targetId, uint64_t categoryId, bool
     none.member = subject.member;
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-
-        const bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, none);
-        if (!written || !db.commit()) {
-            db.rollback();
+        auto tx = transaction("clearing an overwrite");
+        if (!tx || (copying && !writeCopyLocked(tx.db(), targetId, categoryId)) || !writeEntry(tx.db(), targetId, category, none) || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     const QVector<Overwrite> after = withEntry(before, none);
@@ -1176,13 +1022,8 @@ QString RoleService::detach(uint64_t channelId, uint64_t categoryId) {
     if (ownSets_.contains(channelId)) return {};
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-        if (!writeCopyLocked(db, channelId, categoryId) || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        auto tx = transaction("giving a channel its own set");
+        if (!tx || !writeCopyLocked(tx.db(), channelId, categoryId) || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     const QVector<Overwrite> copy = overwrites_.value(targetKey(categoryId, true));
@@ -1200,20 +1041,16 @@ QString RoleService::sync(uint64_t channelId) {
     if (!ownSets_.contains(channelId)) return {};
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("syncing a channel");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
         const QVariantMap byChannel{ { QStringLiteral(":t"), u64(channelId) } };
         const bool written =
             rowseal::deleteRows(db, QStringLiteral("permission_overwrites"), QStringLiteral("target_id = :t AND target_kind = 0"), byChannel)
             && rowseal::deleteRows(db, QStringLiteral("member_overwrites"), QStringLiteral("target_id = :t AND target_kind = 0"), byChannel)
             && rowseal::deleteRows(db, QStringLiteral("channel_own_permissions"), QStringLiteral("channel_id = :t"), byChannel);
-        if (!written) qWarning() << "Syncing a channel failed";
-        if (!written || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!written || !tx.commit()) return QStringLiteral("SERVER_ERROR");
     }
 
     lock.apply([&] {
@@ -1227,8 +1064,7 @@ QString RoleService::sync(uint64_t channelId) {
 void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
     WriteLock lock(*this);
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
+        auto tx = transaction("removing a channel's overwrites");
 
         // Table and condition; all of them go in one transaction, or none.
         QVector<std::pair<QString, QString>> deletes{
@@ -1240,16 +1076,13 @@ void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
             deletes.append({ QStringLiteral("channel_lock_exempt"), QStringLiteral("channel_id = :t") });
         }
 
-        bool removed = db.transaction();
+        bool removed = bool(tx);
         for (const auto& [table, where] : std::as_const(deletes)) {
             QVariantMap binds{ { QStringLiteral(":t"), u64(targetId) } };
             if (where.contains(QLatin1String(":k"))) binds.insert(QStringLiteral(":k"), category ? 1 : 0);
-            removed = removed && rowseal::deleteRows(db, table, where, binds);
+            removed = removed && rowseal::deleteRows(tx.db(), table, where, binds);
         }
-        if (!removed || !db.commit()) {
-            db.rollback();
-            qWarning() << "removeOverwritesFor failed";
-        }
+        if (removed) tx.commit();
     }
 
     lock.apply([&] {
@@ -1266,14 +1099,14 @@ void RoleService::foldPendingChannels(const std::function<uint64_t(uint64_t)>& c
     // Which channels wait, and where each is, before the lock: the lookup takes the channel cache's.
     QVector<uint64_t> pending;
     {
-        auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
-        if (!q.exec(sealedSelect(QStringLiteral("channel_own_permissions"), QStringLiteral("WHERE pending_fold = 1")))) {
-            qWarning() << "Reading the channels to fold failed:" << q.lastError().text();
+        auto guard = acquire();
+        try {
+            forEachSealed(guard.db(), QStringLiteral("channel_own_permissions"), QStringLiteral("WHERE pending_fold = 1"),
+                          [&](const QSqlQuery& q) { pending.append(q.value("channel_id").toULongLong()); });
+        } catch (const std::runtime_error& e) {
+            qWarning() << e.what();
             return;
         }
-        while (q.next())
-            if (rowseal::verify(QStringLiteral("channel_own_permissions"), q.record())) pending.append(q.value("channel_id").toULongLong());
     }
     if (pending.isEmpty()) return;
 
@@ -1288,9 +1121,9 @@ void RoleService::foldPendingChannels(const std::function<uint64_t(uint64_t)>& c
     WriteLock lock(*this);
     QHash<uint64_t, QVector<Overwrite>> folded;
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return;
+        auto tx = transaction("folding categories into their channels");
+        QSqlDatabase& db = tx.db();
+        if (!tx) return;
 
         bool written = true;
         for (auto it = placed.constBegin(); it != placed.constEnd() && written; ++it) {
@@ -1320,15 +1153,14 @@ void RoleService::foldPendingChannels(const std::function<uint64_t(uint64_t)>& c
             QSqlQuery done(db);
             done.prepare(QStringLiteral("UPDATE channel_own_permissions SET pending_fold = 0 WHERE channel_id = :c"));
             done.bindValue(":c", u64(it.key()));
-            written = written && done.exec()
+            written = written && tx.exec(done)
                    && rowseal::reseal(db, QStringLiteral("channel_own_permissions"), QStringLiteral("channel_id = :c"),
                                       { { QStringLiteral(":c"), u64(it.key()) } });
             folded.insert(it.key(), merged);
         }
 
-        if (!written || !db.commit()) {
+        if (!written || !tx.commit()) {
             qWarning() << "Folding categories into their channels failed; tried again at the next start.";
-            db.rollback();
             return;
         }
     }
@@ -1372,12 +1204,10 @@ bool RoleService::forgetModerator(uint64_t userId) {
     // memory too, and written back with every change to its moderation.
     bool ok = false;
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
+        auto tx = transaction("forgetting a moderator's time-outs and locks");
+        QSqlDatabase& db = tx.db();
 
-        // The rows are held by the moderator before the update and sealed
-        // again by their keys after it: matched by set_by = 0 afterwards, the
-        // seal would also cover rows that never named them.
+        // Held by the moderator before the update, resealed by key after it: set_by = 0 would also match rows that never named them.
         const QVariantMap byModerator{ { QStringLiteral(":u"), u64(userId) } };
         rowseal::Hold timedOut;
         rowseal::Hold lockedChannels;
@@ -1387,16 +1217,12 @@ bool RoleService::forgetModerator(uint64_t userId) {
         QSqlQuery locks(db);
         locks.prepare(QStringLiteral("UPDATE channel_moderation SET locked_by = 0 WHERE locked_by = :u"));
         locks.bindValue(":u", u64(userId));
-        ok = db.transaction()
+        ok = tx
           && timedOut.read(db, QStringLiteral("member_timeouts"), QStringLiteral("set_by = :u"), byModerator)
           && lockedChannels.read(db, QStringLiteral("channel_moderation"), QStringLiteral("locked_by = :u"), byModerator)
-          && timeouts.exec() && locks.exec()
+          && tx.exec(timeouts) && tx.exec(locks)
           && timedOut.reseal(db) && lockedChannels.reseal(db)
-          && db.commit();
-        if (!ok) {
-            qWarning() << "Forgetting a moderator's time-outs and locks failed:" << timeouts.lastError().text() << locks.lastError().text();
-            db.rollback();
-        }
+          && tx.commit();
     }
 
     lock.apply([&] {
@@ -1464,27 +1290,20 @@ QString RoleService::setTimeout(uint64_t userId, qint64 untilMs, uint64_t setBy)
     WriteLock lock(*this);
     lock.onlyModeration();
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto tx = transaction("setting a time-out");
+        if (!tx) return QStringLiteral("SERVER_ERROR");
 
-        QSqlQuery q(db);
+        QSqlQuery q(tx.db());
         q.prepare(QStringLiteral("INSERT INTO member_timeouts (user_id, until_ms, set_by) VALUES (:u, :until, :by) "
                                  "ON DUPLICATE KEY UPDATE until_ms = VALUES(until_ms), set_by = VALUES(set_by)"));
         q.bindValue(":u", u64(userId));
         q.bindValue(":until", untilMs);
         q.bindValue(":by", u64(setBy));
-        if (!q.exec()) {
-            qWarning() << "setTimeout failed:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+
         // Every sealed column is written, so the row is sealed whole.
-        if (!rowseal::reseal(db, QStringLiteral("member_timeouts"), QStringLiteral("user_id = :u"), { { QStringLiteral(":u"), u64(userId) } })
-            || !db.commit()) {
-            db.rollback();
+        if (!tx.exec(q) || !rowseal::reseal(tx.db(), QStringLiteral("member_timeouts"), QStringLiteral("user_id = :u"), { { QStringLiteral(":u"), u64(userId) } })
+            || !tx.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     lock.apply([&] { timeouts_.insert(userId, untilMs); });
@@ -1501,19 +1320,13 @@ bool RoleService::clearTimeout(uint64_t userId, std::optional<qint64> onlyIfUnti
     const qint64 until = *it;
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        const bool removed = db.transaction()
-                             && rowseal::deleteRows(db, QStringLiteral("member_timeouts"), QStringLiteral("user_id = :u AND until_ms = :until"),
-                                                    { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":until"), until } })
-                             && db.commit();
-        if (!removed) {
-            // Left in memory too: a time-out that stays is safer than one that
-            // ends here and comes back at the next start.
-            db.rollback();
-            qWarning() << "clearTimeout failed";
+        // On a failure it stays in memory too: a time-out that stays is safer than one that ends here and comes back at the next start.
+        auto tx = transaction("clearing a time-out");
+        if (!tx
+            || !rowseal::deleteRows(tx.db(), QStringLiteral("member_timeouts"), QStringLiteral("user_id = :u AND until_ms = :until"),
+                                    { { QStringLiteral(":u"), u64(userId) }, { QStringLiteral(":until"), until } })
+            || !tx.commit())
             return false;
-        }
     }
 
     lock.apply([&] { timeouts_.remove(userId); });
@@ -1521,9 +1334,9 @@ bool RoleService::clearTimeout(uint64_t userId, std::optional<qint64> onlyIfUnti
 }
 
 bool RoleService::writeModerationLocked(uint64_t channelId, const ChannelModeration& m) {
-    auto guard = db_.acquire();
-    QSqlDatabase& db = guard.db();
-    if (!db.transaction()) return false;
+    auto tx = transaction("saving a channel's moderation");
+    QSqlDatabase& db = tx.db();
+    if (!tx) return false;
 
     const QVariantMap byChannel{ { QStringLiteral(":c"), u64(channelId) } };
     const bool empty = m.slowSeconds == 0 && !m.locked;
@@ -1544,7 +1357,7 @@ bool RoleService::writeModerationLocked(uint64_t channelId, const ChannelModerat
         row.bindValue(":until", m.lockUntilMs);
         row.bindValue(":by", u64(m.lockedBy));
         row.bindValue(":c", u64(channelId));
-        ok = ok && row.exec();
+        ok = ok && tx.exec(row);
     }
 
     for (quint64 role : m.exempt) {
@@ -1553,19 +1366,13 @@ bool RoleService::writeModerationLocked(uint64_t channelId, const ChannelModerat
         add.prepare(QStringLiteral("INSERT IGNORE INTO channel_lock_exempt (channel_id, role_id) VALUES (:c, :r)"));
         add.bindValue(":c", u64(channelId));
         add.bindValue(":r", u64(role));
-        ok = add.exec();
+        ok = tx.exec(add);
     }
 
     // The upsert writes every sealed column, and the exemptions were all deleted above: every row is the server's whole.
     ok = ok && (empty || rowseal::reseal(db, QStringLiteral("channel_moderation"), QStringLiteral("channel_id = :c"), byChannel))
             && rowseal::reseal(db, QStringLiteral("channel_lock_exempt"), QStringLiteral("channel_id = :c"), byChannel);
-
-    if (!ok || !db.commit()) {
-        qWarning() << "channel moderation not saved:" << row.lastError().text();
-        db.rollback();
-        return false;
-    }
-    return true;
+    return ok && tx.commit();
 }
 
 QString RoleService::setSlowMode(uint64_t channelId, int seconds) {

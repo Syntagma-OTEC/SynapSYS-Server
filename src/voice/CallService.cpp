@@ -41,46 +41,32 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
       registry_(std::make_unique<CallRegistry>()),
       rooms_(std::make_unique<VoiceRooms>()) {
     auto guard = acquire();
-    QSqlQuery q(guard.db());
 
     // Unsealed rows are left out: a failed room is gone, a failed role row is one role fewer on its room.
-    selectAll(q, QStringLiteral("call_moderation"));
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("call_moderation"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("call_moderation"), {}, [&](const QSqlQuery& q) {
         registry_->setModeration(q.value("user_id").toULongLong(),
                                  { q.value("muted").toBool(), q.value("deafened").toBool(), q.value("set_by").toULongLong() });
-    }
+    });
 
     // Voice settings and rooms out of bounds were not written here: the settings fall back to defaults, the rooms are left out.
-    selectAll(q, QStringLiteral("voice_settings"));
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("voice_settings"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("voice_settings"), {}, [&](const QSqlQuery& q) {
         const VoiceRooms::Settings settings{ q.value("bitrate_kbps").toInt(), q.value("temp_rooms").toBool(),
                                              q.value("max_rooms").toInt(), q.value("default_limit").toInt(),
                                              q.value("video_cap").toInt(), q.value("max_streams").toInt() };
         if (VoiceRooms::validSettings(settings)) rooms_->setSettings(q.value("channel_id").toULongLong(), settings);
-    }
+    });
 
     QHash<uint64_t, QVector<quint64>> roomRoles;
-    selectAll(q, QStringLiteral("voice_room_roles"));
-
-    while (q.next())
-        if (rowseal::verify(QStringLiteral("voice_room_roles"), q.record()))
-            roomRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
+    forEachSealed(guard.db(), QStringLiteral("voice_room_roles"), {}, [&](const QSqlQuery& q) {
+        roomRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
+    });
 
     QHash<uint64_t, QVector<quint64>> speakerRoles;
-    selectAll(q, QStringLiteral("voice_room_speakers"));
+    forEachSealed(guard.db(), QStringLiteral("voice_room_speakers"), {}, [&](const QSqlQuery& q) {
+        speakerRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
+    });
 
-    while (q.next())
-        if (rowseal::verify(QStringLiteral("voice_room_speakers"), q.record()))
-            speakerRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
-
-    selectAll(q, QStringLiteral("voice_rooms"));
-
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("voice_rooms"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("voice_rooms"), {}, [&](const QSqlQuery& q) {
         VoiceRooms::Room room;
         room.id = q.value("room_id").toULongLong();
         room.channelId = q.value("channel_id").toULongLong();
@@ -96,7 +82,7 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
         room.hands = q.value("raise_hands").toBool();
         room.speakerRoles = speakerRoles.value(room.id);
         if (VoiceRooms::checkRoom(room).isEmpty()) rooms_->put(room);
-    }
+    });
 }
 
 CallService::~CallService() {

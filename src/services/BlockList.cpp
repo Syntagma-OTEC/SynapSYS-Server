@@ -15,14 +15,10 @@ using synapsys::services::sql::u64;
 
 BlockList::BlockList(UserDatabase& db) : SqlStore(db.pool(), "blocks:") {
     auto guard = acquire();
-    QSqlQuery q(guard.db());
-    selectAll(q, QStringLiteral("user_blocks"));
-
     // Left out: rows past the cap (only a hand-edited table has them) and rows without the server's seal.
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("user_blocks"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("user_blocks"), {}, [&](const QSqlQuery& q) {
         set_.add(q.value("blocker_id").toULongLong(), q.value("blocked_id").toULongLong(), q.value("created_ms").toLongLong());
-    }
+    });
 }
 
 QString BlockList::block(uint64_t by, uint64_t who, qint64& atMs) {

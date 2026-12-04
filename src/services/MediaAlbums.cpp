@@ -46,12 +46,9 @@ MediaAlbums::MediaAlbums(UserDatabase& db) : SqlStore(db.pool(), "MediaAlbums:")
 void MediaAlbums::load() {
     QHash<uint64_t, Album> albums;
     auto guard = acquire();
-    QSqlQuery q(guard.db());
 
     // Unsealed rows are left out (a failed album goes with its items); cover_blob is sealed, as a new cover deletes its file.
-    selectAll(q, QStringLiteral("media_albums"));
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("media_albums"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("media_albums"), {}, [&](const QSqlQuery& q) {
         Album a;
         a.id = q.value("album_id").toULongLong();
         a.channelId = q.value("channel_id").toULongLong();
@@ -62,14 +59,12 @@ void MediaAlbums::load() {
         a.coverPicture = q.value("cover_picture").toString();
         a.coverBlob = q.value("cover_blob").toString();
         albums.insert(a.id, a);
-    }
+    });
 
-    selectAll(q, QStringLiteral("media_album_items"), QStringLiteral("ORDER BY album_id, position"));
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("media_album_items"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("media_album_items"), QStringLiteral("ORDER BY album_id, position"), [&](const QSqlQuery& q) {
         auto it = albums.find(q.value("album_id").toULongLong());
         if (it != albums.end()) it->items.append({ q.value("item_id").toULongLong(), kindOf(q.value("kind").toInt()) });
-    }
+    });
 
     std::unique_lock lock(mutex_);
     albums_ = std::move(albums);

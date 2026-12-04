@@ -22,6 +22,7 @@
 #pragma once
 
 #include "src/model/Role.h"
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QHash>
@@ -42,7 +43,7 @@
 namespace synapsys::services {
 
     /** @brief The role tables, in memory, with every change written through. */
-    class RoleService {
+    class RoleService : SqlStore {
     public:
         /**
          * @brief Loads every role, assignment and overwrite.
@@ -540,7 +541,7 @@ namespace synapsys::services {
         bool writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t categoryId);
 
         /** @brief Writes and seals one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
-        static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
+        bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry) const;
 
         /** @brief Counts @p role one holder more. Caller holds mutex_ exclusively. */
         void holderAddedLocked(quint64 role);
@@ -579,8 +580,6 @@ namespace synapsys::services {
 
         /** @brief Writes a channel's moderation row and exempt roles, or removes them when nothing is set. */
         bool writeModerationLocked(uint64_t channelId, const ChannelModeration& m);
-
-        UserDatabase& db_;
 
         /** @brief Guards what is held below: shared for every read, exclusive only while a change already written is put in memory. */
         mutable std::shared_mutex mutex_;

@@ -36,42 +36,35 @@ RoleMenus::RoleMenus(UserDatabase& db) : SqlStore(db.pool(), "RoleMenus:") {
 void RoleMenus::load() {
     QHash<uint64_t, RoleMenu> menus;
     auto guard = acquire();
-    QSqlQuery q(guard.db());
 
     // Unsealed rows are left out: a failed page goes with its groups, a failed group or role is missing from it.
-    selectAll(q, QStringLiteral("role_menus"));
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("role_menus"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("role_menus"), {}, [&](const QSqlQuery& q) {
         RoleMenu& menu = menus[q.value("channel_id").toULongLong()];
         menu.description = q.value("description").toString();
         menu.title = q.value("title").toString();
-    }
+    });
 
     // Groups in their order; a group's place in the list is its position.
-    selectAll(q, QStringLiteral("role_menu_groups"), QStringLiteral("ORDER BY channel_id, position"));
     QHash<uint64_t, QHash<int, int>> groupIndex;
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("role_menu_groups"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("role_menu_groups"), QStringLiteral("ORDER BY channel_id, position"), [&](const QSqlQuery& q) {
         const uint64_t channel = q.value("channel_id").toULongLong();
         auto it = menus.find(channel);
-        if (it == menus.end()) continue;
+        if (it == menus.end()) return;
         RoleMenu::Group g;
         g.name = q.value("name").toString();
         g.mode = modeOf(q.value("mode").toInt());
         g.max = g.mode == rm::Mode::UpTo ? q.value("max_picks").toInt() : 0;
         groupIndex[channel].insert(q.value("position").toInt(), it->groups.size());
         it->groups.append(g);
-    }
+    });
 
-    selectAll(q, QStringLiteral("role_menu_roles"), QStringLiteral("ORDER BY channel_id, group_pos, position"));
-    while (q.next()) {
-        if (!rowseal::verify(QStringLiteral("role_menu_roles"), q.record())) continue;
+    forEachSealed(guard.db(), QStringLiteral("role_menu_roles"), QStringLiteral("ORDER BY channel_id, group_pos, position"), [&](const QSqlQuery& q) {
         const uint64_t channel = q.value("channel_id").toULongLong();
         auto it = menus.find(channel);
         const int g = groupIndex.value(channel).value(q.value("group_pos").toInt(), -1);
-        if (it == menus.end() || g < 0) continue;
+        if (it == menus.end() || g < 0) return;
         it->groups[g].roles.append({ q.value("role_id").toULongLong(), q.value("about").toString() });
-    }
+    });
 
     std::unique_lock lock(mutex_);
     menus_ = std::move(menus);
