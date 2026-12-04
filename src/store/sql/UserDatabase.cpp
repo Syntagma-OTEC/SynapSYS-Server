@@ -152,6 +152,29 @@ namespace {
                              << "is not the one its sealed hash names; it is not shown";
         return {};
     }
+
+    /** @brief Reads the one users row matching @p where, its sealed columns and @p extra; false when none, unsealed or unread. */
+    bool userRow(QSqlQuery& query, const QString& where, const QVariantMap& binds, const QString& extra = {}) {
+        query.prepare(QStringLiteral("SELECT %1 FROM users WHERE %2 LIMIT 1").arg(userColumns(extra), where));
+        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) query.bindValue(it.key(), it.value());
+        if (!query.exec()) {
+            qWarning() << "UserDatabase: reading an account failed:" << query.lastError().text();
+            return false;
+        }
+        return query.next() && rowseal::verify(QStringLiteral("users"), query.record());
+    }
+
+    /** @brief The binds that name one account's row. */
+    QVariantMap userKey(uint64_t userId) { return { { QStringLiteral(":user_id"), QVariant::fromValue<quint64>(userId) } }; }
+
+    /** @brief The entries of a users.backup_codes value; none for a value that is not an array. */
+    QStringList codeEntriesOf(const QString& json) {
+        QStringList out;
+        const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
+        if (!doc.isArray()) return out;
+        for (const QJsonValue& v : doc.array()) out << v.toString();
+        return out;
+    }
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -170,6 +193,38 @@ UserDatabase::UserDatabase() {
 }
 
 UserDatabase::~UserDatabase() = default;
+
+User UserDatabase::userFromRow(const QSqlQuery& query, int parts) const {
+    const bool profile = parts & RowProfile;
+    User user(query.value("user_id").toLongLong(), openColumn(query, "username"), query.value("account_id").toString(),
+              parts & RowPicture ? intactPicture(query) : QString(),
+              parts & RowPassword ? query.value("hashed_password").toString() : QString(), QString(),
+              profile ? QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate) : QDateTime(),
+              query.value("is_active").toBool(),
+              parts & RowAccount ? codeEntriesOf(query.value("backup_codes").toString()) : QStringList(),
+              !(parts & RowMailbox) || query.value("dm_mailbox_on").toBool());
+    if (parts & RowAccount) {
+        user.setMustChangePassword(query.value("must_change_password").toBool());
+        user.setLoginSalt(query.value("login_salt").toString());
+    }
+    if (!profile) return user;
+
+    // Without the image, the hash it was sealed with.
+    if (!(parts & RowPicture)) user.setProfilePictureHash(query.value("profile_picture_hash").toString());
+    user.setBio(openColumn(query, "bio"));
+    user.setCustomStatus(openColumn(query, "custom_status"));
+    user.setDisplayName(openColumn(query, "display_name"));
+    user.setBannerHash(query.value("banner_hash").toString());
+    return user;
+}
+
+bool UserDatabase::activeUserRow(QSqlQuery& query, qint64 userId, const std::string& username, const QString& extra) {
+    // By id, or by name through its index only: matching the account id too gave a guesser a second name.
+    if (userId != 0)
+        return userRow(query, QStringLiteral("user_id = :user_id AND is_active = 1"), { { QStringLiteral(":user_id"), userId } }, extra);
+    return userRow(query, QStringLiteral("username_index = :idx AND is_active = 1"),
+                   { { QStringLiteral(":idx"), cipher_->usernameIndex(QString::fromStdString(username)) } }, extra);
+}
 
 QString UserDatabase::openColumn(const QSqlQuery& query, const char* column) const {
     const quint64 userId = query.value("user_id").toULongLong();
@@ -481,89 +536,10 @@ User UserDatabase::readUser(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The sealed columns, which carry the picture's hash, and the image itself
-    // only when asked for: a megabyte and more for an animated picture,
-    // which most readers have no use for.
-    const QString columns = userColumns(withAvatar ? QStringLiteral("profile_picture") : QString());
-
-    // Built per lookup rather than OR across three indexed columns.
-    if (userId != 0) {
-        query.prepare(QStringLiteral(R"SQL(
-            SELECT %1
-            FROM users
-            WHERE user_id = :user_id
-              AND is_active = 1
-            LIMIT 1
-        )SQL").arg(columns));
-
-        query.bindValue(":user_id", userId);
-    } else {
-        const QString lookup = QString::fromStdString(username);
-
-        // By name, through its index; see below.
-        query.prepare(QStringLiteral(R"SQL(
-            SELECT %1
-            FROM users
-            WHERE username_index = :idx
-              AND is_active = 1
-            LIMIT 1
-        )SQL").arg(columns));
-
-        // By name only: an account id is looked up by getUserByAccountId().
-        // Matching either here gave a guesser a second name, and a column
-        // whose collation folds case and accents gave them a thousand more.
-        query.bindValue(":idx", cipher_->usernameIndex(lookup));
-    }
-
-    User user;
-
-    if (!query.exec()) {
-        qWarning() << "getUser failed:"
-                << query.lastError().text();
-        return user;
-    }
-
+    // The image only when asked for: a megabyte and more for an animated picture, which most readers have no use for.
     // A row without the seal this server gives it is no account.
-    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return user;
-
-    QStringList backupCodes;
-
-    const QJsonDocument codesDoc = QJsonDocument::fromJson(
-        query.value("backup_codes").toString().toUtf8()
-    );
-
-    if (codesDoc.isArray()) {
-        for (const QJsonValue &value: codesDoc.array())
-            backupCodes << value.toString();
-    }
-
-    user = User(
-        query.value("user_id").toLongLong(),
-        openColumn(query, "username"),
-        query.value("account_id").toString(),
-        withAvatar ? intactPicture(query) : QString(),
-        query.value("hashed_password").toString(),
-        QString(),
-        QDateTime::fromString(
-            query.value("created_at").toString(),
-            Qt::ISODate
-        ),
-        query.value("is_active").toBool(),
-        backupCodes,
-        query.value("dm_mailbox_on").toBool()
-    );
-    user.setMustChangePassword(query.value("must_change_password").toBool());
-    user.setLoginSalt(query.value("login_salt").toString());
-    if (!withAvatar) user.setProfilePictureHash(query.value("profile_picture_hash").toString());
-
-    user.setBio(openColumn(query, "bio"));
-    user.setCustomStatus(openColumn(query, "custom_status"));
-    user.setDisplayName(openColumn(query, "display_name"));
-
-    user.setBannerHash(query.value("banner_hash").toString());
-
-    return user;
+    if (!activeUserRow(query, userId, username, withAvatar ? QStringLiteral("profile_picture") : QString())) return User();
+    return userFromRow(query, (withAvatar ? RowPicture : 0) | RowPassword | RowAccount | RowMailbox | RowProfile);
 }
 
 User UserDatabase::getUser(uint64_t userId) {
@@ -574,126 +550,27 @@ User UserDatabase::getUserForLogin(qint64 userId, const std::string &username) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The same columns whichever way the row is found: one prepared
-    // statement each, the WHERE the only difference. No blobs: the sealed
-    // columns hold only the pictures' hashes.
-    if (userId != 0) {
-        query.prepare(QStringLiteral(R"SQL(
-            SELECT %1
-            FROM users
-            WHERE user_id = :user_id
-              AND is_active = 1
-            LIMIT 1
-        )SQL").arg(userColumns()));
-        query.bindValue(":user_id", userId);
-    } else {
-        query.prepare(QStringLiteral(R"SQL(
-            SELECT %1
-            FROM users
-            WHERE username_index = :idx
-              AND is_active = 1
-            LIMIT 1
-        )SQL").arg(userColumns()));
-        query.bindValue(":idx", cipher_->usernameIndex(QString::fromStdString(username)));
-    }
+    // The same columns whichever way the row is found, and no blobs: the sealed columns hold only the pictures' hashes.
+    if (activeUserRow(query, userId, username)) return userFromRow(query, RowPassword);
 
-    User user;
-
-    if (!query.exec()) {
-        qWarning() << "getUserForLogin failed:" << query.lastError().text();
-        return user;
-    }
-
-    // A row without its seal answers like a name nobody has.
-    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) {
-        // The open a known name pays, paid for a name nobody has.
-        (void) cipher_->open(decoySealed_, "username", 0);
-        return user;
-    }
-
-    user = User(
-        query.value("user_id").toLongLong(),
-        openColumn(query, "username"),
-        query.value("account_id").toString(),
-        QString(),
-        query.value("hashed_password").toString(),
-        QString(),
-        QDateTime(),
-        query.value("is_active").toBool(),
-        QStringList(),
-        false
-    );
-
-    return user;
+    // No sealed row answers like a name nobody has, and pays the open a known name pays.
+    (void) cipher_->open(decoySealed_, "username", 0);
+    return User();
 }
 
 bool UserDatabase::userExists(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id AND is_active = 1 LIMIT 1")
-                      .arg(userColumns()));
-    query.bindValue(":user_id", static_cast<qint64>(userId));
-
-    if (!query.exec()) {
-        qWarning() << "userExists failed:" << query.lastError().text();
-        return false;
-    }
-
-    return query.next() && rowseal::verify(QStringLiteral("users"), query.record());
+    return userRow(query, QStringLiteral("user_id = :user_id AND is_active = 1"), userKey(userId));
 }
 
 User UserDatabase::getUserByAccountId(const QString &accountId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE account_id = :account_id
-          AND is_active = 1
-        LIMIT 1
-    )SQL").arg(userColumns(QStringLiteral("profile_picture"))));
-    query.bindValue(":account_id", accountId);
-
-    User user;
-    if (!query.exec()) {
-        qWarning() << "getUserByAccountId failed:" << query.lastError().text();
-        return user;
-    }
-    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return user;
-
-    QStringList backupCodes;
-    const QJsonDocument codesDoc = QJsonDocument::fromJson(
-        query.value("backup_codes").toString().toUtf8()
-    );
-    if (codesDoc.isArray()) {
-        for (const QJsonValue &value: codesDoc.array())
-            backupCodes << value.toString();
-    }
-
-    user = User(
-        query.value("user_id").toLongLong(),
-        openColumn(query, "username"),
-        query.value("account_id").toString(),
-        intactPicture(query),
-        query.value("hashed_password").toString(),
-        QString(),
-        QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
-        query.value("is_active").toBool(),
-        backupCodes,
-        query.value("dm_mailbox_on").toBool()
-    );
-    user.setMustChangePassword(query.value("must_change_password").toBool());
-    user.setLoginSalt(query.value("login_salt").toString());
-
-    user.setBio(openColumn(query, "bio"));
-    user.setCustomStatus(openColumn(query, "custom_status"));
-    user.setDisplayName(openColumn(query, "display_name"));
-
-    user.setBannerHash(query.value("banner_hash").toString());
-    return user;
+    if (!userRow(query, QStringLiteral("account_id = :account_id AND is_active = 1"), { { QStringLiteral(":account_id"), accountId } },
+                 QStringLiteral("profile_picture")))
+        return User();
+    return userFromRow(query, RowPicture | RowPassword | RowAccount | RowMailbox | RowProfile);
 }
 
 std::vector<User> UserDatabase::getUsers() {
@@ -881,29 +758,10 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
     if (!query.exec())
         throw std::runtime_error("reading accounts failed: " + query.lastError().text().toStdString());
 
-    while (query.next()) {
-        // A row without its seal is left out, as an account that is not there.
-        if (!rowseal::verify(QStringLiteral("users"), query.record())) continue;
-
-        User user(
-            query.value("user_id").toLongLong(),
-            openColumn(query, "username"),
-            query.value("account_id").toString(),
-            "",
-            "",
-            QString(),
-            QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
-            query.value("is_active").toBool()
-        );
-
-        user.setProfilePictureHash(query.value("profile_picture_hash").toString());
-        user.setBio(openColumn(query, "bio"));
-        user.setCustomStatus(openColumn(query, "custom_status"));
-        user.setDisplayName(openColumn(query, "display_name"));
-        user.setBannerHash(query.value("banner_hash").toString());
-
-        result.insert(static_cast<uint64_t>(user.userId()), user);
-    }
+    // A row without its seal is left out, as an account that is not there.
+    while (query.next())
+        if (rowseal::verify(QStringLiteral("users"), query.record()))
+            result.insert(query.value("user_id").toULongLong(), userFromRow(query, RowProfile));
 
     return result;
 }
@@ -1372,24 +1230,10 @@ QString UserDatabase::loginSaltFor(const QString& username) {
     crypto_generichash_final(&state, decoy, sizeof(decoy));
     const QString answer = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(decoy), sizeof(decoy)).toHex());
 
+    // A row without its seal answers as a name nobody has.
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE username_index = :idx
-          AND is_active = 1
-        LIMIT 1
-    )SQL").arg(userColumns()));
-    query.bindValue(":idx", index);
-
-    if (!query.exec()) {
-        qWarning() << "loginSaltFor failed:" << query.lastError().text();
-        return answer;
-    }
-
-    // A row without its seal answers as a name nobody has.
-    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return answer;
+    if (!userRow(query, QStringLiteral("username_index = :idx AND is_active = 1"), { { QStringLiteral(":idx"), index } })) return answer;
     const QString stored = query.value("login_salt").toString();
     return synapsys::auth::isLoginSalt(stored) ? stored.toLower() : answer;
 }
@@ -1419,15 +1263,6 @@ namespace {
     const QString kCodeWraps   = QStringLiteral("dm_code_wraps");
     const QString kKeyringWrap = QStringLiteral("dm_keyring_wrap");
     const QString kAdmitTokens = QStringLiteral("dm_admit_tokens");
-
-    /** @brief The entries of a users.backup_codes value; none for a value that is not an array. */
-    QStringList codeEntriesOf(const QString& json) {
-        QStringList out;
-        const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
-        if (!doc.isArray()) return out;
-        for (const QJsonValue& v : doc.array()) out << v.toString();
-        return out;
-    }
 
     /** @brief What the account's row says of its codes. */
     struct CodeRow {
@@ -2218,9 +2053,7 @@ bool UserDatabase::hasCodeWraps(uint64_t userId) {
     QSqlDatabase &db = guard.db();
 
     QSqlQuery query(db);
-    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id AND is_active = 1").arg(userColumns()));
-    query.bindValue(":user_id", QVariant::fromValue(userId));
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return false;
+    if (!userRow(query, QStringLiteral("user_id = :user_id AND is_active = 1"), userKey(userId))) return false;
 
     const QStringList entries = codeEntriesOf(query.value("backup_codes").toString());
     query.finish();
@@ -2273,20 +2106,9 @@ bool UserDatabase::storeRecoveryKey(
 }
 
 bool UserDatabase::hasRecoveryKey(uint64_t userId) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE user_id = :user_id
-        LIMIT 1
-    )SQL").arg(userColumns()));
-    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-
-    // Unread, or without its seal, it is taken as there: nothing is asked of
-    // the client on a failed read.
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return true;
-    return !query.value("recovery_public_key").isNull();
+    // Unread, or without its seal, it is taken as there: nothing is asked of the client on a failed read.
+    const QVariant key = userColumn(userId, "recovery_public_key");
+    return !key.isValid() || !key.isNull();
 }
 
 namespace {
@@ -2586,20 +2408,8 @@ QString UserDatabase::getRecoveryKey(
     const QString &accountId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE account_id = :account_id
-          AND is_active = 1
-        LIMIT 1
-    )SQL").arg(userColumns()));
-
-    query.bindValue(":account_id", accountId);
-
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
+    if (!userRow(query, QStringLiteral("account_id = :account_id AND is_active = 1"), { { QStringLiteral(":account_id"), accountId } }))
         return {};
-
     return query.value("recovery_public_key").toString();
 }
 
@@ -2628,65 +2438,8 @@ bool UserDatabase::reactivateUser(qint64 userId) {
 User UserDatabase::getUserAnyStatus(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE user_id = :user_id
-        LIMIT 1
-    )SQL").arg(userColumns(QStringLiteral("profile_picture"))));
-
-    query.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(userId)
-    );
-
-    User user;
-
-    if (!query.exec()) {
-        qWarning() << "getUserAnyStatus failed:"
-                << query.lastError().text();
-        return user;
-    }
-
-    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return user;
-
-    QStringList backupCodes;
-
-    const QJsonDocument codesDoc =
-            QJsonDocument::fromJson(
-                query.value("backup_codes").toString().toUtf8()
-            );
-
-    if (codesDoc.isArray()) {
-        for (const QJsonValue &value: codesDoc.array())
-            backupCodes << value.toString();
-    }
-
-    user = User(
-        query.value("user_id").toLongLong(),
-        openColumn(query, "username"),
-        query.value("account_id").toString(),
-        intactPicture(query),
-        query.value("hashed_password").toString(),
-        QString(),
-        QDateTime::fromString(
-            query.value("created_at").toString(),
-            Qt::ISODate
-        ),
-        query.value("is_active").toBool(),
-        backupCodes
-    );
-
-    user.setBio(openColumn(query, "bio"));
-    user.setCustomStatus(openColumn(query, "custom_status"));
-    user.setDisplayName(openColumn(query, "display_name"));
-    user.setBannerHash(query.value("banner_hash").toString());
-    user.setMustChangePassword(query.value("must_change_password").toBool());
-    user.setLoginSalt(query.value("login_salt").toString());
-
-    return user;
+    if (!userRow(query, QStringLiteral("user_id = :user_id"), userKey(userId), QStringLiteral("profile_picture"))) return User();
+    return userFromRow(query, RowPicture | RowPassword | RowAccount | RowProfile);
 }
 
 // ---------------------------------------------------------------------------
@@ -3590,6 +3343,50 @@ QVector<uint64_t> UserDatabase::acceptedDmPeers(uint64_t userId) {
 // DM control mailbox
 // ---------------------------------------------------------------------------
 
+namespace {
+    /** @brief A DM mailbox: its table, the columns a page reads, and the column a page's bytes are counted in. */
+    struct MailboxTable {
+        const char* table;
+        const char* columns;
+        const char* sized;
+    };
+
+    const MailboxTable kControlMailbox{ "dm_control_mailbox", "id, from_user_id, from_device_id, kind, payload", "payload" };
+    const MailboxTable kMessageMailbox{ "dm_message_mailbox",
+                                        "id, from_user_id, from_device_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num, "
+                                        "key_nonce, key_ciphertext, copy_to, copy_to_link_id, from_link_id, from_remote_user, send_id",
+                                        "ciphertext" };
+
+    /** @brief One page of a device's rows in @p box past @p afterId, oldest first: always one row, then rows while @p maxBytes allows. */
+    template <typename Row, typename Read>
+    QVector<Row> mailboxPage(QSqlDatabase& db, const MailboxTable& box, uint64_t toUserId, const QString& toDeviceId, quint64 afterId,
+                             int maxRows, qint64 maxBytes, Read read) {
+        QVector<Row> result;
+
+        // The (to_user_id, to_device_id, id) index covers the filter and the order; the limit is clamped and written in.
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE to_user_id = :to_user_id AND to_device_id = :to_device_id AND id > :after "
+                                     "ORDER BY id ASC LIMIT %3")
+                          .arg(QLatin1String(box.columns), QLatin1String(box.table)).arg(std::clamp(maxRows, 1, 1000)));
+        query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+        query.bindValue(":to_device_id", toDeviceId);
+        query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
+        if (!query.exec()) {
+            qWarning() << box.table << "page failed:" << query.lastError().text();
+            return result;
+        }
+
+        qint64 bytes = 0;
+        while (query.next()) {
+            const qint64 size = query.value(box.sized).toString().size();
+            if (!result.isEmpty() && bytes + size > maxBytes) break;
+            bytes += size;
+            result.push_back(read(query));
+        }
+        return result;
+    }
+}
+
 quint64 UserDatabase::queueDmControl(
     uint64_t toUserId,
     const QString &toDeviceId,
@@ -3726,52 +3523,16 @@ quint64 UserDatabase::queueDmControl(
 
 QVector<UserDatabase::DmControlMessage>
 UserDatabase::dmControlPage(uint64_t toUserId, const QString &toDeviceId, quint64 afterId, int maxRows, qint64 maxBytes) {
-    QVector<DmControlMessage> result;
-
     auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    // The (to_user_id, to_device_id, id) index covers the filter and the
-    // ordering. The limit is a clamped number written into the statement, as
-    // elsewhere here.
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT id, from_user_id, from_device_id, kind, payload
-        FROM dm_control_mailbox
-        WHERE to_user_id = :to_user_id
-          AND to_device_id = :to_device_id
-          AND id > :after
-        ORDER BY id ASC
-        LIMIT %1
-    )SQL").arg(std::clamp(maxRows, 1, 1000)));
-
-    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
-    query.bindValue(":to_device_id", toDeviceId);
-    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
-
-    if (!query.exec()) {
-        qWarning() << "dmControlPage failed:" << query.lastError().text();
-        return result;
-    }
-
-    qint64 bytes = 0;
-    while (query.next()) {
-        const QString payload = query.value("payload").toString();
-
-        // Always one row, so a row bigger than the page still goes out.
-        if (!result.isEmpty() && bytes + payload.size() > maxBytes) break;
-        bytes += payload.size();
-
+    return mailboxPage<DmControlMessage>(guard.db(), kControlMailbox, toUserId, toDeviceId, afterId, maxRows, maxBytes, [](const QSqlQuery& query) {
         DmControlMessage message;
         message.id = query.value("id").toULongLong();
         message.fromUserId = query.value("from_user_id").toULongLong();
         message.fromDeviceId = query.value("from_device_id").toString();
         message.kind = query.value("kind").toString();
-        message.payload = QJsonDocument::fromJson(payload.toUtf8()).object();
-
-        result.push_back(std::move(message));
-    }
-
-    return result;
+        message.payload = QJsonDocument::fromJson(query.value("payload").toString().toUtf8()).object();
+        return message;
+    });
 }
 
 bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, const QString &deviceId, quint64 messagesUpTo, quint64 controlsUpTo) {
@@ -3779,11 +3540,12 @@ bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, const QString &deviceId
     QSqlDatabase &db = guard.db();
 
     // Only this device's own rows, whatever number it names.
-    const auto remove = [&](const char *sql, quint64 upTo) {
+    const auto remove = [&](const MailboxTable& box, quint64 upTo) {
         if (upTo == 0) return true;
 
         QSqlQuery query(db);
-        query.prepare(sql);
+        query.prepare(QStringLiteral("DELETE FROM %1 WHERE to_user_id = :to_user_id AND to_device_id = :to_device_id AND id <= :up_to")
+                          .arg(QLatin1String(box.table)));
         query.bindValue(":to_user_id", QVariant::fromValue<quint64>(userId));
         query.bindValue(":to_device_id", deviceId);
         query.bindValue(":up_to", QVariant::fromValue<quint64>(upTo));
@@ -3793,10 +3555,8 @@ bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, const QString &deviceId
         return false;
     };
 
-    const bool messagesDone = remove("DELETE FROM dm_message_mailbox WHERE to_user_id = :to_user_id "
-                                     "AND to_device_id = :to_device_id AND id <= :up_to", messagesUpTo);
-    const bool controlsDone = remove("DELETE FROM dm_control_mailbox WHERE to_user_id = :to_user_id "
-                                     "AND to_device_id = :to_device_id AND id <= :up_to", controlsUpTo);
+    const bool messagesDone = remove(kMessageMailbox, messagesUpTo);
+    const bool controlsDone = remove(kControlMailbox, controlsUpTo);
     return messagesDone && controlsDone;
 }
 
@@ -4193,22 +3953,9 @@ std::optional<Kind> UserDatabase::expressionKind(quint64 id) {
 }
 
 synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE user_id = :user_id
-        LIMIT 1
-    )SQL").arg(userColumns()));
-
-    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-
-    // Unread, or without its seal, it is the one that shows nothing: an
-    // invisible account must not come online because a read failed.
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return model::Presence::Invisible;
-    return model::presenceFromStored(query.value("presence").toInt());
+    // Unread, or without its seal, it is the one that shows nothing: an invisible account must not come online because a read failed.
+    const QVariant stored = userColumn(userId, "presence");
+    return stored.isValid() ? model::presenceFromStored(stored.toInt()) : model::Presence::Invisible;
 }
 
 bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
@@ -4257,12 +4004,9 @@ bool UserDatabase::setPlexusProfile(uint64_t userId, bool everyone) {
 QVariant UserDatabase::userColumn(uint64_t userId, const char* column) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id LIMIT 1").arg(userColumns()));
-    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
     // A row without its seal answers as a missing one.
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return {};
-    return query.value(QLatin1String(column));
+    return userRow(query, QStringLiteral("user_id = :user_id"), userKey(userId)) ? query.value(QLatin1String(column)) : QVariant();
 }
 
 int UserDatabase::setUserColumn(uint64_t userId, const char* column, const QVariant& value, const char* operation) {
@@ -4714,40 +4458,11 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
 
 QVector<UserDatabase::MailboxedDmMessage>
 UserDatabase::dmMessagePage(uint64_t toUserId, const QString &toDeviceId, quint64 afterId, int maxRows, qint64 maxBytes) {
-    QVector<MailboxedDmMessage> result;
-
     auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT id, from_user_id, from_device_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num,
-               key_nonce, key_ciphertext, copy_to, copy_to_link_id, from_link_id, from_remote_user, send_id
-        FROM dm_message_mailbox
-        WHERE to_user_id = :to_user_id
-          AND to_device_id = :to_device_id
-          AND id > :after
-        ORDER BY id ASC
-        LIMIT %1
-    )SQL").arg(std::clamp(maxRows, 1, 1000)));
-
-    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
-    query.bindValue(":to_device_id", toDeviceId);
-    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
-
-    if (!query.exec()) {
-        qWarning() << "dmMessagePage failed:" << query.lastError().text();
-        return result;
-    }
-
-    qint64 bytes = 0;
-    while (query.next()) {
+    const auto idOrNone = [](const QVariant& v) { return v.isNull() ? 0 : v.toULongLong(); };
+    return mailboxPage<MailboxedDmMessage>(guard.db(), kMessageMailbox, toUserId, toDeviceId, afterId, maxRows, maxBytes, [&](const QSqlQuery& query) {
         MailboxedDmMessage message;
         message.ciphertext = query.value("ciphertext").toString();
-
-        // Always one row, so a row bigger than the page still goes out.
-        if (!result.isEmpty() && bytes + message.ciphertext.size() > maxBytes) break;
-        bytes += message.ciphertext.size();
-
         message.id = query.value("id").toULongLong();
         message.fromUserId = query.value("from_user_id").toULongLong();
         message.fromDeviceId = query.value("from_device_id").toString();
@@ -4758,33 +4473,20 @@ UserDatabase::dmMessagePage(uint64_t toUserId, const QString &toDeviceId, quint6
         message.messageNumber = query.value("msg_num").toUInt();
         message.keyNonce = query.value("key_nonce").toString();
         message.keyCiphertext = query.value("key_ciphertext").toString();
-        message.copyTo = query.value("copy_to").isNull() ? 0 : query.value("copy_to").toULongLong();
-        message.copyToLinkId = query.value("copy_to_link_id").isNull() ? 0 : query.value("copy_to_link_id").toULongLong();
-        message.fromLinkId = query.value("from_link_id").isNull() ? 0 : query.value("from_link_id").toULongLong();
-        message.fromRemoteUser = query.value("from_remote_user").isNull() ? 0 : query.value("from_remote_user").toULongLong();
+        message.copyTo = idOrNone(query.value("copy_to"));
+        message.copyToLinkId = idOrNone(query.value("copy_to_link_id"));
+        message.fromLinkId = idOrNone(query.value("from_link_id"));
+        message.fromRemoteUser = idOrNone(query.value("from_remote_user"));
         message.sendId = query.value("send_id").toString();
-
-        result.push_back(std::move(message));
-    }
-
-    return result;
+        return message;
+    });
 }
 
 QString UserDatabase::getRecoverySalt(const QString &accountId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE account_id = :account_id
-          AND is_active = 1
-          AND recovery_public_key IS NOT NULL
-        LIMIT 1
-    )SQL").arg(userColumns()));
-    query.bindValue(":account_id", accountId);
-
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
+    if (!userRow(query, QStringLiteral("account_id = :account_id AND is_active = 1 AND recovery_public_key IS NOT NULL"),
+                 { { QStringLiteral(":account_id"), accountId } }))
         return {};
     return openColumn(query, "recovery_salt");
 }

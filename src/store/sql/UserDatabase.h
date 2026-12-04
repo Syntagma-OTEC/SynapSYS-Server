@@ -1284,6 +1284,15 @@ namespace synapsys::services {
          */
         User readUser(qint64 userId, const std::string& username, bool withAvatar);
 
+        /** @brief What userFromRow() reads besides the id, username, account id and active flag. */
+        enum RowPart : int { RowPicture = 1, RowPassword = 2, RowAccount = 4, RowMailbox = 8, RowProfile = 16 };
+
+        /** @brief The User a sealed users row on @p query holds, with the RowPart @p parts of it. */
+        User userFromRow(const QSqlQuery& query, int parts) const;
+
+        /** @brief Reads an active account's sealed row by id, or by @p username when @p userId is 0. @return False when none. */
+        bool activeUserRow(QSqlQuery& query, qint64 userId, const std::string& username, const QString& extra = {});
+
         /** @brief One try of storeDeviceList(), which tries again when a try fails (a lost deadlock rolls back whole). */
         ListWrite storeDeviceListOnce(uint64_t userId, quint32 expectedVersion, quint32 version, const QStringList& devices,
                                       const QString& signatureB64, const QStringList& removed, const QByteArray* admitHash,
