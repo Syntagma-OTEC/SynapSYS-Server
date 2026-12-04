@@ -3,6 +3,7 @@
 #include "src/security/ContentCipher.h"
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/RowSeal.h"
+#include "src/store/mongo/MongoStore.h"
 #include "src/utils/dotenv.h"
 
 #include <bsoncxx/builder/basic/array.hpp>
@@ -28,16 +29,6 @@
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_array;
 using bsoncxx::builder::basic::make_document;
-
-// GCC reads the optional<> members of a mongocxx options object as possibly uninitialized while one is filled in
-// (as MessageDatabase.cpp says); Clang has neither the false positive nor the warning group.
-#if defined(__GNUC__) && !defined(__clang__)
-#define HUB_MONGO_OPTIONS_BEGIN _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wmaybe-uninitialized\"")
-#define HUB_MONGO_OPTIONS_END   _Pragma("GCC diagnostic pop")
-#else
-#define HUB_MONGO_OPTIONS_BEGIN
-#define HUB_MONGO_OPTIONS_END
-#endif
 
 namespace synapsys::services::plexushub {
 
@@ -305,9 +296,7 @@ namespace {
     bool withDb(mongocxx::pool* pool, const std::string& dbName, const char* what, Body body) {
         if (!pool) return false;
         try {
-            auto entry = pool->acquire();
-            auto db = (*entry)[dbName];
-            return body(db);
+            return mongostore::withDb(*pool, dbName, body);
         } catch (const std::exception& e) {
             qWarning() << "plexus hub:" << what << "failed:" << e.what();
             return false;
@@ -382,10 +371,7 @@ HostStore::HostStore() {
     try {
         dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "");
         if (dbName_.empty()) return;
-        auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
-        uri += (uri.find('?') == std::string::npos) ? '?' : '&';
-        uri += "maxPoolSize=8&waitQueueTimeoutMS=15000";
-        pool_ = std::make_unique<mongocxx::pool>(mongocxx::uri{ uri });
+        pool_ = mongostore::makePool(8, 15000);
         ensureIndexes();
         ready_ = true;
     } catch (const std::exception& e) {
@@ -399,13 +385,6 @@ void HostStore::ensureIndexes() {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
-    mongocxx::options::index unique;
-    unique.unique(true);
-    db[kServers].create_index(make_document(kvp("hub", 1)));
-    db[kServers].create_index(make_document(kvp("fp", 1)));
-    db[kMembers].create_index(make_document(kvp("hub", 1), kvp("left", 1), kvp("fp", 1), kvp("userId", 1)));
-    db[kMembers].create_index(make_document(kvp("fp", 1), kvp("userId", 1)));
-    db[kChannels].create_index(make_document(kvp("hub", 1)));
     // History by (hub, channel, thread, seq desc): one seq per channel, and one per thread for its replies (protocol 65; the
     // first index without the thread would refuse a reply's seq, so it goes).
     // Looked for first: a store made since protocol 65 has none. A drop that fails throws on, and the hub store is not opened
@@ -418,27 +397,22 @@ void HostStore::ensureIndexes() {
         }
         if (old) db[kPosts].indexes().drop_one("hub_1_ch_1_seq_-1");
     }
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("thread", 1), kvp("seq", -1)), unique);
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("thread", 1), kvp("seq", -1)));
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("replies.last", -1)));
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("pinnedAt", -1)));
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("stored", -1)));   // The search index's build (protocol 66).
-    db[kReactions].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", 1)));
-    db[kReactions].create_index(make_document(kvp("hub", 1), kvp("postId", 1)));
-    db[kReactions].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
-    db[kReactions].create_index(make_document(kvp("on", 1), kvp("time", 1)));   // The hourly sweep of reactions taken back.
-    db[kAvatars].create_index(make_document(kvp("hub", 1)));
-    db[kAvatars].create_index(make_document(kvp("fp", 1)));
-    db[kCards].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
-    db[kCards].create_index(make_document(kvp("fp", 1)));
-    db[kRoles].create_index(make_document(kvp("hub", 1)));
-    db[kRoles].create_index(make_document(kvp("fp", 1)));
-    db[kBans].create_index(make_document(kvp("hub", 1), kvp("at", -1)));
-    db[kBans].create_index(make_document(kvp("fp", 1)));
-    db[kModActs].create_index(make_document(kvp("at", 1)));
-    db[kModActs].create_index(make_document(kvp("hub", 1)));
-    db[kPointers].create_index(make_document(kvp("at", 1)));
+    mongostore::createIndexes(db, {
+        { kServers, { { "hub", 1 } } }, { kServers, { { "fp", 1 } } },
+        { kMembers, { { "hub", 1 }, { "left", 1 }, { "fp", 1 }, { "userId", 1 } } }, { kMembers, { { "fp", 1 }, { "userId", 1 } } },
+        { kChannels, { { "hub", 1 } } },
+        { kPosts, { { "hub", 1 }, { "ch", 1 }, { "thread", 1 }, { "seq", -1 } }, {}, false, true },
+        { kPosts, { { "hub", 1 }, { "thread", 1 }, { "seq", -1 } } }, { kPosts, { { "hub", 1 }, { "ch", 1 }, { "replies.last", -1 } } },
+        { kPosts, { { "hub", 1 }, { "ch", 1 }, { "pinnedAt", -1 } } }, { kPosts, { { "hub", 1 }, { "fp", 1 }, { "userId", 1 } } },
+        { kPosts, { { "hub", 1 }, { "stored", -1 } } },   // The search index's build (protocol 66).
+        { kReactions, { { "hub", 1 }, { "ch", 1 }, { "seq", 1 } } }, { kReactions, { { "hub", 1 }, { "postId", 1 } } },
+        { kReactions, { { "hub", 1 }, { "fp", 1 }, { "userId", 1 } } },
+        { kReactions, { { "on", 1 }, { "time", 1 } } },   // The hourly sweep of reactions taken back.
+        { kAvatars, { { "hub", 1 } } }, { kAvatars, { { "fp", 1 } } },
+        { kCards, { { "hub", 1 }, { "fp", 1 }, { "userId", 1 } } }, { kCards, { { "fp", 1 } } },
+        { kRoles, { { "hub", 1 } } }, { kRoles, { { "fp", 1 } } },
+        { kBans, { { "hub", 1 }, { "at", -1 } } }, { kBans, { { "fp", 1 } } },
+        { kModActs, { { "at", 1 } } }, { kModActs, { { "hub", 1 } } }, { kPointers, { { "at", 1 } } } });
 }
 
 std::vector<Hub> HostStore::hubs(bool* ok, bool withStaged) {
@@ -728,8 +702,8 @@ QHash<QString, int> HostStore::membersPerServer(const QString& hub) {
 std::optional<Member> HostStore::member(const QString& hub, const QString& fp, uint64_t userId, bool* ok) {
     std::optional<Member> out;
     const bool answered = withDb(pool_.get(), dbName_, "reading a hub member", [&](mongocxx::database& db) {
-        const auto v = db[kMembers].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
-        if (!v || !docseal::verify(kMembers, v->view())) return true;
+        const auto v = mongostore::findVerified(db[kMembers], make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        if (!v) return true;
         out = memberFrom(v->view());
         return true;
     });
@@ -741,11 +715,11 @@ std::vector<Member> HostStore::members(const QString& hub, int offset, int limit
     std::vector<Member> out;
     withDb(pool_.get(), dbName_, "reading a hub's members", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("fp", 1), kvp("userId", 1)));
         opts.skip(std::max(0, offset));
         opts.limit(std::clamp(limit, 1, 1000));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kMembers].find(make_document(kvp("hub", s(hub)), kvp("left", false)).view(), opts))
             if (docseal::verify(kMembers, v)) out.push_back(memberFrom(v));
         return true;
@@ -882,9 +856,9 @@ int HostStore::pruneLeft(const QString& hub, const QString& fp, int max) {
     std::vector<uint64_t> candidates;
     const bool read = withDb(pool_.get(), dbName_, "reading a server's left hub members", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(std::clamp(max, 1, 1000) * 4);
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kMembers].find(make_document(kvp("hub", s(hub)), kvp("left", true), kvp("fp", s(fp))).view(), opts))
             candidates.push_back(static_cast<uint64_t>(i64(v, "userId")));
         return true;
@@ -915,9 +889,9 @@ bool HostStore::trimCards(const QString& hub, const QString& fp, uint64_t userId
     std::vector<Card> cards;
     const bool read = withDb(pool_.get(), dbName_, "reading a hub member's cards", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("card.issuedAt", 1)));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kCards].find(make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view(), opts))
             if (const auto c = sub(v, "card"); c && docseal::verify(kCards, v)) cards.push_back(cardFrom(*c));
         return true;
@@ -984,8 +958,8 @@ std::vector<QString> HostStore::hubsOfMember(const QString& fp, uint64_t userId)
 std::optional<Post> HostStore::post(const QString& hub, const QString& postId) {
     std::optional<Post> out;
     withDb(pool_.get(), dbName_, "reading a hub post", [&](mongocxx::database& db) {
-        const auto v = db[kPosts].find_one(make_document(kvp("_id", postDocId(hub, postId))).view());
-        if (!v || !docseal::verify(kPosts, v->view())) return true;
+        const auto v = mongostore::findVerified(db[kPosts], make_document(kvp("_id", postDocId(hub, postId))).view());
+        if (!v) return true;
         out = postFrom(v->view());
         return true;
     });
@@ -1087,10 +1061,10 @@ std::vector<Post> HostStore::history(const QString& hub, const QString& channel,
         else filter.append(kvp("thread", s(thread)));
         if (before > 0) filter.append(kvp("seq", make_document(kvp("$lt", static_cast<int64_t>(before)))));
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("seq", -1)));
         opts.limit(std::clamp(limit, 1, kMaxHistoryPage + 1));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(filter.view(), opts))
             if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
         return true;
@@ -1129,12 +1103,12 @@ bool HostStore::eachPostForIndex(const QString& hub, int limit, const std::funct
         qint64 from = 0;
         {
             mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
             opts.sort(make_document(kvp("stored", -1)));
             opts.skip(std::max(0, limit - 1));
             opts.limit(1);
             opts.projection(make_document(kvp("stored", 1)));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
             auto filter = stillThere();
             for (const auto& v : db[kPosts].find(filter.view(), opts)) from = i64(v, "stored");
         }
@@ -1144,11 +1118,11 @@ HUB_MONGO_OPTIONS_END
         auto filter = stillThere();
         if (from > 0) filter.append(kvp("stored", make_document(kvp("$gte", static_cast<int64_t>(from)))));
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("stored", 1)));
         opts.limit(std::max(1, limit) + 1000);   // Ties at the bound may add a few; never without end.
         opts.batch_size(500);
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(filter.view(), opts))
             if (docseal::verify(kPosts, v)) visit(postFrom(v));
         return true;
@@ -1161,9 +1135,9 @@ QSet<QString> HostStore::deletePostsOf(const QString& hub, const QString& fp, ui
     withDb(pool_.get(), dbName_, "reading a hub member's posts", [&](mongocxx::database& db) {
         // Read without the words (the hashed fields, projected away and checked as such): only ids, threads and counts matter.
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("text", 0), kvp("edit", 0)));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view(),
                                              opts))
             if (docseal::verify(kPosts, v, { "text", "edit" })) authored.push_back(postFrom(v));
@@ -1271,10 +1245,10 @@ std::vector<Post> HostStore::threads(const QString& hub, const QString& channel,
         filter.append(kvp("replies.count", make_document(kvp("$gt", static_cast<int64_t>(0)))));
         appendStillThere(filter);
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("replies.last", -1)));
         opts.limit(std::clamp(limit, 1, kMaxThreadsPage + 1));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(filter.view(), opts))
             if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
         return true;
@@ -1286,11 +1260,11 @@ std::vector<Post> HostStore::pins(const QString& hub, const QString& channel, in
     std::vector<Post> out;
     withDb(pool_.get(), dbName_, "reading a hub channel's pins", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("pinnedAt", -1)));
         opts.skip(std::max(0, offset));
         opts.limit(std::clamp(limit, 1, kMaxPins + 1));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(make_document(kvp("hub", s(hub)), kvp("ch", s(channel)), kvp("pinned", true)).view(), opts))
             if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
         return true;
@@ -1320,9 +1294,9 @@ HostStore::Removal HostStore::removePostsOf(const QString& hub, const QString& f
     withDb(pool_.get(), dbName_, "reading a hub member's posts", [&](mongocxx::database& db) {
         // Without the words (projected away, checked as such): nothing is opened.
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("text", 0), kvp("edit", 0)));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kPosts].find(byAuthor().view(), opts))
             if (docseal::verify(kPosts, v, { "text", "edit" })) found.push_back(postFrom(v));
         return true;
@@ -1384,8 +1358,8 @@ std::vector<RoleRow> HostStore::roles(const QString& hub) {
 std::optional<RoleRow> HostStore::role(const QString& hub, const QString& fp, uint64_t userId) {
     std::optional<RoleRow> out;
     withDb(pool_.get(), dbName_, "reading a hub role", [&](mongocxx::database& db) {
-        const auto v = db[kRoles].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
-        if (v && docseal::verify(kRoles, v->view())) out = roleFrom(v->view());
+        const auto v = mongostore::findVerified(db[kRoles], make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        if (v) out = roleFrom(v->view());
         return true;
     });
     return out;
@@ -1429,12 +1403,12 @@ std::vector<BanRow> HostStore::bans(const QString& hub, int limit, int offset) {
     std::vector<BanRow> out;
     withDb(pool_.get(), dbName_, "reading a hub's bans", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         // Newest first, ties by id, so pages that follow each other neither repeat nor skip one.
         opts.sort(make_document(kvp("at", -1), kvp("_id", 1)));
         opts.skip(std::clamp(offset, 0, kMaxBans));
         opts.limit(std::clamp(limit, 1, kMaxBans));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kBans].find(make_document(kvp("hub", s(hub))).view(), opts))
             if (docseal::verify(kBans, v)) out.push_back(banFrom(v));
         return true;
@@ -1454,8 +1428,8 @@ int HostStore::banCount(const QString& hub) {
 std::optional<BanRow> HostStore::ban(const QString& hub, const QString& fp, uint64_t userId, bool* ok) {
     std::optional<BanRow> out;
     const bool answered = withDb(pool_.get(), dbName_, "reading a hub ban", [&](mongocxx::database& db) {
-        const auto v = db[kBans].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
-        if (v && docseal::verify(kBans, v->view())) out = banFrom(v->view());
+        const auto v = mongostore::findVerified(db[kBans], make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        if (v) out = banFrom(v->view());
         return true;
     });
     if (ok) *ok = answered;
@@ -1465,8 +1439,8 @@ std::optional<BanRow> HostStore::ban(const QString& hub, const QString& fp, uint
 std::optional<bool> HostStore::banned(const QString& hub, const QString& fp, uint64_t userId) {
     std::optional<bool> out;
     withDb(pool_.get(), dbName_, "reading a hub ban", [&](mongocxx::database& db) {
-        const auto v = db[kBans].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
-        out = v && docseal::verify(kBans, v->view());
+        const auto v = mongostore::findVerified(db[kBans], make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        out = v.has_value();
         return true;
     });
     return out;
@@ -1541,9 +1515,9 @@ std::map<QString, std::vector<Reaction>> HostStore::reactions(const QString& hub
         bsoncxx::builder::basic::array in;
         for (const QString& id : postIds) in.append(s(id));
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("time", 1)));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         // Only those on (a document from before "on" was kept counts as on): a reaction taken back is kept for its time alone.
         for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", in))), kvp("on", make_document(kvp("$ne", false)))).view(), opts)) {
             if (!docseal::verify(kReactions, v)) continue;
@@ -1558,8 +1532,8 @@ HUB_MONGO_OPTIONS_END
 std::optional<Reaction> HostStore::reaction(const Post& post, const QString& fp, uint64_t userId, const QString& emoji, bool* failed) {
     std::optional<Reaction> out;
     *failed = !withDb(pool_.get(), dbName_, "reading a hub reaction", [&](mongocxx::database& db) {
-        const auto v = db[kReactions].find_one(make_document(kvp("_id", reactionId(post, fp, userId, emoji))).view());
-        if (v && docseal::verify(kReactions, v->view())) out = reactionFrom(v->view());
+        const auto v = mongostore::findVerified(db[kReactions], make_document(kvp("_id", reactionId(post, fp, userId, emoji))).view());
+        if (v) out = reactionFrom(v->view());
         return true;
     });
     return out;
@@ -1644,10 +1618,10 @@ namespace {
         filter.append(kvp("hub", s(hub)));
         if (!after.isEmpty()) filter.append(kvp("_id", make_document(kvp("$gt", s(after)))));
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
         opts.limit(std::clamp(limit, 1, 1000));
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         last->clear();
         for (const auto& v : db[coll].find(filter.view(), opts)) {
             // The cursor moves past a document that fails its seal too: it is no part of the hub, here or anywhere.
@@ -1845,10 +1819,10 @@ std::optional<AvatarDoc> HostStore::avatarFrom(const QString& hub, const QString
         filter.append(kvp("hub", s(hub)));
         if (!from.isEmpty()) filter.append(kvp("_id", make_document(kvp(std::string(inclusive ? "$gte" : "$gt"), s(from)))));
         mongocxx::options::find opts;
-HUB_MONGO_OPTIONS_BEGIN
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
         opts.limit(8);
-HUB_MONGO_OPTIONS_END
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& v : db[kAvatars].find(filter.view(), opts)) {
             if (!docseal::verify(kAvatars, v)) continue;
             AvatarDoc a;

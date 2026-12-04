@@ -105,15 +105,8 @@ void MessageController::purgeOrphanedMessages() {
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
-    msgDb.removeForums(orphans);
-    const std::vector<uint64_t> pages = msgDb.removeDocs(orphans);
-    attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
-    msgDb.removeLists(orphans);
-    msgDb.removeEvents(orphans);
-    msgDb.removeScheduling(orphans);
-    msgDb.removePostAcksIn(orphans);
-    const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(orphans);
-    attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
+    const std::vector<uint64_t> files = msgDb.removeChannelContent(orphans);
+    attachmentDb.removeForMessages(QVector<uint64_t>(files.begin(), files.end()));
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -847,15 +840,8 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     // A Watch together session showing something of theirs ends.
     if (mediaItemsGone_ && !messages.empty()) mediaItemsGone_(messages);
-    msgDb.removeForums(removedChannels);
-    const std::vector<uint64_t> pages = msgDb.removeDocs(removedChannels);
-    attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
-    msgDb.removeLists(removedChannels);
-    msgDb.removeEvents(removedChannels);
-    msgDb.removeScheduling(removedChannels);
-    msgDb.removePostAcksIn(removedChannels);
-    const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(removedChannels);
-    attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
+    const std::vector<uint64_t> files = msgDb.removeChannelContent(removedChannels);
+    attachmentDb.removeForMessages(QVector<uint64_t>(files.begin(), files.end()));
 
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
@@ -2032,20 +2018,8 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     // Nothing left that names them: their votes and answers go, the counts with them.
     if (removeMetadata) msgDb.removeCardAnswersBy(userId);
 
-    // Pages are everyone's work and stay; they no longer say who wrote them.
-    if (removeMetadata) msgDb.anonymizeDocs(userId, anonymous);
-
-    // Nor who pinned, started, followed, solved or changed the rules.
-    if (removeMetadata) msgDb.anonymizeMetadata(userId, anonymous);
-
-    // Nothing in a list is theirs to do any more; with their metadata, nothing names them or counts their votes.
-    msgDb.anonymizeLists(userId, anonymous, removeMetadata);
-
-    // Nothing they said about going stands; with their metadata, nothing they organised names them.
-    msgDb.anonymizeEvents(userId, anonymous, removeMetadata);
-
-    // Nothing they said about when they are free stands; with their metadata, nothing they asked names them.
-    msgDb.anonymizeScheduling(userId, anonymous, removeMetadata);
+    // Pages, lists and the rest are everyone's work and stay; with their metadata, nothing names them or counts their votes.
+    msgDb.anonymizeAccount(userId, anonymous, removeMetadata);
     return purge.channels;
 }
 

@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 
+#include <bsoncxx/document/value.hpp>
 #include <mongocxx/pool.hpp>
 #include <mongocxx/instance.hpp>
 #include <mongocxx/uri.hpp>
@@ -814,9 +815,6 @@ namespace synapsys::services {
         /** @brief Lets go of thread @p threadId as an event's discussion. @return The event it was; 0 for none. */
         uint64_t clearEventThread(uint64_t threadId);
 
-        /** @brief Deletes these calendars' events, and their answers. */
-        void removeEvents(const std::vector<uint64_t>& channelIds);
-
         /** @brief How many said what, about one occurrence of an event. */
         struct RsvpCount {
             uint64_t eventId = 0;
@@ -848,9 +846,6 @@ namespace synapsys::services {
         /** @brief Says, or takes back, one account's answer about one occurrence. An empty @p status takes it back. */
         void setRsvp(uint64_t eventId, uint64_t channelId, qint64 occurrence, uint64_t userId, const QString& status,
                      const QJsonArray& answers);
-
-        /** @brief An account gone: its answers go; with its metadata, nothing it organised names it. */
-        void anonymizeEvents(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         // --- Scheduling (model/Scheduling.h) ---
 
@@ -891,12 +886,6 @@ namespace synapsys::services {
 
         /** @brief Keeps one account's answer to a poll, replacing any it gave. */
         void setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free);
-
-        /** @brief Deletes these channels' polls and their answers. */
-        void removeScheduling(const std::vector<uint64_t>& channelIds);
-
-        /** @brief An account gone: its answers go; with its metadata, nothing it asked names it. */
-        void anonymizeScheduling(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         // --- Media (model/Media.h) ---
 
@@ -1000,8 +989,11 @@ namespace synapsys::services {
          */
         void removeForumPosts(const std::vector<uint64_t>& ids);
 
-        /** @brief Forgets everything about these forums: their posts, votes and settings. */
-        void removeForums(const std::vector<uint64_t>& channelIds);
+        /** @brief Deletes what these channels held beside their messages. @return The pages and waiting posts whose files go. */
+        std::vector<uint64_t> removeChannelContent(const std::vector<uint64_t>& channelIds);
+
+        /** @brief An account gone: its answers and assignments go; with @p removeMetadata, nothing names it any more. */
+        void anonymizeAccount(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         /** @brief A forum's guidelines and tags as kept. */
         struct ForumSettingsRecord {
@@ -1137,9 +1129,6 @@ namespace synapsys::services {
          */
         bool docsEditedByOthers(const std::vector<uint64_t>& ids, uint64_t by);
 
-        /** @brief Deletes every page of these channels and their versions. @return The pages that went, for their files. */
-        std::vector<uint64_t> removeDocs(const std::vector<uint64_t>& channelIds);
-
         /**
          * @brief A page of a page's history, newest first.
          * @param more Set to whether there are older ones.
@@ -1156,18 +1145,6 @@ namespace synapsys::services {
 
         /** @return Version @p version of a page; nothing if it does not keep it. */
         std::optional<DocVersionRecord> docVersion(uint64_t pageId, int version);
-
-        /** @brief Pages, versions, templates and comments by @p userId no longer name them. */
-        void anonymizeDocs(uint64_t userId, uint64_t anonymousId);
-
-        /**
-         * @brief Everything else that names @p userId no longer does.
-         *
-         * Who pinned a message, who started or follows a thread, who marked a
-         * forum answer and who changed the rules: metadata, which goes with
-         * an account deleted with its metadata.
-         */
-        void anonymizeMetadata(uint64_t userId, uint64_t anonymousId);
 
         // --- Lists (model/Lists.h) ---
 
@@ -1231,9 +1208,6 @@ namespace synapsys::services {
         /** @brief Deletes these items. */
         void removeListItems(const std::vector<uint64_t>& ids);
 
-        /** @brief Deletes every item and the settings of these lists. @return Their items' comment threads. */
-        std::vector<uint64_t> removeLists(const std::vector<uint64_t>& channelIds);
-
         /** @brief A list's columns and labels as kept. */
         struct ListSettingsRecord {
             QString content;          ///< Sealed under the list's key; see model::lists::SettingsText.
@@ -1246,12 +1220,6 @@ namespace synapsys::services {
 
         /** @brief Keeps a list's settings, and takes the labels it no longer has off its items. */
         void saveListSettings(uint64_t channelId, const ListSettingsRecord& settings, uint64_t by);
-
-        /**
-         * @brief A deleted account in lists: nothing is assigned to it any more. With @p removeMetadata,
-         *        items and activity no longer name it, and its votes go, the counts with them.
-         */
-        void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         // --- Scheduled posts (model/Post.h) ---
 
@@ -1270,10 +1238,9 @@ namespace synapsys::services {
         /** @brief Keeps a waiting post, or writes it again over the one with its id. */
         bool saveScheduledPost(const model::posts::ScheduledPost& post, bool mustExist = false);
 
-        /** @return The waiting posts removed: by id, by group, in channels, or by an author. */
+        /** @return The waiting posts removed: by id, by group, or by an author. */
         bool removeScheduledPost(uint64_t id);
         std::vector<uint64_t> removeScheduledGroup(uint64_t groupId);
-        std::vector<uint64_t> removeScheduledIn(const std::vector<uint64_t>& channelIds);
         std::vector<uint64_t> removeScheduledBy(uint64_t authorId);
 
         // --- Posts that ask to be confirmed ---
@@ -1312,8 +1279,7 @@ namespace synapsys::services {
         /** @return @p userId's reminders since @p afterMs, newest first, at most @p limit. */
         std::vector<PostReminder> postReminders(uint64_t userId, qint64 afterMs, int limit);
 
-        /** @brief Forgets what posts in channels, or an account, had to do with Got it. */
-        void removePostAcksIn(const std::vector<uint64_t>& channelIds);
+        /** @brief Forgets what an account had to do with Got it. */
         void forgetPostAcker(uint64_t userId);
 
         /** @brief A list template kept for the whole server: its content as model::lists::templateFrom() wrote it. */
@@ -1368,6 +1334,13 @@ namespace synapsys::services {
          * skip it.
          */
         void sealStoredText();
+
+        /** @brief A message checked without its text, or none (an unknown or unsealed one). */
+        std::optional<bsoncxx::document::value> messageHeader(const QString& messageId);
+        /** @brief Whether a checked marker of @p name is in meta. */
+        bool metaMarked(const std::string& name);
+        /** @brief Sets the marker @p name in meta, sealed. */
+        void markMeta(const std::string& name);
 
         /**
          * @brief Seals what decides what a stored reflex may do beside it, once.

@@ -19,6 +19,7 @@
 
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/FieldCipher.h"
+#include "src/store/mongo/MongoStore.h"
 
 using namespace synapsys::services;
 using bsoncxx::builder::basic::kvp;
@@ -84,6 +85,18 @@ private slots:
         const auto sealed = channel();
         QVERIFY(!docseal::verify("categories", sealed.view()));
         QVERIFY(docseal::verify("attachment_chunks", sealed.view()));  // not sealed: never checked
+    }
+
+    void aCheckedReadAnswersAsVerifyRowForRow() {
+        const auto sealed = channel();
+        const std::vector<bsoncxx::document::value> rows{ sealed, changed(sealed, "name", "rules"), without(sealed, "_m"),
+                                                          changed(sealed, "_id", int64_t{ 6 }) };
+        for (const auto& row : rows) {
+            QCOMPARE(mongostore::verifiedOne("channels", row).has_value(), docseal::verify("channels", row.view()));
+            QCOMPARE(mongostore::verifiedOne("categories", row).has_value(), false);
+        }
+        QVERIFY(!mongostore::verifiedOne("channels", std::nullopt));
+        QVERIFY(mongostore::verifiedOne("channels", sealed)->view() == sealed.view());
     }
 
     void orderDoesNotCountButIntegerWidthDoes() {
