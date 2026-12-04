@@ -1,21 +1,13 @@
 /**
 * @file HandlerSupport.h
- * @brief Guards shared by every command handler.
+ * @brief What the handlers share: who is on a socket, permissions, live delivery and ending sessions, refusals, limits.
  * @author SashexSRB
- *
- * These were private members of CommandController. As its request clusters
- * move out into handlers/, the ones they all share become free functions
- * taking ServerContext explicitly, rather than a base class nobody would
- * otherwise need to inherit.
  */
 
 #pragma once
 
-#include "src/services/RateLimiter.h"
-
-#include <QRegularExpression>
-
 #include "src/app/ServerContext.h"
+#include "src/handlers/base/AuditLog.h"
 #include "src/handlers/base/ErrorCode.h"
 #include "src/model/Role.h"
 #include "src/rules/BoundedJson.h"
@@ -244,35 +236,6 @@ namespace synapsys::controller {
      */
     uint64_t revocationEpochLocked();
 
-    /**
-     * @brief Records something done to the server in the audit log.
-     *
-     * Called once it has taken effect. Never stands in the way of it: a
-     * write that fails is reported in the server log and the action stands.
-     * Entries older than AUDIT_LOG_DAYS (90 by default) are cleared out now
-     * and then on the way.
-     *
-     * @param ctx The server's shared state and services.
-     * @param actorId Who did it; model::kAuditConsole for the console.
-     * @param action What was done.
-     * @param kind What it was done to.
-     * @param targetId Its id, or 0.
-     * @param details What changed. Ids and names of channels, categories and
-     *        roles only: never a username, which is sealed where this is not.
-     * @return The entry's id; 0 if it could not be written.
-     */
-    uint64_t recordAudit(ServerContext& ctx, uint64_t actorId, model::AuditAction action, model::AuditTarget kind,
-               uint64_t targetId, const QJsonObject& details = {});
-
-    /** @brief Writes @p entry, its actor, action and details set, under a new id. @return Its id; 0 if not written. */
-    uint64_t recordAudit(ServerContext& ctx, model::AuditEntry entry);
-
-    /**
-     * @return @p details naming @p thread for the audit log: its name, or for a private one only that it was
-     *         private, whose name is for those let in, not for every reader of the log.
-     */
-    QJsonObject withThread(QJsonObject details, const model::Thread& thread);
-
     /** @brief Whether @p s is a transport hash: 64 lower-case hex digits. */
     inline bool isTransportHash(const QString& s) { return synapsys::json::hexIn(s, 64); }
 
@@ -447,16 +410,6 @@ namespace synapsys::controller {
                                               uint64_t author, bool& allowed);
 
     /**
-     * @return The channel a thread belongs to, or @p channelId itself for a channel.
-     *
-     * What the audit log records: a thread's id would outlive the thread, and
-     * a reader could no longer be told whether its channel is one they see.
-     */
-    uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId);
-
-    // --- Time-outs, locks, slow mode and the invite pause ---------------------
-
-    /**
      * @brief Why someone may not add to a channel now, though they may see it.
      *
      * Most writes need a bit a time-out or a lock takes away, and are refused
@@ -510,39 +463,6 @@ namespace synapsys::controller {
      * @return How many sessions it went to.
      */
     int sendToUsers(ServerContext& ctx, quint32 magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies);
-
-    /** @brief Tells the clients a time-out began, changed or ended: the account's tree, and everyone's roster. */
-    void announceTimeoutChange(ServerContext& ctx, uint64_t userId);
-
-    /** @brief Ends a time-out at its time, if it is still the same one then. */
-    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs);
-
-    /** @brief Lifts a channel's lock at its time, if it is still the same one then. */
-    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs);
-
-    /** @brief Ends the invite pause at its time, if it is still the same one then. */
-    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs);
-
-    /** @brief Sends the invite pause to everyone who may see the Invites page: Create Invites or Ban Members. */
-    void broadcastInvitePause(ServerContext& ctx);
-
-    /** @return The codes that still register an account, oldest first: {code, createdAt, expiresAt, by}. */
-    QJsonArray liveInvitesJson(ServerContext& ctx);
-
-    /** @brief Sends the codes still waiting to everyone with Create Invites; after any is made, used or revoked. */
-    void broadcastInvites(ServerContext& ctx);
-
-    /**
-     * @brief At start: a timer for every time-out, lock and pause in force, the slow-mode sweep,
-     *        and the hourly retention sweep (audit log, resume chains, released usernames, invite codes).
-     */
-    void scheduleModerationTimers(ServerContext& ctx);
-
-    /** @brief At shutdown, once the Scheduler is stopped: no retention sweep starts, and one under way is waited for. */
-    void stopRetentionSweeps();
-
-    /** @brief Removes audit log entries older than AUDIT_LOG_DAYS. @return How many went. */
-    int pruneAuditLog(ServerContext& ctx);
 
     /**
      * @return What deleting someone else's message of @p kind takes: an announcement's,

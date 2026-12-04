@@ -1,6 +1,7 @@
 #include "src/handlers/chat/ChannelBatchHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
+#include "src/handlers/base/Timers.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"

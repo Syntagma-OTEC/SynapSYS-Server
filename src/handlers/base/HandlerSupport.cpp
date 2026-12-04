@@ -1,34 +1,25 @@
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/rules/DeviceRules.h"
-#include "src/handlers/devices/SyncHandler.h"
-#include "src/rules/SyncRules.h"
-
-#include <unordered_set>
-#include "src/services/PresenceController.h"
-#include "src/reflexes/ReflexEngine.h"
-
 #include "src/model/Card.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Forum.h"
 #include "src/network/OutboundQueue.h"
+#include "src/reflexes/ReflexEngine.h"
+#include "src/rules/DeviceRules.h"
+#include "src/rules/SyncRules.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/dotenv.h"
 
 #include <QDateTime>
-#include <QDebug>
 #include <QHash>
-#include <QRunnable>
-#include <QThreadPool>
 
 #include <sodium.h>
 
-#include <atomic>
+#include <mutex>
+#include <unordered_set>
+#include <vector>
 
 #include <sys/socket.h>
-#include <algorithm>
-#include <mutex>
-#include <vector>
 
 namespace synapsys::controller {
 
@@ -65,12 +56,6 @@ namespace synapsys::controller {
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
         return model::hasPermission(channelPermissions(ctx, userId, channelId), wanted);
-    }
-
-    QJsonObject withThread(QJsonObject details, const model::Thread& thread) {
-        if (thread.isPrivate) details["private"] = true;
-        else details["thread"] = thread.name;
-        return details;
     }
 
     void decorateWithRoles(ServerContext& ctx, model::User& user) {
@@ -311,41 +296,6 @@ namespace synapsys::controller {
         return content.toUcs4().size() >= 2;
     }
 
-    uint64_t recordAudit(ServerContext& ctx, uint64_t actorId, model::AuditAction action, model::AuditTarget kind,
-               uint64_t targetId, const QJsonObject& details) {
-        model::AuditEntry entry;
-        entry.actorId = actorId;
-        entry.action = model::auditKey(action);
-        entry.targetKind = kind;
-        entry.targetId = targetId;
-        entry.details = details;
-        return recordAudit(ctx, std::move(entry));
-    }
-
-    uint64_t recordAudit(ServerContext& ctx, model::AuditEntry entry) {
-        entry.id = generateSnowflake();
-        if (!ctx.userDatabase.appendAuditEntry(entry)) {
-            qWarning() << "Audit log: could not record" << entry.action;
-            return 0;
-        }
-
-        // At most once an hour, whichever worker gets there first. The
-        // hourly retention sweep prunes too, for a server nobody moderates.
-        static std::atomic<qint64> nextPrune{0};
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        qint64 due = nextPrune.load();
-        if (now >= due && nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) pruneAuditLog(ctx);
-        return entry.id;
-    }
-
-    int pruneAuditLog(ServerContext& ctx) {
-        static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
-        const qint64 cutoffMs = QDateTime::currentMSecsSinceEpoch() - qint64(days) * 24 * 3600 * 1000;
-
-        // The same layout generateSnowflake() writes: milliseconds above bit 22.
-        return ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
-    }
-
     // Author names are resolved at read time, from user_id, in one batched
     // lookup rather than one per message; the role shown is the top one they
     // hold now, from memory. Cards carry their state as it is now, with what
@@ -533,11 +483,6 @@ namespace synapsys::controller {
         return threads;
     }
 
-    uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
-        const uint64_t parent = ctx.messageController.parentOf(channelId);
-        return parent != 0 ? parent : channelId;
-    }
-
     std::optional<ErrorCode> blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
         switch (ctx.services.blocks.between(from, to)) {
             case services::BlockList::Between::First:  return ErrorCode::BlockedByYou;
@@ -621,225 +566,5 @@ namespace synapsys::controller {
             if (target.channel->layer->sendSecure(target.channel->socket(), magic, 0, body)) ++sent;
         }
         return sent;
-    }
-
-    void announceTimeoutChange(ServerContext& ctx, uint64_t userId) {
-        // Their channels' permissions, from which their client draws what it
-        // offers, and the badge everyone sees on them.
-        ctx.messageController.sendChannelStructureToUser(userId);
-        if (ctx.presence) ctx.presence->refreshUserList();
-    }
-
-    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs) {
-        ctx.services.scheduler.at(untilMs, QStringLiteral("timeout:") + QString::number(userId), [&ctx, userId, untilMs] {
-            if (ctx.roles.clearTimeout(userId, untilMs)) announceTimeoutChange(ctx, userId);
-        });
-    }
-
-    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs) {
-        ctx.services.scheduler.at(untilMs, QStringLiteral("lock:") + QString::number(channelId), [&ctx, channelId, untilMs] {
-            if (ctx.roles.liftExpiredLock(channelId, untilMs)) ctx.messageController.broadcastChannelStructure();
-        });
-    }
-
-    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs) {
-        ctx.services.scheduler.at(untilMs, QStringLiteral("invite-pause"), [&ctx, untilMs] {
-            if (ctx.services.invitePause.resume(untilMs)) broadcastInvitePause(ctx);
-        });
-    }
-
-    void broadcastInvitePause(ServerContext& ctx) {
-        const auto targets = ctx.state.signedInSessions(model::everyone());
-
-        // Asked after the lock is dropped, as the roster does.
-        const QJsonObject body = ctx.services.invitePause.json();
-        for (const auto& target : targets) {
-            const quint64 perms = ctx.roles.serverPermissions(target.userId);
-            if (!model::hasPermission(perms, model::CreateInvites) && !model::hasPermission(perms, model::BanMembers)) continue;
-            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
-        }
-    }
-
-    QJsonArray liveInvitesJson(ServerContext& ctx) {
-        QJsonArray out;
-        for (const auto& ic : ctx.services.invites.live()) {
-            out.append(QJsonObject{
-                {"code", ic.code},
-                {"createdAt", ic.createdAt.toString(Qt::ISODate)},
-                {"expiresAt", ic.expiresAt.toString(Qt::ISODate)},
-                {"by", ic.createdBy},
-            });
-        }
-        return out;
-    }
-
-    void broadcastInvites(ServerContext& ctx) {
-        const auto targets = ctx.state.signedInSessions(model::everyone());
-
-        // The codes are ways in: only to whoever may make them, asked after the lock is dropped.
-        const QJsonObject body{ {"invites", liveInvitesJson(ctx)} };
-        for (const auto& target : targets) {
-            if (!model::hasPermission(ctx.roles.serverPermissions(target.userId), model::CreateInvites)) continue;
-            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITES_CHANGED, 0, body);
-        }
-    }
-
-    namespace {
-        /** @brief Every slow mode's writes are forgotten after the longest one, six hours, and a margin. */
-        constexpr qint64 kSlowSweepEveryMs = 10 * 60 * 1000;
-        constexpr qint64 kSlowForgetAfterMs = 6 * 3600 * 1000 + 60 * 1000;
-
-        /** @brief What is kept only for a while goes once its time is up, not only at a restart. */
-        constexpr qint64 kRetentionSweepEveryMs = 3600 * 1000;
-
-        /** @brief Expired attachment records go within minutes; lookups skip them meanwhile. */
-        constexpr qint64 kAttachmentSweepEveryMs = 5 * 60 * 1000;
-
-        /** @brief The sync log's sweep: as often as a compaction's lease lasts, so lapsed pages go within two of them. */
-        constexpr qint64 kSyncSweepEveryMs = sync::kLeaseMs;
-
-        /** @brief Docs files no page or kept version names any more go once a day, the first ten minutes after start. */
-        constexpr qint64 kDocFileSweepEveryMs = 24 * 3600 * 1000;
-        constexpr qint64 kDocFileSweepFirstMs = 10 * 60 * 1000;
-
-        /** @brief The retention sweep's own thread: one at a time, and never the Scheduler's. */
-        QThreadPool& retentionPool() {
-            static QThreadPool* pool = [] {
-                auto* p = new QThreadPool;
-                p->setMaxThreadCount(1);
-                return p;
-            }();
-            return *pool;
-        }
-
-        std::atomic<bool> retentionSweeping{false};
-        std::atomic<bool> attachmentSweeping{false};
-        std::atomic<bool> docFileSweeping{false};
-        std::atomic<bool> syncSweeping{false};
-        std::atomic<bool> retentionStopped{false};
-
-        /**
-         * @brief Hands the sweep to its own thread and returns at once.
-         *
-         * A first run deletes months of audit log, and any of it may wait on
-         * a pooled connection: on the Scheduler's thread that would hold up
-         * every time-out, lock and pause ending meanwhile. One still running
-         * when the next is due is let finish; the next hour comes anyway.
-         */
-        void sweepRetention(ServerContext& ctx) {
-            if (retentionStopped.load() || retentionSweeping.exchange(true)) return;
-
-            retentionPool().start(QRunnable::create([&ctx] {
-                try {
-                    if (!retentionStopped.load()) {
-                        pruneAuditLog(ctx);
-                        ctx.userDatabase.sweepExpired();
-                        ctx.services.invites.prune();
-                    }
-                } catch (const std::exception& e) {
-                    qWarning() << "The retention sweep failed:" << e.what();
-                } catch (...) {
-                    qWarning() << "The retention sweep failed";
-                }
-                retentionSweeping.store(false);
-            }));
-        }
-
-        void scheduleRetentionSweep(ServerContext& ctx) {
-            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kRetentionSweepEveryMs, QStringLiteral("retention-sweep"), [&ctx] {
-                scheduleRetentionSweep(ctx);
-                sweepRetention(ctx);
-            });
-        }
-
-        /** @brief Deletes expired attachment records on the retention sweep's thread, which waits for it at shutdown. */
-        void sweepAttachments(ServerContext& ctx) {
-            if (retentionStopped.load() || attachmentSweeping.exchange(true)) return;
-
-            retentionPool().start(QRunnable::create([&ctx] {
-                if (!retentionStopped.load()) ctx.messageController.attachments().sweepExpired();
-                attachmentSweeping.store(false);
-            }));
-        }
-
-        void scheduleAttachmentSweep(ServerContext& ctx) {
-            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kAttachmentSweepEveryMs, QStringLiteral("attachment-sweep"), [&ctx] {
-                scheduleAttachmentSweep(ctx);
-                sweepAttachments(ctx);
-            });
-        }
-
-        /** @brief Frees docs files nothing names any more, on the retention sweep's thread. */
-        void sweepDocFiles(ServerContext& ctx) {
-            if (retentionStopped.load() || docFileSweeping.exchange(true)) return;
-
-            retentionPool().start(QRunnable::create([&ctx] {
-                try {
-                    if (!retentionStopped.load()) ctx.messageController.sweepDocFiles();
-                } catch (const std::exception& e) {
-                    qWarning() << "The docs file sweep failed:" << e.what();
-                }
-                docFileSweeping.store(false);
-            }));
-        }
-
-        void scheduleDocFileSweep(ServerContext& ctx, qint64 inMs) {
-            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + inMs, QStringLiteral("doc-file-sweep"), [&ctx] {
-                scheduleDocFileSweep(ctx, kDocFileSweepEveryMs);
-                sweepDocFiles(ctx);
-            });
-        }
-
-        /** @brief Settles the sync log's lapsed compactions and stray file pins, on the retention sweep's thread. */
-        void sweepSync(ServerContext& ctx) {
-            if (retentionStopped.load() || syncSweeping.exchange(true)) return;
-
-            retentionPool().start(QRunnable::create([&ctx] {
-                try {
-                    if (!retentionStopped.load()) sweepSyncLog(ctx);
-                } catch (const std::exception& e) {
-                    qWarning() << "The sync log sweep failed:" << e.what();
-                }
-                syncSweeping.store(false);
-            }));
-        }
-
-        void scheduleSyncSweep(ServerContext& ctx) {
-            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSyncSweepEveryMs, QStringLiteral("sync-sweep"), [&ctx] {
-                scheduleSyncSweep(ctx);
-                sweepSync(ctx);
-            });
-        }
-
-        void scheduleSlowModeSweep(ServerContext& ctx) {
-            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
-                ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
-                scheduleSlowModeSweep(ctx);
-            });
-        }
-    }
-
-    void scheduleModerationTimers(ServerContext& ctx) {
-        for (const auto& [userId, until] : ctx.roles.timeoutDeadlines()) scheduleTimeoutEnd(ctx, userId, until);
-        for (const auto& [channelId, until] : ctx.roles.lockDeadlines()) scheduleLockEnd(ctx, channelId, until);
-
-        const auto pause = ctx.services.invitePause.state();
-        if (!pause.indefinite && pause.untilMs != 0) scheduleInvitePauseEnd(ctx, pause.untilMs);
-
-        scheduleSlowModeSweep(ctx);
-        scheduleAttachmentSweep(ctx);
-        scheduleDocFileSweep(ctx, kDocFileSweepFirstMs);
-        scheduleSyncSweep(ctx);
-
-        // Once now, as the server starts, then hourly.
-        ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch(), QStringLiteral("retention-sweep"), [&ctx] {
-            scheduleRetentionSweep(ctx);
-            sweepRetention(ctx);
-        });
-    }
-
-    void stopRetentionSweeps() {
-        retentionStopped.store(true);
-        retentionPool().waitForDone();
     }
 }

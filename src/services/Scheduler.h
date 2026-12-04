@@ -1,6 +1,6 @@
 /**
  * @file Scheduler.h
- * @brief Runs a job at a time: one thread, one heap, for everything that ends by itself.
+ * @brief Runs a job at a time or every so often: one thread, one heap, for everything that ends by itself.
  * @author SashexSRB
  *
  * Time-outs, channel locks and the invite pause end at a time. Whether they
@@ -16,7 +16,9 @@
 
 #include <QHash>
 #include <QString>
+#include <QThreadPool>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -31,7 +33,7 @@ namespace synapsys::services {
      * @brief Runs keyed jobs at their time on a thread of its own.
      *
      * Jobs run one after another, outside the scheduler's lock, so a job may
-     * schedule or cancel others. A job that throws is logged and dropped.
+     * schedule or cancel others. A job that throws is logged and dropped; a repeating one still runs again.
      */
     class Scheduler {
     public:
@@ -53,6 +55,9 @@ namespace synapsys::services {
          * @param job The work.
          */
         void at(qint64 dueMs, const QString& key, Job job);
+
+        /** @brief Runs a job every @p everyMs, the first in @p firstInMs, until its key is cancelled or replaced. */
+        void every(const QString& key, qint64 firstInMs, qint64 everyMs, Job job);
 
         /** @brief Drops the job with a key, if one waits. */
         void cancel(const QString& key);
@@ -82,8 +87,11 @@ namespace synapsys::services {
         struct Waiting {
             uint64_t seq;
             Job job;
+            qint64 everyMs = 0;   ///< 0 for a job that runs once.
         };
 
+        void put(qint64 dueMs, const QString& key, Job job, qint64 everyMs);
+        void push(qint64 dueMs, const QString& key, Waiting& waiting);
         void run();
 
         mutable std::mutex mutex_;
@@ -94,5 +102,15 @@ namespace synapsys::services {
         bool stopping_ = false;
         std::thread thread_;
     };
+
+    /** @brief Starts @p job on @p pool unless the last one started with @p busy is still running. */
+    template <typename Job>
+    void startAlone(QThreadPool& pool, std::atomic<bool>& busy, Job job) {
+        if (busy.exchange(true)) return;
+        pool.start([&busy, job = std::move(job)] {
+            job();
+            busy.store(false);
+        });
+    }
 
 }

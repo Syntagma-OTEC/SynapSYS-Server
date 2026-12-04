@@ -243,9 +243,6 @@ namespace synapsys::controller {
         /** @brief Forgets the rooms and settings of channels that are gone, or hold no calls; roles that are gone leave rooms. */
         void pruneRooms();
 
-        /** @brief Schedules the next sweep. */
-        void scheduleSweep();
-
         /** @brief One sweep; see the class. */
         void sweep();
 

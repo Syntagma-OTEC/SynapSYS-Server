@@ -31,30 +31,44 @@ void Scheduler::stop() {
 }
 
 void Scheduler::at(qint64 dueMs, const QString& key, Job job) {
+    put(dueMs, key, std::move(job), 0);
+}
+
+void Scheduler::every(const QString& key, qint64 firstInMs, qint64 everyMs, Job job) {
+    put(nowMs() + firstInMs, key, std::move(job), std::max<qint64>(everyMs, 1));
+}
+
+void Scheduler::put(qint64 dueMs, const QString& key, Job job, qint64 everyMs) {
     if (!job) return;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) return;
 
-        const uint64_t seq = nextSeq_++;
-        jobs_.insert(key, Waiting{ seq, std::move(job) });
-        heap_.push(Entry{ dueMs, seq, key });
-
-        // Entries of replaced jobs stay until they come up. Keep the heap
-        // from growing past what is waiting when the same keys keep moving.
-        if (heap_.size() > 4 * static_cast<size_t>(jobs_.size()) + 64) {
-            std::priority_queue<Entry, std::vector<Entry>, Later> live;
-            while (!heap_.empty()) {
-                const Entry e = heap_.top();
-                heap_.pop();
-                const auto it = jobs_.constFind(e.key);
-                if (it != jobs_.constEnd() && it->seq == e.seq) live.push(e);
-            }
-            heap_.swap(live);
-        }
+        Waiting& waiting = jobs_[key];
+        waiting.job = std::move(job);
+        waiting.everyMs = everyMs;
+        push(dueMs, key, waiting);
     }
     wake_.notify_all();
+}
+
+void Scheduler::push(qint64 dueMs, const QString& key, Waiting& waiting) {
+    waiting.seq = nextSeq_++;
+    heap_.push(Entry{ dueMs, waiting.seq, key });
+
+    // Entries of replaced jobs stay until they come up. Keep the heap
+    // from growing past what is waiting when the same keys keep moving.
+    if (heap_.size() > 4 * static_cast<size_t>(jobs_.size()) + 64) {
+        std::priority_queue<Entry, std::vector<Entry>, Later> live;
+        while (!heap_.empty()) {
+            const Entry e = heap_.top();
+            heap_.pop();
+            const auto it = jobs_.constFind(e.key);
+            if (it != jobs_.constEnd() && it->seq == e.seq) live.push(e);
+        }
+        heap_.swap(live);
+    }
 }
 
 void Scheduler::cancel(const QString& key) {
@@ -95,8 +109,15 @@ void Scheduler::run() {
         }
 
         heap_.pop();
-        Job job = std::move(it->job);
-        jobs_.erase(it);
+        Job job;
+        if (it->everyMs > 0) {
+            // Re-armed before it runs, under the lock: a cancel meanwhile drops the next run too.
+            job = it->job;
+            push(nowMs() + it->everyMs, next.key, *it);
+        } else {
+            job = std::move(it->job);
+            jobs_.erase(it);
+        }
 
         lock.unlock();
         try {

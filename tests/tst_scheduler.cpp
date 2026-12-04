@@ -1,6 +1,6 @@
 /**
  * @file tst_scheduler.cpp
- * @brief The scheduler that ends time-outs, locks and the invite pause.
+ * @brief The scheduler that ends time-outs, locks and the invite pause, and runs the periodic sweeps.
  *
  * Whether those hold never depends on it, but whether clients are told and
  * the records cleared does: a job must run once, at its time, and not at all
@@ -11,6 +11,8 @@
 #include "src/services/Scheduler.h"
 
 #include <QDateTime>
+#include <QThread>
+#include <QThreadPool>
 
 #include <atomic>
 #include <functional>
@@ -105,6 +107,47 @@ private slots:
         }
         QTest::qWait(200);
         QVERIFY(!ran.load());
+    }
+
+    void aRepeatingJobRunsUntilCancelledEvenFromItsOwnRun() {
+        Scheduler scheduler;
+        std::atomic<int> ran{ 0 };
+        scheduler.every(QStringLiteral("again"), 0, 10, [&] {
+            if (++ran == 3) scheduler.cancel(QStringLiteral("again"));
+        });
+        QTRY_COMPARE_WITH_TIMEOUT(ran.load(), 3, 2000);
+        QTest::qWait(100);
+        QCOMPARE(ran.load(), 3);
+        QCOMPARE(scheduler.pending(), 0);
+    }
+
+    void aRepeatingJobReplacedByAtRunsOnce() {
+        Scheduler scheduler;
+        std::atomic<int> ran{ 0 };
+        scheduler.every(QStringLiteral("k"), 60'000, 10, [&] { ran += 100; });
+        scheduler.at(nowMs(), QStringLiteral("k"), [&] { ++ran; });
+        QTRY_COMPARE_WITH_TIMEOUT(ran.load(), 1, 1000);
+        QTest::qWait(100);
+        QCOMPARE(ran.load(), 1);
+        QCOMPARE(scheduler.pending(), 0);
+    }
+
+    void startAloneSkipsWhileTheLastStillRuns() {
+        QThreadPool pool;
+        std::atomic<bool> busy{ false };
+        std::atomic<bool> release{ false };
+        std::atomic<int> ran{ 0 };
+        synapsys::services::startAlone(pool, busy, [&] { ++ran; while (!release.load()) QThread::msleep(5); });
+        QTRY_VERIFY_WITH_TIMEOUT(busy.load() && ran.load() == 1, 1000);
+        synapsys::services::startAlone(pool, busy, [&] { ++ran; });
+        release = true;
+        pool.waitForDone();
+        QCOMPARE(ran.load(), 1);
+        QVERIFY(!busy.load());
+
+        synapsys::services::startAlone(pool, busy, [&] { ++ran; });
+        pool.waitForDone();
+        QCOMPARE(ran.load(), 2);
     }
 };
 

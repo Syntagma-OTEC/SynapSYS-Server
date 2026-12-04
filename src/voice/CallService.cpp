@@ -116,7 +116,12 @@ CallService::~CallService() {
 
 void CallService::start() {
     pruneRooms();
-    if (liveKit_->enabled()) scheduleSweep();
+    if (!liveKit_->enabled()) return;
+
+    // Never two at once: one that is slow (LiveKit not answering) makes the next wait.
+    ctx_.services.scheduler.every(kSweepKey, kSweepMs, kSweepMs, [this] {
+        if (!stopping_.load()) services::startAlone(*QThreadPool::globalInstance(), sweeping_, [this] { sweep(); });
+    });
 }
 
 void CallService::stop() {
@@ -801,21 +806,6 @@ void CallService::connectionClosed(uint64_t userId, SocketType socket) {
     QThreadPool::globalInstance()->start([this, userId, socket] {
         if (!stopping_.load()) takeOut(userId, socket, QString());
         leaving_.fetch_sub(1);
-    });
-}
-
-void CallService::scheduleSweep() {
-    if (stopping_.load()) return;
-
-    ctx_.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSweepMs, kSweepKey, [this] {
-        // Never two at once: one that is slow (LiveKit not answering) makes the next wait.
-        if (!stopping_.load() && !sweeping_.exchange(true)) {
-            QThreadPool::globalInstance()->start([this] {
-                sweep();
-                sweeping_.store(false);
-            });
-        }
-        scheduleSweep();
     });
 }
 
