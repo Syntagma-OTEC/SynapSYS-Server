@@ -91,7 +91,7 @@ namespace {
 PlexusDm::PlexusDm(UserDatabase& database, PlexusLinks& links, KeyLog* keyLog, const network::ServerIdentity& identity,
                    RateLimiter& chatLimiter, Host host)
     : db_(database), links_(links), keyLog_(keyLog), identity_(identity), chatLimiter_(chatLimiter), host_(std::move(host)),
-      store_(database),
+      store_(database.pool()),
       lookupsPerRemote_(RateLimiter::refilling(kLookupsPerRemoteAccount, 3600)),
       requestsPerRemote_(RateLimiter::refilling(kRequestsPerRemoteAccount, 3600)),
       keysPerRemote_(RateLimiter::refilling(kKeyFetchesPerRemoteAccount, 3600)),

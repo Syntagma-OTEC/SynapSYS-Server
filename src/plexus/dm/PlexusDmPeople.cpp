@@ -411,7 +411,7 @@ void PlexusDm::sendProfile(const Route& route, uint64_t userId, const QList<uint
 void PlexusDm::profileChanged(uint64_t userId) {
     if (stopped_.load()) return;
 
-    const QHash<quint64, QList<uint64_t>> partners = store_.profilePartners(userId);
+    const QHash<quint64, QList<uint64_t>> partners = store_.acceptedPartners(userId);
     if (partners.isEmpty()) return;
 
     // To each link at most once in five minutes: a change within them waits for the tick.
@@ -475,7 +475,7 @@ void PlexusDm::tickPeople(qint64 now) {
         const auto shown = label(linkId);
         const auto r = shown ? route(QByteArray::fromHex(shown->first.toLatin1())) : std::nullopt;
         if (!r) continue;
-        const QList<uint64_t> partners = store_.profilePartners(userId).value(linkId);
+        const QList<uint64_t> partners = store_.acceptedPartners(userId).value(linkId);
         if (!partners.isEmpty()) sendProfile(*r, userId, partners, false);
     }
 

@@ -3,6 +3,7 @@
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/integrity/RowSeal.h"
 #include "src/store/mongo/MongoInstance.h"
+#include "src/store/sql/ConnectionPool.h"
 #include "src/security/ApoptosisSwitch.h"
 #include "src/security/ServerKey.h"
 #include "src/utils/dotenv.h"
@@ -29,8 +30,7 @@ namespace synapsys::services::storageeraser {
 
 namespace {
     /** @brief The user's own connect options, plus a short connect timeout: a database that is down must not hang the check or the drop. */
-    QString withEraserConnectTimeout(const std::string& connectOptions) {
-        QString opts = QString::fromStdString(connectOptions);
+    QString withEraserConnectTimeout(QString opts) {
         if (!opts.isEmpty()) opts += QLatin1Char(';');
         opts += QStringLiteral("MYSQL_OPT_CONNECT_TIMEOUT=5;MYSQL_OPT_READ_TIMEOUT=10;MYSQL_OPT_WRITE_TIMEOUT=10");
         return opts;
@@ -73,30 +73,20 @@ Capability checkCapability() {
 
     // MySQL: a brief connection of its own, closed before this returns.
     {
-        const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
-        const auto user = dotenv::config.get<std::string>("USR_DB_USER", "");
-        const auto pass = dotenv::config.get<std::string>("USR_DB_PASS", "");
-        const auto dbName = dotenv::config.get<std::string>("USR_DB_NAME", "");
-        const int dbPort = dotenv::config.get<int>("USR_DB_PORT", 3306);
-        const auto connectOptions = dotenv::config.get<std::string>("USR_DB_CONNECT_OPTIONS", "");
+        const DbAccount account = DbAccount::fromEnv();
 
-        if (!user.empty() && !dbName.empty()) {
+        if (!account.user.isEmpty() && !account.name.isEmpty()) {
             const std::string name = "storage_eraser_check_" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
             {
                 QSqlDatabase conn = QSqlDatabase::addDatabase("QMYSQL", QString::fromStdString(name));
-                conn.setHostName(QString::fromStdString(host));
-                conn.setPort(dbPort);
-                conn.setUserName(QString::fromStdString(user));
-                conn.setPassword(QString::fromStdString(pass));
-                conn.setDatabaseName(QString::fromStdString(dbName));
-                conn.setConnectOptions(withEraserConnectTimeout(connectOptions));
+                account.applyTo(conn);
+                conn.setConnectOptions(withEraserConnectTimeout(account.options));
                 if (conn.open()) {
                     QSqlQuery q(conn);
                     if (q.exec(QStringLiteral("SHOW GRANTS FOR CURRENT_USER()"))) {
                         cap.mysqlChecked = true;
-                        const QString schema = QString::fromStdString(dbName);
                         while (q.next()) {
-                            if (grantAllowsDrop(q.value(0).toString(), schema)) {
+                            if (grantAllowsDrop(q.value(0).toString(), account.name)) {
                                 cap.mysqlCanDrop = true;
                                 break;
                             }
@@ -195,25 +185,16 @@ Result eraseAll() {
 
     // MySQL: every table, not the schema itself.
     {
-        const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
-        const auto user = dotenv::config.get<std::string>("USR_DB_USER", "");
-        const auto pass = dotenv::config.get<std::string>("USR_DB_PASS", "");
-        const auto dbName = dotenv::config.get<std::string>("USR_DB_NAME", "");
-        const int dbPort = dotenv::config.get<int>("USR_DB_PORT", 3306);
-        const auto connectOptions = dotenv::config.get<std::string>("USR_DB_CONNECT_OPTIONS", "");
+        const DbAccount account = DbAccount::fromEnv();
 
-        if (user.empty() || dbName.empty()) {
+        if (account.user.isEmpty() || account.name.isEmpty()) {
             result.mysqlError = "USR_DB_USER or USR_DB_NAME is not set";
         } else {
             const std::string name = "storage_eraser_" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
             {
                 QSqlDatabase conn = QSqlDatabase::addDatabase("QMYSQL", QString::fromStdString(name));
-                conn.setHostName(QString::fromStdString(host));
-                conn.setPort(dbPort);
-                conn.setUserName(QString::fromStdString(user));
-                conn.setPassword(QString::fromStdString(pass));
-                conn.setDatabaseName(QString::fromStdString(dbName));
-                conn.setConnectOptions(withEraserConnectTimeout(connectOptions));
+                account.applyTo(conn);
+                conn.setConnectOptions(withEraserConnectTimeout(account.options));
 
                 if (!conn.open()) {
                     result.mysqlError = conn.lastError().text().toStdString();

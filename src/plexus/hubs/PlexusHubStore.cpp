@@ -3,7 +3,6 @@
 #include "src/security/ContentCipher.h"
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/RowSeal.h"
-#include "src/store/sql/UserDatabase.h"
 #include "src/utils/dotenv.h"
 
 #include <bsoncxx/builder/basic/array.hpp>
@@ -17,7 +16,6 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonDocument>
-#include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QVariant>
@@ -2042,44 +2040,7 @@ namespace {
     const QString kTaken = QStringLiteral("plexus_hubs");
     const QString kLocalMembers = QStringLiteral("plexus_hub_members");
 
-    QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
-
-    template <typename Body>
-    bool inTransaction(UserDatabase& pool, const char* what, Body body) {
-        try {
-            auto guard = pool.acquire();
-            QSqlDatabase& db = guard.db();
-            if (!db.transaction()) {
-                qWarning() << "plexus hub:" << what << "- no transaction:" << db.lastError().text();
-                return false;
-            }
-            if (!body(db) || !db.commit()) {
-                db.rollback();
-                return false;
-            }
-            return true;
-        } catch (const std::exception& e) {
-            qWarning() << "plexus hub:" << what << "failed:" << e.what();
-            return false;
-        }
-    }
-
-    template <typename Body>
-    bool reading(UserDatabase& pool, const char* what, Body body) {
-        try {
-            auto guard = pool.acquire();
-            return body(guard.db());
-        } catch (const std::exception& e) {
-            qWarning() << "plexus hub:" << what << "failed:" << e.what();
-            return false;
-        }
-    }
-
-    bool exec(QSqlQuery& q, const char* what) {
-        if (q.exec()) return true;
-        qWarning() << "plexus hub:" << what << "failed:" << q.lastError().text();
-        return false;
-    }
+    using sql::u64;
 
     Taken takenFrom(const QSqlQuery& q) {
         Taken t;
@@ -2116,7 +2077,7 @@ namespace {
 
 std::vector<Taken> LocalStore::taken() {
     std::vector<Taken> out;
-    reading(db_, "reading the hubs taken part in", [&](QSqlDatabase& db) {
+    reading("reading the hubs taken part in", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM plexus_hubs ORDER BY invited_at LIMIT 1000").arg(rowseal::selectList(kTaken)));
         if (!exec(q, "reading the hubs taken part in")) return false;
@@ -2129,7 +2090,7 @@ std::vector<Taken> LocalStore::taken() {
 
 std::optional<Taken> LocalStore::taken(quint64 linkId, const QString& hub) {
     std::optional<Taken> out;
-    reading(db_, "reading a hub taken part in", [&](QSqlDatabase& db) {
+    reading("reading a hub taken part in", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM plexus_hubs WHERE link_id = :k AND hub_id = :h LIMIT 1").arg(rowseal::selectList(kTaken)));
         q.bindValue(QStringLiteral(":k"), u64(linkId));
@@ -2142,7 +2103,7 @@ std::optional<Taken> LocalStore::taken(quint64 linkId, const QString& hub) {
 }
 
 bool LocalStore::putTaken(const Taken& t) {
-    return inTransaction(db_, "writing a hub taken part in", [&](QSqlDatabase& db) {
+    return inTransaction("writing a hub taken part in", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "INSERT INTO plexus_hubs (link_id, hub_id, state, name, description, servers, members, channels, may_join, invited_at, updated_at, "
@@ -2168,7 +2129,7 @@ bool LocalStore::putTaken(const Taken& t) {
 }
 
 bool LocalStore::dropTaken(quint64 linkId, const QString& hub) {
-    return inTransaction(db_, "dropping a hub taken part in", [&](QSqlDatabase& db) {
+    return inTransaction("dropping a hub taken part in", [&](QSqlDatabase& db) {
         return rowseal::deleteRows(db, kTaken, QStringLiteral("link_id = :k AND hub_id = :h"),
                                    { { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":h"), hub } });
     });
@@ -2176,7 +2137,7 @@ bool LocalStore::dropTaken(quint64 linkId, const QString& hub) {
 
 int LocalStore::countTaken() {
     int n = -1;
-    reading(db_, "counting the hubs taken part in", [&](QSqlDatabase& db) {
+    reading("counting the hubs taken part in", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         if (!q.exec(QStringLiteral("SELECT COUNT(*) FROM plexus_hubs WHERE state = 'member'")) || !q.next()) return false;
         n = q.value(0).toInt();
@@ -2187,7 +2148,7 @@ int LocalStore::countTaken() {
 
 int LocalStore::countInvites(quint64 linkId) {
     int n = -1;
-    reading(db_, "counting a link's hub invites", [&](QSqlDatabase& db) {
+    reading("counting a link's hub invites", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT COUNT(*) FROM plexus_hubs WHERE link_id = :k AND state = 'invited'"));
         q.bindValue(QStringLiteral(":k"), u64(linkId));
@@ -2200,7 +2161,7 @@ int LocalStore::countInvites(quint64 linkId) {
 
 std::vector<LocalMember> LocalStore::members(quint64 linkId, const QString& hub) {
     std::vector<LocalMember> out;
-    reading(db_, "reading a hub's local members", [&](QSqlDatabase& db) {
+    reading("reading a hub's local members", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM plexus_hub_members WHERE link_id = :k AND hub_id = :h LIMIT 100000")
                       .arg(rowseal::selectList(kLocalMembers)));
@@ -2216,7 +2177,7 @@ std::vector<LocalMember> LocalStore::members(quint64 linkId, const QString& hub)
 
 std::optional<LocalMember> LocalStore::member(quint64 linkId, const QString& hub, uint64_t userId) {
     std::optional<LocalMember> out;
-    reading(db_, "reading a hub's local member", [&](QSqlDatabase& db) {
+    reading("reading a hub's local member", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM plexus_hub_members WHERE link_id = :k AND hub_id = :h AND user_id = :u LIMIT 1")
                       .arg(rowseal::selectList(kLocalMembers)));
@@ -2231,7 +2192,7 @@ std::optional<LocalMember> LocalStore::member(quint64 linkId, const QString& hub
 }
 
 bool LocalStore::putMember(const LocalMember& m) {
-    return inTransaction(db_, "writing a hub's local member", [&](QSqlDatabase& db) {
+    return inTransaction("writing a hub's local member", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("INSERT INTO plexus_hub_members (link_id, hub_id, user_id, state, at, sign_pub) "
                                  "VALUES (:k, :h, :u, :state, :at, :pub) "
@@ -2250,7 +2211,7 @@ bool LocalStore::putMember(const LocalMember& m) {
 }
 
 bool LocalStore::dropMember(quint64 linkId, const QString& hub, uint64_t userId) {
-    return inTransaction(db_, "dropping a hub's local member", [&](QSqlDatabase& db) {
+    return inTransaction("dropping a hub's local member", [&](QSqlDatabase& db) {
         return rowseal::deleteRows(db, kLocalMembers, QStringLiteral("link_id = :k AND hub_id = :h AND user_id = :u"),
                                    { { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":h"), hub }, { QStringLiteral(":u"), u64(userId) } });
     });
@@ -2258,7 +2219,7 @@ bool LocalStore::dropMember(quint64 linkId, const QString& hub, uint64_t userId)
 
 std::vector<LocalMember> LocalStore::membershipsOf(uint64_t userId) {
     std::vector<LocalMember> out;
-    reading(db_, "reading a member's hubs", [&](QSqlDatabase& db) {
+    reading("reading a member's hubs", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM plexus_hub_members WHERE user_id = :u LIMIT 1000").arg(rowseal::selectList(kLocalMembers)));
         q.bindValue(QStringLiteral(":u"), u64(userId));

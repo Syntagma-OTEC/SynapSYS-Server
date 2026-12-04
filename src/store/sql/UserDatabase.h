@@ -1,14 +1,7 @@
 /**
  * @file UserDatabase.h
- * @brief Thread-safe MySQL connection pool for user database access.
+ * @brief The accounts and what the users database holds about them, over a ConnectionPool (store/sql/ConnectionPool.h).
  * @author SashexSRB
- *
- * Replaces the single-connection UserDatabase singleton with a pool of
- * QSqlDatabase connections. Each thread borrows a connection via acquire(),
- * uses it through the returned guard, and the connection is automatically
- * returned when the guard goes out of scope.
- *
- * Pool size is configurable via the DB_POOL_SIZE .env variable (default: 16).
  */
 
 #pragma once
@@ -27,15 +20,13 @@
 #include <QByteArray>
 #include <vector>
 #include <mutex>
-#include <chrono>
-#include <condition_variable>
 #include <memory>
-#include <unordered_map>
 #include "src/model/AuditEntry.h"
 #include "src/model/Expressions.h"
 #include "src/model/User.h"
 #include "src/utils/dotenv.h"
 #include "src/security/FieldCipher.h"
+#include "src/store/sql/ConnectionPool.h"
 
 using synapsys::model::User;
 
@@ -61,30 +52,10 @@ namespace synapsys::services {
         bool clearAvatar = false;     ///< true to remove the picture: the client makes one of the initial.
     };
 
-    /**
-     * @brief Thrown by acquire() when no pooled connection comes free in time.
-     *
-     * Its own type so callers can tell "the server is saturated", which is
-     * transient and worth telling the client about, from a handler that failed
-     * for its own reasons.
-     */
-    class PoolTimeout : public std::runtime_error {
-    public:
-        using std::runtime_error::runtime_error;
-    };
-
-    /**
-     * @brief Owns a fixed pool of QSqlDatabase connections.
-     *
-     * Thread-safe. Threads block on acquire() if all connections are in use,
-     * and are woken up when one becomes available.
-     */
+    /** @brief The accounts and everything the users database holds about them, over a ConnectionPool. */
     class UserDatabase {
     public:
-        /**
-         * @brief Constructs the pool and opens all connections.
-         * @throws std::runtime_error if any connection fails to open.
-         */
+        /** @throws std::runtime_error if the .env is missing or the pool cannot open. */
         UserDatabase();
         ~UserDatabase();
 
@@ -92,46 +63,13 @@ namespace synapsys::services {
         UserDatabase(const UserDatabase&) = delete;
         UserDatabase& operator=(const UserDatabase&) = delete;
 
-        class ConnectionGuard {
-        public:
-            ConnectionGuard(UserDatabase* pool, QSqlDatabase* conn) : pool_(pool), conn_(conn) {}
+        using ConnectionGuard = ConnectionPool::ConnectionGuard;
 
-            ~ConnectionGuard() {
-                if (!pool_ || !conn_) return;
+        /** @brief Borrows a pooled connection; see ConnectionPool::acquire(). */
+        ConnectionGuard acquire() { return pool_->acquire(); }
 
-                // Ends what the holder left open, which would lock rows for the next borrower; closed if that fails.
-                if (conn_->isOpen() && !conn_->rollback()) conn_->close();
-                pool_->release(conn_);
-            }
-
-            // Non-copyable
-            ConnectionGuard(const ConnectionGuard&) = delete;
-            ConnectionGuard& operator=(const ConnectionGuard&) = delete;
-
-            // Movable
-            ConnectionGuard(ConnectionGuard&& o) noexcept : pool_(o.pool_), conn_(o.conn_) {
-                o.pool_ = nullptr;
-                o.conn_ = nullptr;
-            }
-
-            /** @brief The borrowed connection. @return The underlying QSqlDatabase. */
-            QSqlDatabase& db() { return *conn_; }
-
-            /** @brief The borrowed connection, for const callers. @return The underlying QSqlDatabase. */
-            const QSqlDatabase& db() const { return *conn_; }
-
-        private:
-            UserDatabase* pool_ = nullptr;
-            QSqlDatabase* conn_ = nullptr;
-        };
-
-        /**
-         * @brief Acquires a connection from the pool.
-         *
-         * Blocks until one is available if the pool is exhausted.
-         * @return RAII guard holding the connection/
-         */
-        ConnectionGuard acquire();
+        /** @return The pool, for the stores that share it. */
+        ConnectionPool& pool() { return *pool_; }
 
         /**
          * @brief Initializes the users table if it does not exist.
@@ -1408,77 +1346,13 @@ namespace synapsys::services {
          */
         QString openColumn(const QSqlQuery& query, const char* column) const;
 
-        /** @brief Returns a connection to the pool and wakes one waiter. */
-        void release(QSqlDatabase* conn);
-
-        /**
-         * @brief Makes sure a borrowed connection still reaches the database.
-         *
-         * A database restart, a backup tool or the server's wait_timeout kills
-         * the pooled connections without telling anyone, and every statement
-         * on a dead one fails as "no row". Runs a trivial statement and, when
-         * it fails, closes and opens the connection again.
-         *
-         * @param db The borrowed connection.
-         * @return False when it could not be brought back (the database is down).
-         */
-        bool revive(QSqlDatabase& db);
-
-        /** @brief When a pooled connection was given back, and whether the last check on it failed. */
-        struct Idle {
-            std::chrono::steady_clock::time_point since{};
-            bool suspect = false;
-        };
-
-        std::vector<std::unique_ptr<QSqlDatabase>> connections_;
-        std::vector<QSqlDatabase*>                 available_;
-        std::unordered_map<QSqlDatabase*, Idle>    idle_;
-        std::mutex                                 mutex_;
-        std::condition_variable                    cv_;
-        std::vector<std::string>                   connectionNames_;
+        std::unique_ptr<ConnectionPool>            pool_;   ///< Opened once the .env is loaded.
 
         /** @brief Seals usernames, bios and custom statuses; set once the .env is loaded. */
         std::optional<FieldCipher>                 cipher_;
 
         /** @brief A sealed value no account owns, opened for an unknown name so it costs what a known one does. */
         QString                                    decoySealed_;
-
-        /** @brief How many callers are currently blocked in acquire(). */
-        int waiting_ = 0;
-
-        /**
-         * @brief When the last "pool exhausted" warning went out.
-         *
-         * Shared by every waiter rather than kept per thread: an exhausted pool
-         * means every client thread is queued in acquire(), and one line each
-         * would bury the reason in the log it belongs in.
-         */
-        std::chrono::steady_clock::time_point lastStallReport_{};
-
-        /** @brief How long a wait goes unreported, and how often it repeats. */
-        static constexpr int kStallReportSeconds = 5;
-
-        /**
-         * @brief A connection idle this long is tested before it is lent out.
-         *
-         * Short enough that a connection killed by a database restart is
-         * found by the check and not by a member's request; connections in
-         * steady use never pay the round trip.
-         */
-        static constexpr int kIdleCheckSeconds = 5;
-
-
-        /**
-         * @brief How long acquire() waits before giving up on the pool.
-         *
-         * Queries here take milliseconds. Half a minute without a free
-         * connection does not mean the server is busy, it means the database
-         * has stopped answering, and continuing to wait only converts that
-         * into a hang with no explanation. Throwing instead costs the one
-         * request; ClientConnection catches it, logs it and keeps the rest of
-         * the server running.
-         */
-        static constexpr int kAcquireTimeoutSeconds = 30;
 
         /**
          * @brief Every account's public fields, as kept in memory; see getUsers().

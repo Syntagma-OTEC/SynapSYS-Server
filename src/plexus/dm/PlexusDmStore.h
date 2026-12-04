@@ -15,6 +15,7 @@
 #pragma once
 
 #include "src/rules/plexus/PlexusDmRules.h"
+#include "src/store/sql/SqlStore.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -31,8 +32,6 @@
 class QSqlDatabase;
 
 namespace synapsys::services {
-
-    class UserDatabase;
 
     namespace plexusdm {
 
@@ -83,9 +82,9 @@ namespace synapsys::services {
         using PairStep = std::function<Step(QSqlDatabase&)>;
 
         /** @brief Reads and writes the tables of cross-server DMs. */
-        class Store {
+        class Store : SqlStore {
         public:
-            explicit Store(UserDatabase& database) : db_(database) {}
+            explicit Store(ConnectionPool& pool);
 
             // --- Conversations -----------------------------------------------------------------------
 
@@ -205,9 +204,6 @@ namespace synapsys::services {
             /** @return Of those, the ones a profile may be kept for: rows they began or accepted (profileShown()). */
             QSet<uint64_t> profileMembers(quint64 linkId, uint64_t remoteUserId);
 
-            /** @return Per link, the people there @p localUserId has an accepted conversation with (where profile changes go). */
-            QHash<quint64, QList<uint64_t>> profilePartners(uint64_t localUserId);
-
             /** @return Every link @p localUserId has anything kept for: conversations, sent profiles, sends waiting for an answer. */
             QSet<quint64> linksOfMember(uint64_t localUserId);
 
@@ -310,7 +306,8 @@ namespace synapsys::services {
             bool recordProfileSent(quint64 linkId, uint64_t userId, const QByteArray& hash);
 
         private:
-            UserDatabase& db_;
+            /** @brief Members with a verified row with the person; @p onlyShown keeps accepted ones and their own requests. */
+            QSet<uint64_t> membersWhere(quint64 linkId, uint64_t remoteUserId, bool onlyShown);
         };
     }
 }

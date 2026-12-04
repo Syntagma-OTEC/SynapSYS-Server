@@ -28,6 +28,7 @@
 #pragma once
 
 #include "src/rules/plexus/PlexusHubRules.h"
+#include "src/store/sql/SqlStore.h"
 
 #include <mongocxx/pool.hpp>
 
@@ -50,8 +51,6 @@
 #include <vector>
 
 namespace synapsys::services {
-
-    class UserDatabase;
 
     namespace plexushub {
 
@@ -506,9 +505,9 @@ namespace synapsys::services {
         };
 
         /** @brief What this server keeps of hubs hosted elsewhere, in MariaDB. */
-        class LocalStore {
+        class LocalStore : SqlStore {
         public:
-            explicit LocalStore(UserDatabase& database) : db_(database) {}
+            explicit LocalStore(ConnectionPool& pool) : SqlStore(pool, "plexus hub:") {}
 
             std::vector<Taken> taken();
             std::optional<Taken> taken(quint64 linkId, const QString& hub);
@@ -526,9 +525,6 @@ namespace synapsys::services {
             bool dropMember(quint64 linkId, const QString& hub, uint64_t userId);
             /** @return Every hub hosted elsewhere @p userId joined or is joining. */
             std::vector<LocalMember> membershipsOf(uint64_t userId);
-
-        private:
-            UserDatabase& db_;
         };
 
     }

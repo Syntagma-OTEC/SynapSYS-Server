@@ -65,7 +65,7 @@ PlexusHubs::Config PlexusHubs::Config::fromEnv(QStringList* warnings) {
 }
 
 PlexusHubs::PlexusHubs(UserDatabase& database, PlexusLinks& links, const network::ServerIdentity& identity, Config config, Host host)
-    : db_(database), links_(links), identity_(identity), config_(config), host_(std::move(host)), localStore_(database),
+    : db_(database), links_(links), identity_(identity), config_(config), host_(std::move(host)), localStore_(database.pool()),
       search_([this](const QString& hub, int limit, const std::function<void(const HubSearch::Doc&)>& visit) {
           return hostStore_.eachPostForIndex(hub, limit, [&](const Post& p) { visit(searchDoc(p)); });
       }),

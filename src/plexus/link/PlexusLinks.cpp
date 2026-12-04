@@ -168,7 +168,7 @@ PlexusLinks::Config PlexusLinks::Config::fromEnv() {
 }
 
 PlexusLinks::PlexusLinks(UserDatabase& database, const network::ServerIdentity& identity, Config config)
-    : store_(database), identity_(identity), config_(config) {
+    : store_(database.pool()), identity_(identity), config_(config) {
     ownKey_ = identity_.publicKeyBytes();
     ownFingerprint_ = fingerprintOf(ownKey_);
 

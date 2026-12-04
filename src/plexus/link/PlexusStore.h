@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "src/store/sql/SqlStore.h"
+
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
@@ -23,8 +25,6 @@
 #include <vector>
 
 namespace synapsys::services {
-
-    class UserDatabase;
 
     namespace plexus {
 
@@ -79,9 +79,9 @@ namespace synapsys::services {
         };
 
         /** @brief Reads and writes the Plexus tables. */
-        class Store {
+        class Store : SqlStore {
         public:
-            explicit Store(UserDatabase& database) : db_(database) {}
+            explicit Store(ConnectionPool& pool);
 
             /** @brief Every link row that holds its seal. @return false if the table could not be read. */
             bool loadLinks(std::vector<LinkRow>* out);
@@ -191,9 +191,6 @@ namespace synapsys::services {
 
             /** @brief How many items and bytes @p linkId holds, and its oldest item's time. */
             bool stats(quint64 linkId, QueueStats* out);
-
-        private:
-            UserDatabase& db_;
         };
 
     }
