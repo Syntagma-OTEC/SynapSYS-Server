@@ -17,7 +17,7 @@
 #include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PresenceController.h"
+#include "src/services/MemberActions.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Card.h"
 #include "src/model/Events.h"
@@ -664,11 +664,7 @@ namespace synapsys::controller {
         r.values = valuesFor(r.event);
         r.position = { -1 };
         const Flow flow = runList(steps, r, 1, {});
-        for (uint64_t whom : std::as_const(r.rolesChanged)) {
-            syncRolesToLiveClients(ctx_, whom);
-            ctx_.messageController.sendChannelStructureToUser(whom);
-        }
-        if (!r.rolesChanged.isEmpty() && ctx_.presence) ctx_.presence->refreshUserList();
+        services::MemberActions(ctx_).tellRoles(r.rolesChanged);
         recordRun(r, flow == Flow::Stop || r.failed ? QStringLiteral("failed") : QStringLiteral("done"));
     }
 

@@ -1,6 +1,5 @@
 #include "src/console/ConsoleController.h"
 #include "src/console/ConsoleWords.h"
-#include "src/plexus/calls/PlexusCalls.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/plexus/link/PlexusLinks.h"
@@ -11,8 +10,7 @@
 #include "src/handlers/base/ClientRequest.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/plexus/PlexusHandler.h"
-#include "src/handlers/admin/RoleHandler.h"
-#include "src/reflexes/ReflexEngine.h"
+#include "src/services/MemberActions.h"
 #include "src/model/Role.h"
 #include "src/shared/IdentityFingerprint.h"
 #include "src/utils/FileLogger.h"
@@ -136,8 +134,8 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "ban",         "/ban <user>",               "Deactivate an account and disconnect it",    [&](const QStringList& args) { banUser(args); } },
         { "unban",       "/unban <user>",             "Reactivate a banned account",                [&](const QStringList& args) { unbanUser(args); } },
         { "roles",       "/roles",                    "List the roles and their permissions",       [&](const QStringList&)      { listRoles(); } },
-        { "promote",     "/promote <user> <role>",    "Give a user a role, by name",                [&](const QStringList& args) { promoteUser(args); } },
-        { "demote",      "/demote <user> <role>",     "Take a role away from a user",               [&](const QStringList& args) { demoteUser(args); } },
+        { "promote",     "/promote <user> <role>",    "Give a user a role, by name",                [&](const QStringList& args) { changeRole(args, true); } },
+        { "demote",      "/demote <user> <role>",     "Take a role away from a user",               [&](const QStringList& args) { changeRole(args, false); } },
         { "owner",       "/owner <user>",             "Make a user the owner, taking it from the current one", [&](const QStringList& args) { setOwner(args); } },
         { "forcepw",     "/forcepw <user>",           "Revoke the password; recover with a code",   [&](const QStringList& args) { forcePasswordChange(args); } },
         { "invite",      "/invite [hours]",           "Generate a one-time invite code",            [&](const QStringList& args) { generateInvite(args); } },
@@ -1543,28 +1541,14 @@ void ConsoleController::listClients() {
 }
 
 void ConsoleController::kickUser(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /kick <username>"); return; }
-    const QString target = args.first();
+    if (args.isEmpty()) { log("[ERR] Usage: /kick <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
 
-    qint64 targetId = 0;
-    {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
-            if (c.user.username() == target) { targetId = c.user.userId(); break; }
-        }
-    }
-
-    if (targetId == 0) {
-        logSensitive("[ERR] User not online: " + target.toStdString());
-        return;
-    }
-
-    // Every session, as a kick from a client does; the first match alone left
-    // a second device connected.
-    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(targetId), "KICKED_BY_ADMIN");
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberKick, model::AuditTarget::User, static_cast<uint64_t>(targetId));
+    services::MemberActions members(ctx_);
+    const int n = members.kick(*members.authorize(services::Actor::console(), u.userId()), static_cast<uint64_t>(u.userId()));
     log("[INFO] Kicked a user (" + std::to_string(n) + " session(s))");
-    logSensitive("[INFO] Kicked: " + target.toStdString());
+    logSensitive("[INFO] Kicked: " + u.username().toStdString());
 }
 
 void ConsoleController::broadcastMsg(const QStringList& args) {
@@ -1754,22 +1738,13 @@ void ConsoleController::banUser(const QStringList& args) {
         return;
     }
 
-    if (!ctx_.userDatabase.deactivateUser(u.userId())) {
+    services::MemberActions members(ctx_);
+    const auto n = members.ban(*members.authorize(services::Actor::console(), u.userId()), u);
+    if (!n) {
         log("[ERR] Could not ban " + u.username().toStdString());
         return;
     }
-
-    // As a ban from a client does: what it queued for linked servers does not go, and it is out of every hub, its calls
-    // there ended; its posts stay. Its calls with people on linked servers end too.
-    const auto userId = static_cast<uint64_t>(u.userId());
-    if (ctx_.plexusDm) ctx_.plexusDm->dropQueued(userId);
-    if (ctx_.plexusHubs) ctx_.plexusHubs->leaveAll(ctx_.plexusHubs->leavePlan(userId), QStringLiteral("banned"), false, false);
-    if (ctx_.plexusCalls) ctx_.plexusCalls->memberGone(userId);
-
-    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
-    if (ctx_.reflexes) ctx_.reflexes->memberLeft(static_cast<uint64_t>(u.userId()), u.username(), u.displayName(), true, true);
-    log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
+    log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(*n) + " session(s) ended)");
 }
 
 void ConsoleController::unbanUser(const QStringList& args) {
@@ -1778,13 +1753,11 @@ void ConsoleController::unbanUser(const QStringList& args) {
     if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
     if (u.isActive())    { log("[ERR] Not banned: " + u.username().toStdString()); return; }
 
-    if (!ctx_.userDatabase.reactivateUser(u.userId())) {
+    services::MemberActions members(ctx_);
+    if (!members.unban(*members.authorize(services::Actor::console(), u.userId()), u)) {
         log("[ERR] Could not unban " + u.username().toStdString());
         return;
     }
-
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberUnban, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
-    if (ctx_.reflexes) ctx_.reflexes->memberUnbanned(static_cast<uint64_t>(u.userId()));
     log("[INFO] Unbanned " + u.username().toStdString());
 }
 
@@ -1805,39 +1778,25 @@ void ConsoleController::listRoles() {
     }
 }
 
-void ConsoleController::promoteUser(const QStringList& args) {
-    if (args.size() < 2) { log("[ERR] Usage: /promote <user> <role>"); return; }
-    changeRole(args.first(), args.mid(1).join(' '), true);
-}
-
-void ConsoleController::demoteUser(const QStringList& args) {
-    if (args.size() < 2) { log("[ERR] Usage: /demote <user> <role>"); return; }
-    changeRole(args.first(), args.mid(1).join(' '), false);
-}
-
-void ConsoleController::changeRole(const QString& who, const QString& roleName, bool give) {
+void ConsoleController::changeRole(const QStringList& args, bool give) {
+    if (args.size() < 2) { log(give ? "[ERR] Usage: /promote <user> <role>" : "[ERR] Usage: /demote <user> <role>"); return; }
+    const QString roleName = args.mid(1).join(' ');
     const auto role = ctx_.roles.roleByName(roleName);
     if (!role) { logSensitive("[ERR] Unknown role: " + roleName.toStdString() + " (see /roles)"); return; }
     if (role->isOwner()) { log("[ERR] The owner role moves with /owner, not /promote"); return; }
     if (role->isEveryone()) { log("[ERR] Everyone already has @everyone"); return; }
 
-    const model::User u = resolveUser(who);
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + who.toStdString()); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
 
     // Not bound by the hierarchy: the console is the way back in when no
     // account is left that could do this from a client.
-    const uint64_t id = static_cast<uint64_t>(u.userId());
-    const QString result = give ? ctx_.roles.assign(id, role->id) : ctx_.roles.unassign(id, role->id);
+    services::MemberActions members(ctx_);
+    const QString result = members.changeRole(*members.authorize(services::Actor::console(), u.userId()), static_cast<uint64_t>(u.userId()), role->id, give);
     if (!result.isEmpty()) {
         log("[ERR] Could not change the roles of " + u.username().toStdString() + ": " + result.toStdString());
         return;
     }
-
-    syncRolesToLiveClients(ctx_, id);
-    RoleHandler::announceRoleChange(ctx_);
-    recordAudit(ctx_, model::kAuditConsole, give ? model::audit::MemberRoleAdd : model::audit::MemberRoleRemove,
-                model::AuditTarget::User, id, { {"role", QJsonObject{ {"id", QString::number(role->id)}, {"name", role->name} }} });
-    if (ctx_.reflexes) ctx_.reflexes->roleChanged(id, role->id, give);
     log("[INFO] " + u.username().toStdString() + (give ? " now has " : " no longer has ") + role->name.toStdString());
 }
 
@@ -1847,17 +1806,12 @@ void ConsoleController::setOwner(const QStringList& args) {
     if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
     if (!u.isActive()) { log("[ERR] A banned account cannot own the server"); return; }
 
-    const uint64_t previous = ctx_.roles.ownerId();
-    const QString result = ctx_.roles.setOwner(static_cast<uint64_t>(u.userId()));
+    services::MemberActions members(ctx_);
+    const QString result = members.setOwner(*members.authorize(services::Actor::console(), u.userId()), u);
     if (!result.isEmpty()) {
         log("[ERR] Could not make " + u.username().toStdString() + " the owner: " + result.toStdString());
         return;
     }
-
-    if (previous != 0) syncRolesToLiveClients(ctx_, previous);
-    syncRolesToLiveClients(ctx_, static_cast<uint64_t>(u.userId()));
-    RoleHandler::announceRoleChange(ctx_);
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberOwner, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] " + u.username().toStdString() + " is now the owner");
 }
 

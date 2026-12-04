@@ -14,7 +14,7 @@
 #include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PresenceController.h"
+#include "src/services/MemberActions.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Message.h"
 #include "src/model/Role.h"
@@ -654,8 +654,8 @@ namespace synapsys::controller {
 
                 // Checked and changed as the roles stood at the check: a role that gained permissions in between is
                 // checked again, a few times at most, rather than handed out on the old check.
+                services::MemberActions members(ctx_);
                 QString result = QStringLiteral("ROLE_CHANGED");
-                bool heldBefore = false;
                 for (int attempt = 0; attempt < 5 && result == QLatin1String("ROLE_CHANGED"); ++attempt) {
                     const uint64_t checkedAt = ctx_.roles.generation();
                     uint64_t lockedIn = 0;
@@ -677,29 +677,19 @@ namespace synapsys::controller {
                         return Flow::Go;
                     }
                     // Held before this step: a timed give must not take back what was theirs already (by hand, or
-                    // longer). Held only for a while, from an earlier timed give, it is given again: the time starts over.
-                    heldBefore = giving && ctx_.roles.rolesOf(whom).contains(step.role)
-                              && !ctx_.services.scheduler.has(reflexWaitKey(whom, step.role));
-                    result = giving ? ctx_.roles.assign(whom, step.role, checkedAt) : ctx_.roles.unassign(whom, step.role, checkedAt);
+                    // longer), so nothing is given, timed or told. Held only for a while, from an earlier timed give, it
+                    // is given again: the time starts over.
+                    if (giving && step.seconds > 0 && ctx_.roles.rolesOf(whom).contains(step.role)
+                        && !ctx_.services.scheduler.has(reflexWaitKey(whom, step.role)))
+                        return Flow::Go;
+
+                    const auto by = members.authorize(services::Actor::user(r.saver), whom, services::MemberActions::Rank::NotOnSelf);
+                    if (!by) return fail(QStringLiteral("INSUFFICIENT_RANK"), args);
+
+                    // Told to them now, or once after a pick that changes several.
+                    result = members.changeRole(*by, whom, step.role, giving, checkedAt, r.reflexJson, r.syncLater ? &r.rolesChanged : nullptr);
                 }
                 if (!result.isEmpty()) return fail(result, args);
-
-                // Nothing was given, so there is nothing to time, tell or take back.
-                if (heldBefore && step.seconds > 0) return Flow::Go;
-
-                const auto role = ctx_.roles.role(step.role);
-                recordAudit(ctx_, r.saver, giving ? audit::MemberRoleAdd : audit::MemberRoleRemove, AuditTarget::User, whom,
-                            QJsonObject{ {"role", QJsonObject{ {"id", QString::number(step.role)}, {"name", role ? role->name : QString()} }},
-                                         {"reflex", r.reflexJson} });
-
-                // Told to them now, or once after a pick that changes several.
-                if (r.syncLater) {
-                    r.rolesChanged.insert(whom);
-                } else {
-                    syncRolesToLiveClients(ctx_, whom);
-                    ctx_.messageController.sendChannelStructureToUser(whom);
-                    if (ctx_.presence) ctx_.presence->refreshUserList();
-                }
 
                 // Given for a while: taken back when the time is up, restarts or not.
                 if (giving && step.seconds > 0) {

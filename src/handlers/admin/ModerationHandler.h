@@ -28,10 +28,7 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /** @brief Applies an action once the actor is logged in, it is known and permitted, no self-lockout, the target exists and is outranked. */
-        bool handleUserManagementAction(ClientRequest& r);
-
-        /** @brief MAGIC_USER_MGMT_ACTION: the action, then everyone's roster again once it changed something. */
+        /** @brief MAGIC_USER_MGMT_ACTION: applies an action once it is known and permitted, no self-lockout, the target exists and is outranked. */
         void handleUserManagement(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {

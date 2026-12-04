@@ -231,37 +231,6 @@ namespace synapsys::controller {
     int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload);
 
     /**
-     * @brief What goes with an account besides the account itself.
-     *
-     * The account row always goes, and with it everything the users database
-     * holds about it: keys, roles, conversation pairs and both mailboxes. These
-     * choose what happens to what it left elsewhere.
-     */
-    struct AccountDeletion {
-        bool removeMessages = false; ///< Its channel messages and their files go.
-        bool removeMetadata = false; ///< Nothing is left that names it: no tombstones, no author on kept messages.
-    };
-
-    /**
-     * @brief Deletes an account and whatever of its traces @p options say.
-     *
-     * What it wrote is dealt with first, then the account row: a failure
-     * part-way leaves an account to delete again, never messages nobody can
-     * remove any more. Every other session of the account ends with
-     * ACCOUNT_DELETED; @p requesterSocket, if given, is only logged out,
-     * so it can still be answered. Channels that lost messages are told to
-     * reload. The caller refreshes the roster.
-     *
-     * @param ctx The server's shared state and services.
-     * @param user The account, as loaded.
-     * @param options What goes with it.
-     * @param requesterSocket The account's own connection when it asked, or -1.
-     * @return false if the account could not be deleted.
-     */
-    bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,
-                       SocketType requesterSocket = -1);
-
-    /**
      * @brief How many times sessions have been revoked since the server started.
      *
      * Moved on by disconnectUserSessions(), which every ban, password change,

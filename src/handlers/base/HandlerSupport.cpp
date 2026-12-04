@@ -1,13 +1,9 @@
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/plexus/calls/PlexusCalls.h"
-#include "src/plexus/dm/PlexusDm.h"
-#include "src/plexus/hubs/PlexusHubs.h"
 #include "src/rules/DeviceRules.h"
 #include "src/handlers/devices/SyncHandler.h"
 #include "src/rules/SyncRules.h"
 
 #include <unordered_set>
-#include "src/voice/CallService.h"
 #include "src/services/PresenceController.h"
 #include "src/reflexes/ReflexEngine.h"
 
@@ -306,78 +302,6 @@ namespace synapsys::controller {
         for (const auto& target : targets)
             if (target.channel->layer->sendSecureJson(target.channel->socket(), magic, 0, json)) ++delivered;
         return delivered;
-    }
-
-    bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,
-                       SocketType requesterSocket) {
-        const uint64_t userId = static_cast<uint64_t>(user.userId());
-        if (userId == 0) return false;
-
-        // Closed first, so nothing is written as the account while what it
-        // left is being taken away, and no login slips in meanwhile: an
-        // inactive account cannot log in, and one checking its password now
-        // is caught by the revocation. Opened again if the deletion fails.
-        const bool wasActive = user.isActive();
-        if (wasActive) ctx.userDatabase.deactivateUser(static_cast<qint64>(userId));
-        auto reopen = [&] { if (wasActive) ctx.userDatabase.reactivateUser(static_cast<qint64>(userId)); };
-
-        disconnectUserSessions(ctx, userId, QStringLiteral("ACCOUNT_DELETED"), requesterSocket);
-        if (requesterSocket >= 0) {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            ctx.state.eraseClientsIf([requesterSocket](const model::Client& c) { return c.socket == requesterSocket; });
-        }
-
-        QSet<QString> changedChannels;
-        try {
-            ctx.messageController.forgetRuleAgreement(userId);
-            changedChannels = ctx.messageController.purgeAuthor(userId, options.removeMessages,
-                                                                options.removeMetadata, ctx.state.hardDelete);
-        } catch (const std::exception& e) {
-            qWarning() << "Deleting an account: its messages could not be dealt with:" << e.what();
-            reopen();
-            return false;
-        }
-
-        // Where people on linked servers know it, read before the cascade takes the rows.
-        const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
-        const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
-
-        // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
-        // Nothing left that names it means the audit log too: what it did and
-        // what was done to it stay, by and to nobody in particular, in the
-        // same transaction as the row.
-        if (!ctx.userDatabase.deleteUser(static_cast<qint64>(userId), options.removeMetadata)) {
-            reopen();
-            return false;
-        }
-
-        // Its queued items leave the links, and each linked server it talked with forgets it.
-        if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
-
-        // Out of every hub: its posts there go as its messages here did; signed posts cannot be made nobody's,
-        // so asking for no trace takes them too.
-        if (ctx.plexusHubs)
-            ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), options.removeMessages || options.removeMetadata, options.removeMetadata);
-
-        // Its calls across servers end now, not at the next sweep.
-        if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
-
-        ctx.roles.forgetUser(userId);
-        ctx.services.invites.forgetUser(QString::number(userId));
-        ctx.services.blocks.forgetUser(userId);
-        if (ctx.calls) ctx.calls->registry().forget(userId);
-
-        // Nor any time-out, lock or invite pause they set as a moderator.
-        if (options.removeMetadata) {
-            ctx.roles.forgetModerator(userId);
-            ctx.services.invitePause.forgetBy(userId);
-        }
-
-        for (const QString& channelId : changedChannels) {
-            if (channelId.isEmpty()) continue;
-            ctx.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
-        }
-        return true;
     }
 
     bool isAcceptableChatContent(const QString& content, int maxLength) {

@@ -8,7 +8,7 @@
 #include "src/security/CredentialVerifier.h"
 #include "src/plexus/calls/PlexusCalls.h"
 #include "src/plexus/dm/PlexusDm.h"
-#include "src/plexus/hubs/PlexusHubs.h"
+#include "src/services/MemberActions.h"
 #include "src/utils/NetworkKeys.h"
 #include "src/utils/AuthUtils.h"
 #include "src/utils/CoreUtils.h"
@@ -768,20 +768,15 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
     }
 
     // Where people on linked servers know it, read before its rows go.
-    const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
-    const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
+    services::MemberActions members(ctx);
+    const services::Departure leaving = members.departure(userId, true);
 
     // Then what the users database holds, the code last.
     if (!ctx.userDatabase.eraseAccountData(userId, profile)) return false;
 
-    // Each linked server it talked with forgets it, exactly as for a deleted account: nothing says which it was.
-    if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
-
-    // Out of every hub, as a deleted account that left no trace: its posts and reactions there go too.
-    if (ctx.plexusHubs) ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), true, true);
-
-    // Its calls across servers end now, not at the next sweep.
-    if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
+    // As a deleted account that left no trace: each linked server forgets it, its hub posts and reactions go, its calls
+    // end. Nothing says which it was.
+    members.depart(leaving, QStringLiteral("deleted"), true, true);
 
     // Memory follows the rows: whom it blocked, the invites it made.
     ctx.services.blocks.forgetBlocksBy(userId);

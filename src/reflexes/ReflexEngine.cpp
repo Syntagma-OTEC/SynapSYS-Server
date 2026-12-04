@@ -3,7 +3,7 @@
 #include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PresenceController.h"
+#include "src/services/MemberActions.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Post.h"
@@ -1090,7 +1090,6 @@ namespace synapsys::controller {
                 // Taken back whatever has changed since: it was only ever given for a while.
                 const User target = memberOf(wait.userId);
                 if (target.userId() == 0 || !ctx_.roles.role(wait.roleId)) return;
-                if (!ctx_.roles.unassign(wait.userId, wait.roleId).isEmpty()) return;
 
                 uint64_t saver = 0;
                 QString name;
@@ -1101,13 +1100,9 @@ namespace synapsys::controller {
                         name = it->def ? it->def->name : QString();
                     }
                 }
-                const auto role = ctx_.roles.role(wait.roleId);
-                recordAudit(ctx_, saver, audit::MemberRoleRemove, AuditTarget::User, wait.userId,
-                            QJsonObject{ {"role", QJsonObject{ {"id", QString::number(wait.roleId)}, {"name", role ? role->name : QString()} }},
-                                         {"reflex", reflexDetail(wait.reflex, name)} });
-                syncRolesToLiveClients(ctx_, wait.userId);
-                ctx_.messageController.sendChannelStructureToUser(wait.userId);
-                if (ctx_.presence) ctx_.presence->refreshUserList();
+                services::MemberActions members(ctx_);
+                const auto by = members.authorize(services::Actor::user(saver), wait.userId, services::MemberActions::Rank::Never);
+                members.changeRole(*by, wait.userId, wait.roleId, false, std::nullopt, reflexDetail(wait.reflex, name));
             });
         });
     }

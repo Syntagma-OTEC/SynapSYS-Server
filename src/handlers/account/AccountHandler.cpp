@@ -4,6 +4,7 @@
 #include "src/handlers/account/PasswordCheck.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/reflexes/ReflexEngine.h"
+#include "src/services/MemberActions.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/CredentialVerifier.h"
@@ -625,23 +626,17 @@ void AccountHandler::handleAccountDelete(ClientRequest& r) {
     if (ctx.roles.isOwner(userId)) return r.fail(ErrorCode::OwnerCannotDelete);
     if (!verifyCurrentPassword(r)) return;
 
-    AccountDeletion options;
+    services::AccountDeletion options;
     options.removeMessages = obj.value("removeMessages").toBool(false);
     options.removeMetadata = obj.value("removeMetadata").toBool(false);
 
-    // Read fresh: deleteAccount works from the stored record, not the session's copy.
+    // Read fresh: the deletion works from the stored record, not the session's copy.
+    services::MemberActions members(ctx);
     const User account = ctx.userDatabase.getUser(userId);
-    if (account.userId() == 0 || !deleteAccount(ctx, account, options, r.socket)) return r.fail(ErrorCode::ServerError);
+    const auto self = members.authorize(services::Actor::user(userId), userId, services::MemberActions::Rank::NotOnSelf);
+    if (account.userId() == 0 || !members.deleteAccount(*self, account, options, r.socket)) return r.fail(ErrorCode::ServerError);
 
     r.ok({{"status", "success"}});
-
-    // That an account went, by and to whom only if they let their traces stay.
-    const uint64_t named = options.removeMetadata ? 0 : userId;
-    recordAudit(ctx, named, synapsys::model::audit::MemberSelfDelete, synapsys::model::AuditTarget::User, named);
-
-    // Reflexes hear that a member left, but not who, when they asked to leave no trace.
-    if (ctx.reflexes)
-        ctx.reflexes->memberLeft(userId, account.username(), account.displayName(), !options.removeMetadata, false);
 
     // This connection is nobody's now: no "has logged out" for an account
     // that asked to leave no trace.

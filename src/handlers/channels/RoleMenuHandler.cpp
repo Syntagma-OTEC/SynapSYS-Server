@@ -1,7 +1,7 @@
 #include "src/handlers/channels/RoleMenuHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PresenceController.h"
+#include "src/services/MemberActions.h"
 #include "src/reflexes/ReflexEngine.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/ChannelType.h"
@@ -297,9 +297,7 @@ void RoleMenuHandler::handlePick(ClientRequest& r) {
     }
 
     // Every session of theirs holds the new roles and sees what they let them see; everyone's list shows them.
-    syncRolesToLiveClients(ctx, r.userId);
-    ctx.messageController.sendChannelStructureToUser(r.userId);
-    if (ctx.presence) ctx.presence->refreshUserList();
+    services::MemberActions(ctx).tellRoles({ r.userId });
 
     // Those looking at the page see the new counts.
     QVector<quint64> changed = dropped;

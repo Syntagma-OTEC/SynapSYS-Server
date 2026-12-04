@@ -369,8 +369,8 @@ namespace synapsys::controller {
         void listClients();
 
         /**
-         * @brief Disconnects a user by name. Backs /kick.
-         * @param args Command arguments; the first is the username.
+         * @brief Ends every session of a member, online or not. Backs /kick.
+         * @param args Command arguments; the first is the username or account id.
          */
         void kickUser(const QStringList& args);
 
@@ -414,28 +414,11 @@ namespace synapsys::controller {
         void listRoles();
 
         /**
-         * @brief Gives a user a role. Backs /promote.
-         *
-         * Not bound by the hierarchy: the console is the way back in when
-         * no account is left that could do this from a client.
-         *
+         * @brief Gives or takes one role, by name, as anyone's role change is told. Backs /promote and /demote.
          * @param args The username or account id, then the role name.
-         */
-        void promoteUser(const QStringList& args);
-
-        /**
-         * @brief Takes a role away from a user. Backs /demote.
-         * @param args The username or account id, then the role name.
-         */
-        void demoteUser(const QStringList& args);
-
-        /**
-         * @brief Gives or takes one role, by name, and tells everyone.
-         * @param who The username or account id.
-         * @param roleName The role, as /roles lists it.
          * @param give true to give, false to take.
          */
-        void changeRole(const QString& who, const QString& roleName, bool give);
+        void changeRole(const QStringList& args, bool give);
 
         /**
          * @brief Makes a user the owner, taking it from the current one. Backs /owner.
