@@ -296,6 +296,8 @@ int Server::run(QCoreApplication& app) {
         context_,
         userDatabase_,
         *messageController_,
+        messageController_->directory(),
+        messageController_->database(),
         *services_,
         *roles_
     });
@@ -546,7 +548,7 @@ int Server::run(QCoreApplication& app) {
     // The retention sweep it handed off reaches the databases: done before they go.
     synapsys::controller::stopRetentionSweeps();
     // Nothing can ask for a tree any more; the one being sent is let finish.
-    if (messageController_) messageController_->stopTreePushes();
+    if (messageController_) messageController_->directory().stopTreePushes();
 
     // Nothing seals or opens any more.
     synapsys::services::content::forget();

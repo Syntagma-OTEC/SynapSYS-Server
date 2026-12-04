@@ -1,4 +1,5 @@
 #include "src/handlers/devices/SyncHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"

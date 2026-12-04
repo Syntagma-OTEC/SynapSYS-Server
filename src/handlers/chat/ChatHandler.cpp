@@ -1,4 +1,5 @@
 #include "src/handlers/chat/ChatHandler.h"
+#include "src/channels/MessageController.h"
 #include "src/model/Card.h"
 #include "src/model/Forum.h"
 #include "src/model/Media.h"
@@ -53,7 +54,7 @@ namespace {
     /** @return @p sealed opened with the key of @p channelId; empty when it does not open. */
     QString opened(ServerContext& ctx, uint64_t channelId, const QString& sealed) {
         try {
-            NCCrypt crypt(ctx.messageController.channelKey(channelId));
+            NCCrypt crypt(ctx.messages.getChannelKey(channelId));
             return QString::fromStdString(crypt.msgDecrypt(sealed.toStdString()));
         } catch (const std::exception&) {
             return QString();
@@ -103,12 +104,12 @@ namespace {
         // A person's plain message, there to see for the author.
         const QString sourceId = o.value("messageId").toString();
         if (!isMessageId(sourceId)) return std::nullopt;
-        const auto source = ctx.messageController.message(sourceId.toULongLong());
+        const auto source = ctx.messages.messageById(sourceId.toULongLong());
         if (!source || source->deleted() || !source->kind().isEmpty() || source->userId() == Message::kReflexAuthorId)
             return std::nullopt;
 
         const uint64_t sourceChannel = source->channelId().toULongLong();
-        if (sourceChannel == 0 || !ctx.messageController.canView(authorId, sourceChannel)) return std::nullopt;
+        if (sourceChannel == 0 || !ctx.channels.canView(authorId, sourceChannel)) return std::nullopt;
 
         QStringList named;
         const QString original = opened(ctx, sourceChannel, source->content());
@@ -130,14 +131,14 @@ namespace {
 
     /** @brief The permission that lets an author delete an item together with others' replies in it. */
     model::Permission takesOthersWith(ServerContext& ctx, uint64_t channel) {
-        return ctx.messageController.channelType(channel) == model::ChannelType::Media ? ManageMedia : ManageForumPosts;
+        return ctx.channels.channelType(channel) == model::ChannelType::Media ? ManageMedia : ManageForumPosts;
     }
 
     /** @brief Puts the others' threads an author's delete took along on the record, thread by thread. */
     void auditThreadsTaken(ServerContext& ctx, uint64_t actor, const std::vector<model::Thread>& threads) {
         for (const model::Thread& t : threads)
             recordAudit(ctx, actor, model::AuditAction::ThreadDelete, model::AuditTarget::Channel, t.channelId,
-                        withThread({ {"name", ctx.messageController.itemName(t.channelId, false)}, {"messages", t.messageCount} }, t));
+                        withThread({ {"name", ctx.messages.itemName(t.channelId, false)}, {"messages", t.messageCount} }, t));
     }
 }
 
@@ -164,7 +165,7 @@ void ChatHandler::handleChat(ClientRequest& r) {
     // The id is stored in the form every other message has it, so "007"
     // and "7" cannot land in two channels.
     const QString givenChannel = obj["channelId"].toString();
-    if (!isMessageId(givenChannel) || !ctx.messageController.channelExists(givenChannel.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+    if (!isMessageId(givenChannel) || !ctx.channels.channelExists(givenChannel.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
     const QString channelId = QString::number(givenChannel.toULongLong());
 
     // What this account may do here, decided once and stamped on the message
@@ -172,7 +173,7 @@ void ChatHandler::handleChat(ClientRequest& r) {
     // ping or a word is recorded now rather than guessed at later.
     const uint64_t authorId = r.userId;
     const quint64 perms = channelPermissions(ctx, authorId, channelId);
-    if (hasPermission(perms, ViewChannel) && ctx.messageController.mustAgreeToRules(authorId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (hasPermission(perms, ViewChannel) && ctx.channels.mustAgreeToRules(authorId)) return r.fail(ErrorCode::RulesNotAgreed);
 
     // A post goes in an announcements channel or a forum, and an item in a
     // media channel, by those who may post there; anything else into one goes
@@ -183,8 +184,8 @@ void ChatHandler::handleChat(ClientRequest& r) {
     const bool forumPost = kind == model::forum::kForum;
     const bool mediaItem = kind == model::media::kMedia;
     const uint64_t channelNumber = channelId.toULongLong();
-    const bool topLevel = ctx.messageController.parentOf(channelNumber) == 0;
-    const model::ChannelType type = ctx.messageController.channelType(channelNumber);
+    const bool topLevel = ctx.channels.parentOf(channelNumber) == 0;
+    const model::ChannelType type = ctx.channels.channelType(channelNumber);
     const bool mayWrite = post      ? topLevel && type == model::ChannelType::Announcements && hasPermission(perms, CreateAnnouncements)
                         : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreateForumPosts)
                         : mediaItem ? topLevel && type == model::ChannelType::Media && hasPermission(perms, CreateMedia)
@@ -219,7 +220,7 @@ void ChatHandler::handleChat(ClientRequest& r) {
             || forumThreadName.size() > model::kThreadNameMax)
             return r.fail(ErrorCode::InvalidFormat);
 
-        const auto settings = ctx.messageController.forumSettings(channelNumber);
+        const auto settings = ctx.messages.forumSettings(channelNumber);
         const QStringList offered = settings ? settings->tagIds : QStringList();
         for (const QString& tag : *tags)
             if (!offered.contains(tag)) return r.fail(ErrorCode::TagUnknown);
@@ -310,22 +311,22 @@ void ChatHandler::handleChat(ClientRequest& r) {
     if (!ctx.messageController.handleClientMessage(msg, attachmentIds, &made)) return r.fail(ErrorCode::AttachmentInvalid);
 
     // A post that asks its readers to confirm: who presses Got it is kept from now on.
-    if (post && obj.value("confirm").toBool()) ctx.messageController.createPostAck(made, channelId.toULongLong(), authorId);
+    if (post && obj.value("confirm").toBool()) ctx.messages.createPostAck(made, channelId.toULongLong(), authorId);
 
     // In a private thread, a mention of somebody not let in reaches nobody: the sender is told whom.
-    if (!topLevel && !forwarding && ctx.messageController.isPrivateThread(channelNumber))
+    if (!topLevel && !forwarding && ctx.channels.isPrivateThread(channelNumber))
         tellUnreached(r.socket, r.layer, channelNumber, content);
 
     // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
-    if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.messageController.channelExists(where)
-        && model::takesChat(ctx.messageController.channelType(where)))
+    if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.channels.channelExists(where)
+        && model::takesChat(ctx.channels.channelType(where)))
         ctx.reflexes->messagePosted(authorId, where, made, content);
 }
 
 uint64_t ChatHandler::readableParent(uint64_t userId, uint64_t channel) {
-    const uint64_t parent = ctx.messageController.parentOf(channel);
-    return parent != 0 && ctx.messageController.letsIn(userId, channel) ? parent : 0;
+    const uint64_t parent = ctx.channels.parentOf(channel);
+    return parent != 0 && ctx.channels.letsIn(userId, channel) ? parent : 0;
 }
 
 void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent) {
@@ -341,7 +342,7 @@ void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLaye
     if (named.empty()) return;
 
     // Those not reached, looked up together from memory: one lookup, not one query for each name.
-    const QSet<uint64_t> reached = ctx.messageController.whoSees(named, threadId);
+    const QSet<uint64_t> reached = ctx.channels.whoSees(named, threadId);
     QSet<uint64_t> notReached;
     for (uint64_t id : named)
         if (!reached.contains(id)) notReached.insert(id);
@@ -387,21 +388,21 @@ void ChatHandler::handleMessageHistoryRequest(ClientRequest& r) {
         // A window with the message in it: as many older as newer, to be
         // paged from in both directions. Up to and including it, then after it.
         const QString through = QString::number(around.toULongLong() + 1);
-        messages = ctx.messageController.returnChannelHistory(channelId, through, limit / 2 + 1);
+        messages = ctx.messages.fetchMessagesByChannel(channelId, through, limit / 2 + 1);
         const bool older = static_cast<int>(messages.size()) == limit / 2 + 1;
         bool newer = false;
-        auto later = ctx.messageController.returnMessagesAfter(channelId, around, limit / 2, newer);
+        auto later = ctx.messages.fetchMessagesAfter(channelId, around, limit / 2, newer);
         messages.insert(messages.end(), later.begin(), later.end());
         payload["around"] = around;
         payload["hasMore"] = older;
         payload["hasNewer"] = newer;
     } else if (isMessageId(after)) {
         bool newer = false;
-        messages = ctx.messageController.returnMessagesAfter(channelId, after, limit, newer);
+        messages = ctx.messages.fetchMessagesAfter(channelId, after, limit, newer);
         payload["after"] = after;
         payload["hasNewer"] = newer;
     } else {
-        messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
+        messages = ctx.messages.fetchMessagesByChannel(channelId, before, limit);
         payload["hasMore"] = (static_cast<int>(messages.size()) == std::min(limit, 100));
         payload["before"] = before;
     }
@@ -449,7 +450,7 @@ void ChatHandler::handleChannelUnreadQuery(ClientRequest& r) {
 
         // A channel this account may not see answers exactly like one that
         // does not exist, so the answer says nothing about which it is.
-        if (!ctx.messageController.canView(userId, channelId.toULongLong())) {
+        if (!ctx.channels.canView(userId, channelId.toULongLong())) {
             out["newestId"] = QString();
             out["messages"] = QJsonArray();
             out["more"]     = false;
@@ -457,7 +458,7 @@ void ChatHandler::handleChannelUnreadQuery(ClientRequest& r) {
             continue;
         }
 
-        const QString newest = ctx.messageController.returnNewestMessageId(channelId);
+        const QString newest = ctx.messages.newestMessageId(channelId);
         out["newestId"] = newest;
 
         // No position means the client has never read this channel; it only
@@ -467,7 +468,7 @@ void ChatHandler::handleChannelUnreadQuery(ClientRequest& r) {
         std::vector<Message> messages;
         const bool behind = isMessageId(after) && !newest.isEmpty() && newest.toULongLong() > after.toULongLong();
         if (behind && messagesLeft > 0)
-            messages = ctx.messageController.returnMessagesAfter(channelId, after, std::min(kMaxPerChannel, messagesLeft), more);
+            messages = ctx.messages.fetchMessagesAfter(channelId, after, std::min(kMaxPerChannel, messagesLeft), more);
         else if (behind)
             more = true;   // nothing read for want of room
 
@@ -500,15 +501,15 @@ void ChatHandler::handleChannelViewers(ClientRequest& r) {
 
     // One the asker cannot see answers as one that is not there.
     const uint64_t channel = channelId.toULongLong();
-    if (!ctx.messageController.canView(userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
+    if (!ctx.channels.canView(userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Every account the member list can show; one answer per channel, shared
     // by everyone asking until the roles, the channels or the accounts change.
     // A private thread's is worked out each time: who is in it changes on its own.
     const uint64_t membersAt = ctx.userDatabase.membersGeneration();
-    QJsonObject answer = ctx.messageController.isPrivateThread(channel)
-        ? ctx.messageController.privateThreadViewers(channel, ctx.userDatabase.memberIds())
-        : ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
+    QJsonObject answer = ctx.channels.isPrivateThread(channel)
+        ? ctx.channels.privateThreadViewers(channel, ctx.userDatabase.memberIds())
+        : ctx.channels.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
     answer["status"] = "success";
     answer["channelId"] = channelId;
 
@@ -540,10 +541,10 @@ void ChatHandler::handleMessageLookup(ClientRequest& r) {
     const uint64_t userId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    auto all = ctx.messageController.returnMessagesByIds(ids);
+    auto all = ctx.messages.fetchMessagesByIds(ids);
     std::vector<Message> messages;
     for (auto& msg : all) {
-        if (msg.deleted() || !ctx.messageController.canView(userId, msg.channelId().toULongLong())) continue;
+        if (msg.deleted() || !ctx.channels.canView(userId, msg.channelId().toULongLong())) continue;
         wanted.remove(msg.id());
         messages.push_back(std::move(msg));
     }
@@ -580,7 +581,7 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
 
     // The channel the message is actually in, not the one the request
     // named: the broadcast tells every client where to apply the change.
-    const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
+    const QString actualChannel = ctx.messages.getChannelIdForMessage(messageId);
     if (actualChannel.isEmpty()) return r.fail(ErrorCode::MessageNotFound);
 
     // Only the author edits (the database checks that); and only somewhere
@@ -590,9 +591,9 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
-    const QString kind = ctx.messageController.getMessageKind(messageId);
+    const QString kind = ctx.messages.getMessageKind(messageId);
     if (kind == QLatin1String("post") || kind == QLatin1String("forum") || kind == QLatin1String("media")) {
-        const quint64 creates = createPermission(ctx.messageController.channelType(actualChannel.toULongLong()));
+        const quint64 creates = createPermission(ctx.channels.channelType(actualChannel.toULongLong()));
         if (creates != 0 && (perms & creates) != creates) return r.fail(ErrorCode::Forbidden);
     }
 
@@ -615,7 +616,7 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
     // An item keeps the files its kind carries, as posting makes it: what it has, less what is let go, plus what is
     // added, must still be within them. Counted before anything is written.
     if (!adding.isEmpty() || !dropping.isEmpty()) {
-        const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
+        const std::vector<Message> stored = ctx.messages.fetchMessagesByIds({ messageId.toLongLong() });
         const auto itemKind = stored.empty() ? std::nullopt : model::media::kindFromKey(stored.front().target());
         const int have = ctx.messageController.attachments().countOfMessage(messageId.toULongLong());
         const int letGo = dropping.isEmpty() ? 0
@@ -628,7 +629,7 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
 
     // The new files are taken first, all or none: one that someone else took meanwhile refuses the whole edit.
     if (!adding.isEmpty() && !ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong())) return r.fail(ErrorCode::AttachmentInvalid);
-    if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
+    if (!ctx.messages.editMessage(messageId, newContent, requesterUserId)) {
         // The files taken for it go again, so a failed edit leaves nothing bound to the item.
         if (!adding.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(adding, requesterUserId, messageId.toULongLong());
         return r.fail(ErrorCode::EditFailed);
@@ -660,7 +661,7 @@ void ChatHandler::handleMessageDelete(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Author, channel and kind from one read of the message.
-    const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
+    const std::vector<Message> stored = ctx.messages.fetchMessagesByIds({ messageId.toLongLong() });
     const uint64_t authorUserId = stored.empty() ? 0 : stored.front().userId();
     if (authorUserId == 0) return r.fail(ErrorCode::MessageNotFound);
     const QString actualChannel = stored.front().channelId();
@@ -696,7 +697,7 @@ void ChatHandler::handleMessageDelete(ClientRequest& r) {
         const uint64_t place = auditPlaceOf(ctx, actualChannel.toULongLong());
         recordAudit(ctx, requesterUserId, model::AuditAction::MessageDelete, model::AuditTarget::User, authorUserId,
               { {"inChannel", QJsonObject{ {"id", QString::number(place)},
-                                           {"name", ctx.messageController.itemName(place, false)} }} });
+                                           {"name", ctx.messages.itemName(place, false)} }} });
     }
 
     QJsonObject broadcast;
@@ -745,7 +746,7 @@ void ChatHandler::handlePinSet(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Where the message is now, not where the request says it is.
-    const QString where = ctx.messageController.getChannelIdForMessage(messageId);
+    const QString where = ctx.messages.getChannelIdForMessage(messageId);
     const quint64 perms = where.isEmpty() ? 0 : channelPermissions(ctx, actorId, where);
     // One unseen is one that is not there, as far as the asker is concerned.
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
@@ -776,7 +777,7 @@ void ChatHandler::handlePinSet(ClientRequest& r) {
     // Which message, never what it says.
     const uint64_t place = auditPlaceOf(ctx, channelId.toULongLong());
     recordAudit(ctx, actorId, pin ? model::AuditAction::MessagePin : model::AuditAction::MessageUnpin, model::AuditTarget::Channel,
-                place, { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId} });
+                place, { {"name", ctx.messages.itemName(place, false)}, {"messageId", messageId} });
 }
 
 void ChatHandler::handlePinList(ClientRequest& r) {
@@ -806,7 +807,7 @@ void ChatHandler::handlePinList(ClientRequest& r) {
 
     static constexpr int kPinPage = 50;
     bool more = false;
-    auto messages = ctx.messageController.pinnedMessages(channelId, kPinPage, beforeAt, beforeId, &more);
+    auto messages = ctx.messages.pinnedMessages(channelId, kPinPage, beforeAt, beforeId, &more);
     QJsonObject answer{
         {"status", "success"},
         {"channelId", channelId},
@@ -814,7 +815,7 @@ void ChatHandler::handlePinList(ClientRequest& r) {
         {"more", more},
         {"first", !beforeAt.isValid()},
     };
-    if (!beforeAt.isValid()) answer["total"] = ctx.messageController.pinnedCount(channelId);
+    if (!beforeAt.isValid()) answer["total"] = ctx.messages.pinnedCount(channelId);
 
     r.ok(answer);
 }
@@ -838,7 +839,7 @@ void ChatHandler::handleReactionSet(ClientRequest& r) {
 
     if (everyones) return clearReaction(r, messageId, key);
     // Reacting is writing: not before agreeing to the rules.
-    if (on && ctx.messageController.mustAgreeToRules(userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (on && ctx.channels.mustAgreeToRules(userId)) return r.fail(ErrorCode::RulesNotAgreed);
 
     // One of the server's emoji, and only while it is there. Taking a
     // reaction back always works, whatever became of its emoji.
@@ -850,7 +851,7 @@ void ChatHandler::handleReactionSet(ClientRequest& r) {
     }
 
     // A message in a channel one cannot see is one that is not there.
-    const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
+    const QString channelId = ctx.messages.getChannelIdForMessage(messageId);
     if (channelId.isEmpty() || !hasChannelPermission(ctx, userId, channelId, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
 
     // Adding one is writing; a time-out or a lock stops it. Taking one's own
@@ -862,7 +863,7 @@ void ChatHandler::handleReactionSet(ClientRequest& r) {
 
     QString where;
     using Result = services::MessageDatabase::ReactionResult;
-    const Result result = ctx.messageController.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage,
+    const Result result = ctx.messages.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage,
                                                             ex::kMaxOwnReactionsPerMessage, &where);
     if (result == Result::NotFound) return r.fail(ErrorCode::MessageNotFound);
     if (result == Result::Full) return r.fail(ErrorCode::ReactionLimit, {{"max", ex::kMaxReactionsPerMessage}});
@@ -883,14 +884,14 @@ void ChatHandler::clearReaction(ClientRequest& r, const QString& messageId, cons
     const uint64_t actorId = r.userId;
 
     // A moderator's, in the message's own channel; one they cannot see is not there.
-    const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
+    const QString channelId = ctx.messages.getChannelIdForMessage(messageId);
     const quint64 perms = channelId.isEmpty() ? 0 : channelPermissions(ctx, actorId, channelId);
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
     if (!hasPermission(perms, ManageMessages)) return r.fail(ErrorCode::Forbidden);
 
     QString where;
     using Result = services::MessageDatabase::ReactionResult;
-    const Result result = ctx.messageController.clearReaction(messageId, key, &where);
+    const Result result = ctx.messages.clearReaction(messageId, key, &where);
     if (result == Result::NotFound) return r.fail(ErrorCode::MessageNotFound);
 
     r.ok({ {"messageId", messageId}, {"status", "success"} });
@@ -903,7 +904,7 @@ void ChatHandler::clearReaction(ClientRequest& r, const QString& messageId, cons
     // Other people's reactions, taken off: on the record, as other moderation is.
     const uint64_t place = auditPlaceOf(ctx, where.toULongLong());
     recordAudit(ctx, actorId, model::AuditAction::MessageReactionClear, model::AuditTarget::Channel, place,
-                { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId}, {"key", key} });
+                { {"name", ctx.messages.itemName(place, false)}, {"messageId", messageId}, {"key", key} });
 }
 
 void ChatHandler::handleSearch(ClientRequest& r) {
@@ -970,14 +971,14 @@ void ChatHandler::handleSearch(ClientRequest& r) {
     // is read where its channel is, so the threads are never listed.
     if (!wanted.empty()) {
         for (uint64_t channel : wanted)
-            if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+            if (ctx.channels.canView(userId, channel)) query.channels.insert(channel);
     } else {
-        for (uint64_t channel : ctx.messageController.topLevelChannels())
-            if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+        for (uint64_t channel : ctx.channels.topLevelChannels())
+            if (ctx.channels.canView(userId, channel)) query.channels.insert(channel);
         query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
     }
 
-    services::SearchIndex& index = ctx.messageController.searchIndex();
+    services::SearchIndex& index = ctx.messages.searchIndex();
     const auto found = index.search(query);
     if (!found) return r.fail(ErrorCode::Indexing, {{"progress", index.progress()}});
 
@@ -1034,25 +1035,25 @@ void ChatHandler::handleInbox(ClientRequest& r) {
     query.limit = search::kPageSize;
 
     // Only where they may read, decided now; a skipped channel takes its threads with it.
-    for (uint64_t channel : ctx.messageController.topLevelChannels())
-        if (!skip.count(channel) && ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    for (uint64_t channel : ctx.channels.topLevelChannels())
+        if (!skip.count(channel) && ctx.channels.canView(userId, channel)) query.channels.insert(channel);
     query.notChannels = skip;
     query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
 
-    services::SearchIndex& index = ctx.messageController.searchIndex();
+    services::SearchIndex& index = ctx.messages.searchIndex();
     const auto found = index.search(query);
     if (!found) return r.fail(ErrorCode::Indexing, {{"progress", index.progress()}});
 
     // Reminders of posts not yet confirmed, on the first page and newest first: counted with what is new.
     QJsonArray reminders;
     if (query.olderThan == 0) {
-        const auto kept = ctx.messageController.postReminders(userId, query.afterMs, search::kPageSize);
+        const auto kept = ctx.messages.postReminders(userId, query.afterMs, search::kPageSize);
         QVector<int64_t> ids;
         for (const auto& reminder : kept)
-            if (!skip.count(reminder.channelId) && ctx.messageController.canView(userId, reminder.channelId))
+            if (!skip.count(reminder.channelId) && ctx.channels.canView(userId, reminder.channelId))
                 ids.append(static_cast<int64_t>(reminder.messageId));
         std::vector<Message> posts;
-        for (Message& m : ctx.messageController.returnMessagesByIds(ids))
+        for (Message& m : ctx.messages.fetchMessagesByIds(ids))
             if (!m.deleted()) posts.push_back(std::move(m));
         const QJsonArray shown = messagesToJson(ctx, posts, userId);
         for (const QJsonValue& v : shown) {
@@ -1072,7 +1073,7 @@ void ChatHandler::sendFound(ClientRequest& r, int requestId,
     // In the order found; any deleted between the query and now are left out.
     QVector<int64_t> ids;
     for (uint64_t id : found.ids) ids.append(static_cast<int64_t>(id));
-    std::vector<Message> fetched = ctx.messageController.returnMessagesByIds(ids);
+    std::vector<Message> fetched = ctx.messages.fetchMessagesByIds(ids);
     QHash<QString, size_t> at;
     for (size_t i = 0; i < fetched.size(); ++i) at.insert(fetched[i].id(), i);
 
@@ -1091,8 +1092,8 @@ void ChatHandler::sendFound(ClientRequest& r, int requestId,
     QJsonObject threads;
     for (const Message& m : messages) {
         const uint64_t channel = m.channelId().toULongLong();
-        if (threads.contains(m.channelId()) || ctx.messageController.parentOf(channel) == 0) continue;
-        if (const auto t = ctx.messageController.thread(channel)) threads[m.channelId()] = t->toJson();
+        if (threads.contains(m.channelId()) || ctx.channels.parentOf(channel) == 0) continue;
+        if (const auto t = ctx.messages.thread(channel)) threads[m.channelId()] = t->toJson();
     }
 
     QJsonObject answer{
@@ -1146,7 +1147,7 @@ void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
         seenIds.insert(id.toLongLong());
         wanted.append(id.toLongLong());
     }
-    const std::vector<Message> stored = ctx.messageController.returnMessagesByIds(wanted);
+    const std::vector<Message> stored = ctx.messages.fetchMessagesByIds(wanted);
 
     for (const Message& m : stored) {
         const QString messageId = m.id();
@@ -1181,7 +1182,7 @@ void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
     for (auto it = othersDeleted.constBegin(); it != othersDeleted.constEnd(); ++it) {
         const uint64_t place = auditPlaceOf(ctx, it.key().toULongLong());
         recordAudit(ctx, requesterUserId, model::AuditAction::MessageBulkDelete, model::AuditTarget::Channel, place,
-              { {"name", ctx.messageController.itemName(place, false)}, {"count", it.value()} });
+              { {"name", ctx.messages.itemName(place, false)}, {"count", it.value()} });
     }
 
     for (const QString& channel : touched) {
@@ -1204,7 +1205,7 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
 
     // Stored in the form every message has it, and only somewhere that exists.
     const QString targetChannelId = QString::number(givenTarget.toULongLong());
-    if (!ctx.messageController.channelExists(targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+    if (!ctx.channels.channelExists(targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
 
     constexpr int kMaxBulk = 200;
     if (itemsArray.size() > kMaxBulk) return r.fail(ErrorCode::TooManyIds);
@@ -1215,13 +1216,13 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
     // channel the mover cannot see answers as one that does not exist.
     const uint64_t requesterUserId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
-    if (!ctx.messageController.canView(requesterUserId, targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+    if (!ctx.channels.canView(requesterUserId, targetChannelId.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) return r.fail(ErrorCode::Forbidden);
 
     // Into a channel that takes plain messages, or a thread: never in among an
     // announcements channel's posts or a forum's, where nothing shows them.
     const uint64_t target = targetChannelId.toULongLong();
-    if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) return r.fail(ErrorCode::Forbidden);
+    if (ctx.channels.parentOf(target) == 0 && !model::takesChat(ctx.channels.channelType(target))) return r.fail(ErrorCode::Forbidden);
 
     // Nor into a thread that is archived, or locked to whoever does not manage it: a move is a write there too.
     if (const char* closed = threadWriteRefusal(ctx, target, channelPermissions(ctx, requesterUserId, targetChannelId))) return r.fail(closed);
@@ -1237,14 +1238,14 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
         if (!ids.contains(asNumber)) ids.append(asNumber);
     }
 
-    std::vector<Message> stored = ctx.messageController.returnMessagesByIds(ids);
+    std::vector<Message> stored = ctx.messages.fetchMessagesByIds(ids);
     // In the order asked for, so the first one decides the source channel.
     std::sort(stored.begin(), stored.end(), [&ids](const Message& a, const Message& b) {
         return ids.indexOf(a.id().toLongLong()) < ids.indexOf(b.id().toLongLong());
     });
 
     uint32_t targetKey = 0;
-    try { targetKey = ctx.messageController.channelKey(targetChannelId.toULongLong()); }
+    try { targetKey = ctx.messages.getChannelKey(targetChannelId.toULongLong()); }
     catch (const std::exception&) {
         return r.fail(ErrorCode::ChannelNotFound);
     }
@@ -1261,9 +1262,9 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
         // so a batch drawn from several would leave clients showing stale
         // history for all but one of them.
         if (sourceChannelId.isEmpty()) {
-            if (!ctx.messageController.canView(requesterUserId, from.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
+            if (!ctx.channels.canView(requesterUserId, from.toULongLong())) return r.fail(ErrorCode::ChannelNotFound);
             if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) return r.fail(ErrorCode::Forbidden);
-            try { sourceKey = ctx.messageController.channelKey(from.toULongLong()); }
+            try { sourceKey = ctx.messages.getChannelKey(from.toULongLong()); }
             catch (const std::exception&) { return; }
             sourceChannelId = from;
         }
@@ -1284,15 +1285,15 @@ void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
     }
     if (items.isEmpty()) return;
 
-    auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
+    auto movedIds = ctx.messages.bulkMoveMessages(items, targetChannelId);
     if (movedIds.empty()) return;
 
     const uint64_t fromPlace = auditPlaceOf(ctx, sourceChannelId.toULongLong());
     const uint64_t toPlace = auditPlaceOf(ctx, targetChannelId.toULongLong());
     recordAudit(ctx, requesterUserId, model::AuditAction::MessageBulkMove, model::AuditTarget::Channel, fromPlace, {
-        {"name", ctx.messageController.itemName(fromPlace, false)},
+        {"name", ctx.messages.itemName(fromPlace, false)},
         {"toChannel", QJsonObject{ {"id", QString::number(toPlace)},
-                                   {"name", ctx.messageController.itemName(toPlace, false)} }},
+                                   {"name", ctx.messages.itemName(toPlace, false)} }},
         {"count", static_cast<int>(movedIds.size())},
     });
 

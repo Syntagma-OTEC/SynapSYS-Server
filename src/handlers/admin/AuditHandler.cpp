@@ -45,7 +45,7 @@ namespace {
 
     Tree readTree(ServerContext& ctx) {
         Tree tree;
-        for (const QJsonValue& catVal : ctx.messageController.returnChannelStructure()) {
+        for (const QJsonValue& catVal : ctx.channels.wholeTree()) {
             const QJsonObject cat = catVal.toObject();
             tree.categories.insert(cat["id"].toString().toULongLong(), cat["name"].toString());
             for (const QJsonValue& chVal : cat["channels"].toArray()) {
@@ -81,7 +81,7 @@ namespace {
             // A thread, which the tree does not list: told as its channel is,
             // so one in a channel the reader cannot see stays hidden.
             if (!category && it == names.constEnd()) {
-                const uint64_t parent = ctx_.messageController.parentOf(id);
+                const uint64_t parent = ctx_.channels.parentOf(id);
                 if (parent != 0) return ref(false, parent, QString());
             }
 
@@ -100,8 +100,8 @@ namespace {
             const QString key = (category ? QStringLiteral("c") : QStringLiteral("h")) + QString::number(id);
             const auto it = seen_.constFind(key);
             if (it != seen_.constEnd()) return *it;
-            const bool can = category ? ctx_.messageController.showsCategory(viewer_, id)
-                                      : ctx_.messageController.canView(viewer_, id);
+            const bool can = category ? ctx_.channels.showsCategory(viewer_, id)
+                                      : ctx_.channels.canView(viewer_, id);
             seen_.insert(key, can);
             return can;
         }

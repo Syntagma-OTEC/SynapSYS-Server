@@ -1,4 +1,5 @@
 #include "src/handlers/channels/PostAckHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/ChannelType.h"
@@ -39,7 +40,7 @@ namespace {
     /** @return The post @p messageId as @p userId may see it: nothing of it unless they see its channel and it asks. */
     Found find(ServerContext& ctx, uint64_t messageId, uint64_t userId) {
         Found f;
-        const std::vector<Message> found = ctx.messageController.returnMessagesByIds({ static_cast<int64_t>(messageId) });
+        const std::vector<Message> found = ctx.messages.fetchMessagesByIds({ static_cast<int64_t>(messageId) });
         if (found.empty() || found.front().deleted() || found.front().kind() != posts::kPost) return f;
 
         const uint64_t channel = found.front().channelId().toULongLong();
@@ -48,7 +49,7 @@ namespace {
 
         f.post = found.front();
         f.channel = channel;
-        f.ack = ctx.messageController.postAck(messageId);
+        f.ack = ctx.messages.postAck(messageId);
         // Its author only while they may still make posts here: past that, the list of who has not read it is not theirs.
         f.manages = (found.front().userId() == userId && hasPermission(perms, CreateAnnouncements)) || hasPermission(perms, ManageAnnouncements);
         return f;
@@ -66,7 +67,7 @@ namespace {
     Readers readersOf(ServerContext& ctx, uint64_t channel, uint64_t author) {
         // One answer for the channel, shared by every asker until the roles, channels or accounts change.
         const uint64_t membersAt = ctx.userDatabase.membersGeneration();
-        return Readers{ ctx.messageController.readersOf(channel, membersAt, [&ctx] { return ctx.userDatabase.memberIds(); }), author };
+        return Readers{ ctx.channels.membersWho(ChannelDirectory::Reach::Reads, channel, membersAt, [&ctx] { return ctx.userDatabase.memberIds(); }), author };
     }
 
     /** @return How many of @p ackers are among @p readers: those who no longer see the channel count for nothing. */
@@ -91,7 +92,7 @@ namespace {
 
         ServerContext* context = &ctx;
         ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kAckPushDelayMs, key, [context, channel, messageId, author]() {
-            const auto ack = context->messageController.postAck(messageId);
+            const auto ack = context->messages.postAck(messageId);
             if (!ack) return;
             context->messageController.announcePostAck(channel, messageId, countAmong(readersOf(*context, channel, author), ack->ackers));
         });
@@ -126,8 +127,8 @@ void PostAckHandler::handleAck(ClientRequest& r) {
 
     // Once each. The count is read again after the press, from what is kept, so two presses at once are both in
     // it, and counts only those who still see the channel, as the list of who read does.
-    const bool added = f->post->userId() != r.userId && ctx.messageController.addPostAcker(messageId, r.userId);
-    const auto now = added ? ctx.messageController.postAck(messageId) : f->ack;
+    const bool added = f->post->userId() != r.userId && ctx.messages.addPostAcker(messageId, r.userId);
+    const auto now = added ? ctx.messages.postAck(messageId) : f->ack;
     const int count = countAmong(readersOf(ctx, f->channel, f->post->userId()), (now ? now : f->ack)->ackers);
     r.ok({
         {"status", "success"}, {"messageId", QString::number(messageId)}, {"count", count}
@@ -189,7 +190,7 @@ void PostAckHandler::handleRemind(ClientRequest& r) {
     if (!reminds().trySpend(QString::number(r.userId), 1.0, &budgetWait))
         return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(std::max(1, budgetWait))} });
 
-    if (!ctx.messageController.takeRemindTurn(messageId, now, posts::kRemindEveryMs)) {
+    if (!ctx.messages.takeRemindTurn(messageId, now, posts::kRemindEveryMs)) {
         const qint64 wait = std::max<qint64>(1, (f->ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
         return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(wait)} });
     }
@@ -199,7 +200,7 @@ void PostAckHandler::handleRemind(ClientRequest& r) {
     const Readers readers = readersOf(ctx, f->channel, f->post->userId());
     for (uint64_t reader : *readers.ids)
         if (readers.contains(reader) && !f->ack->ackers.contains(reader)) missing.append(reader);
-    ctx.messageController.addPostReminders(messageId, f->channel, missing, now);
+    ctx.messages.addPostReminders(messageId, f->channel, missing, now);
 
     std::vector<std::pair<uint64_t, QJsonObject>> notes;
     const QJsonObject note{ {"channelId", QString::number(f->channel)}, {"messageId", QString::number(messageId)},

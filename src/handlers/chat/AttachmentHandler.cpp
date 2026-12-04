@@ -1,4 +1,5 @@
 #include "src/handlers/chat/AttachmentHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/shared/SecureProtocol.h"
@@ -445,7 +446,7 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
         if (!allowed) {
             const QVector<uint64_t> shownIn = ctx.messageController.attachments().channelsShowing(id);
             allowed = std::any_of(shownIn.cbegin(), shownIn.cend(),
-                                  [&](uint64_t channel) { return ctx.messageController.canView(userId, channel); })
+                                  [&](uint64_t channel) { return ctx.channels.canView(userId, channel); })
                    || ctx.messageController.attachments().isGrantedTo(id, userId);
         }
         if (allowed && reflexAllowed_.value(id, 0) <= now) {
@@ -455,14 +456,14 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
     } else if (record->albumId != 0) {
         // An album's cover: wherever its album is seen.
         const auto album = ctx.mediaAlbums ? ctx.mediaAlbums->album(record->albumId) : std::nullopt;
-        allowed = album && ctx.messageController.canView(userId, album->channelId);
+        allowed = album && ctx.channels.canView(userId, album->channelId);
     } else if (record->messageId != 0) {
         // A channel file goes only where the channel goes: its message's, or its page's.
-        uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
+        uint64_t channel = ctx.messages.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
         const bool onPage = channel == 0;
-        if (onPage) channel = ctx.messageController.docPageChannel(record->messageId);
+        if (onPage) channel = ctx.messages.docPageChannel(record->messageId);
 
-        allowed = channel != 0 && ctx.messageController.canView(userId, channel);
+        allowed = channel != 0 && ctx.channels.canView(userId, channel);
 
         // A page's file, only for whoever may read the page: one hidden from them hides its files too.
         // Asked once for a short while, not for each chunk of a file: the tree it takes is the channel's, without titles.

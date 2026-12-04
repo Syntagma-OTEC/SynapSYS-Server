@@ -13,6 +13,7 @@
  * checked, and ends on its own when it is meant to.
  */
 #include "src/reflexes/ReflexEngine.h"
+#include "src/channels/MessageController.h"
 #include "src/reflexes/ReflexRun.h"
 #include "src/reflexes/ReflexSupport.h"
 
@@ -72,7 +73,7 @@ namespace synapsys::controller {
         /** @return Text sealed with a channel's key, as every word in a channel is; empty when it can't be. */
         QString sealFor(ServerContext& ctx, uint64_t channelId, const QString& text) {
             try {
-                return QString::fromStdString(NCCrypt(ctx.messageController.channelKey(channelId)).msgEncrypt(text.toStdString()));
+                return QString::fromStdString(NCCrypt(ctx.messages.getChannelKey(channelId)).msgEncrypt(text.toStdString()));
             } catch (const std::exception&) {
                 return {};
             }
@@ -80,7 +81,7 @@ namespace synapsys::controller {
 
         QString unsealFor(ServerContext& ctx, uint64_t channelId, const QString& sealed) {
             try {
-                return QString::fromStdString(NCCrypt(ctx.messageController.channelKey(channelId)).msgDecrypt(sealed.toStdString()));
+                return QString::fromStdString(NCCrypt(ctx.messages.getChannelKey(channelId)).msgDecrypt(sealed.toStdString()));
             } catch (const std::exception&) {
                 return {};
             }
@@ -109,15 +110,15 @@ namespace synapsys::controller {
 
         /** @return Whether a channel is one of the server's own, at the top, of a kind: not a thread. */
         bool topOfType(ServerContext& ctx, uint64_t channel, ChannelType type) {
-            return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-                && ctx.messageController.channelType(channel) == type;
+            return channel != 0 && ctx.channels.channelExists(channel) && ctx.channels.parentOf(channel) == 0
+                && ctx.channels.channelType(channel) == type;
         }
 
         /** @return The chat channels at the top, for a step that names none. */
         QVector<quint64> chatChannels(ServerContext& ctx) {
             QVector<quint64> out;
-            for (uint64_t id : ctx.messageController.allChannels())
-                if (ctx.messageController.parentOf(id) == 0 && takesChat(ctx.messageController.channelType(id))) out.append(id);
+            for (uint64_t id : ctx.channels.allChannels())
+                if (ctx.channels.parentOf(id) == 0 && takesChat(ctx.channels.channelType(id))) out.append(id);
             return out;
         }
 
@@ -314,7 +315,7 @@ namespace synapsys::controller {
             row.people = peopleOf(event);
             row.v = 2;
             row.def = defId;
-            ctx_.messageController.reflexStore().saveReflexRow(Rows::Posts, row);
+            ctx_.messages.saveReflexRow(Rows::Posts, row);
         }
         return true;
     }
@@ -342,7 +343,7 @@ namespace synapsys::controller {
             std::lock_guard lock(postDefsMutex_);
             if (const qint64 written = postDefsWritten_.value(id, 0); written != 0 && now - written < 30LL * 60 * 1000) return id;
         }
-        ctx_.messageController.reflexStore().saveReflexRow(Rows::PostDefs, MessageDatabase::ReflexRow{ id, reflex, now,
+        ctx_.messages.saveReflexRow(Rows::PostDefs, MessageDatabase::ReflexRow{ id, reflex, now,
                                                                                                          sealRow(definition, id) });
         std::lock_guard lock(postDefsMutex_);
         if (postDefsWritten_.size() > 4096) postDefsWritten_.clear();
@@ -357,7 +358,7 @@ namespace synapsys::controller {
         }
 
         // Read and checked once, then kept: every press on a busy post needs the same one.
-        const auto row = defId ? ctx_.messageController.reflexStore().reflexRow(Rows::PostDefs, defId) : std::nullopt;
+        const auto row = defId ? ctx_.messages.reflexRow(Rows::PostDefs, defId) : std::nullopt;
         if (!row || row->owner != reflex) return nullptr;
         QString error, where;
         const rx::Catalog catalog = values_.catalog();
@@ -383,7 +384,7 @@ namespace synapsys::controller {
     }
 
     std::optional<ReflexEngine::Posted> ReflexEngine::readPost(uint64_t messageId) const {
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Posts, messageId);
+        const auto row = ctx_.messages.reflexRow(Rows::Posts, messageId);
         if (!row) return std::nullopt;
 
         Posted p;
@@ -416,7 +417,7 @@ namespace synapsys::controller {
     void ReflexEngine::undecide(uint64_t channelId, uint64_t messageId) {
         {
             std::lock_guard lock(postLock(messageId));
-            ctx_.messageController.reflexStore().setReflexPostDecided(messageId, QString());
+            ctx_.messages.setReflexPostDecided(messageId, QString());
         }
 
         // The channel's pages kept by clients are out of date: they are asked for afresh.
@@ -426,7 +427,7 @@ namespace synapsys::controller {
     QHash<uint64_t, QJsonObject> ReflexEngine::postStates(const std::vector<uint64_t>& messageIds) const {
         // Only who decided each, from a field of its own: the definitions and events stay where they are.
         QHash<uint64_t, QJsonObject> out;
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexPostDecisions(messageIds)) {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexPostDecisions(messageIds)) {
             QJsonObject decided = openDecided(row.decided, row.id);
             if (decided.isEmpty() && row.v == 0) decided = openRow(row.data, row.id).value("decided").toObject();
             if (!decided.isEmpty()) out.insert(row.id, QJsonObject{ {"decided", decided} });
@@ -436,28 +437,32 @@ namespace synapsys::controller {
 
     // --- Presses ---
 
-    ReflexEngine::UseResult ReflexEngine::press(uint64_t userId, uint64_t messageId, int button) {
-        UseResult result;
-        const auto refuse = [&](const char* why) {
-            result.error = QString::fromLatin1(why);
-            return result;
-        };
+    namespace {
+        /** @brief A press or a pick refused for @p why. */
+        ReflexEngine::UseResult refuse(const char* why) { return { QString::fromLatin1(why), {}, 0 }; }
+    }
 
+    std::optional<ReflexEngine::Posted> ReflexEngine::usablePost(uint64_t userId, uint64_t messageId, UseResult& refused) const {
         // A post still there: one deleted takes its buttons with it.
-        const auto message = ctx_.messageController.message(messageId);
+        const auto message = ctx_.messages.messageById(messageId);
         const auto posted = message && !message->deleted() ? readPost(messageId) : std::nullopt;
-        if (!posted) return refuse("NOT_FOUND");
-        const uint64_t channel = posted->channel;
+        const uint64_t channel = posted ? posted->channel : 0;
 
         // Only on a post they see, where they may act now: rules agreed to, not timed out, not locked out.
-        if (channel == 0 || !ctx_.messageController.channelExists(channel)
+        if (channel == 0 || !ctx_.channels.channelExists(channel)
             || !hasPermission(channelPermissions(ctx_, userId, QString::number(channel)), ViewChannel))
-            return refuse("NOT_FOUND");
-        if (ctx_.messageController.mustAgreeToRules(userId)) return refuse("RULES_NOT_AGREED");
-        if (const QString held = interactionRefusal(ctx_, userId, QString::number(channel)); !held.isEmpty()) {
-            result.error = held;
-            return result;
-        }
+            refused.error = QStringLiteral("NOT_FOUND");
+        else if (ctx_.channels.mustAgreeToRules(userId)) refused.error = QStringLiteral("RULES_NOT_AGREED");
+        else refused.error = interactionRefusal(ctx_, userId, QString::number(channel));
+        if (!refused.error.isEmpty()) return std::nullopt;
+        return posted;
+    }
+
+    ReflexEngine::UseResult ReflexEngine::press(uint64_t userId, uint64_t messageId, int button) {
+        UseResult result;
+        const auto posted = usablePost(userId, messageId, result);
+        if (!posted) return result;
+        const uint64_t channel = posted->channel;
 
         // The button as it was posted, and whether they hold a role it asks for (@everyone is anyone): the owner and Administrators go past that.
         const rx::Step* post = posted->def ? stepAt(posted->def->steps, posted->path) : nullptr;
@@ -512,13 +517,13 @@ namespace synapsys::controller {
             std::unique_lock<std::mutex> decidingLock;
             if (!b.again) {
                 decidingLock = std::unique_lock<std::mutex>(postLock(messageId));
-                const auto now = ctx_.messageController.reflexStore().reflexRow(Rows::Posts, messageId);
+                const auto now = ctx_.messages.reflexRow(Rows::Posts, messageId);
                 if (!now) return refuse("NOT_FOUND");
                 if (!openDecided(now->decided, messageId).isEmpty()
                     || (now->v == 0 && openRow(now->data, messageId).contains("decided")))
                     return refuse("DECIDED");
                 decided = QJsonObject{ {"by", QString::number(userId)}, {"button", button}, {"at", static_cast<double>(nowMs())} };
-                ctx_.messageController.reflexStore().setReflexPostDecided(messageId, sealDecided(decided, messageId));
+                ctx_.messages.setReflexPostDecided(messageId, sealDecided(decided, messageId));
             }
 
             ++queued_;
@@ -535,24 +540,9 @@ namespace synapsys::controller {
 
     ReflexEngine::UseResult ReflexEngine::pick(uint64_t userId, uint64_t messageId, const QVector<quint64>& roles) {
         UseResult result;
-        const auto refuse = [&](const char* why) {
-            result.error = QString::fromLatin1(why);
-            return result;
-        };
-
-        // A post still there, seen where they may act now, as for a press.
-        const auto message = ctx_.messageController.message(messageId);
-        const auto posted = message && !message->deleted() ? readPost(messageId) : std::nullopt;
-        if (!posted) return refuse("NOT_FOUND");
+        const auto posted = usablePost(userId, messageId, result);
+        if (!posted) return result;
         const uint64_t channel = posted->channel;
-        if (channel == 0 || !ctx_.messageController.channelExists(channel)
-            || !hasPermission(channelPermissions(ctx_, userId, QString::number(channel)), ViewChannel))
-            return refuse("NOT_FOUND");
-        if (ctx_.messageController.mustAgreeToRules(userId)) return refuse("RULES_NOT_AGREED");
-        if (const QString held = interactionRefusal(ctx_, userId, QString::number(channel)); !held.isEmpty()) {
-            result.error = held;
-            return result;
-        }
 
         // The dropdown as it was posted, and whether they may pick from it: the owner and Administrators go past its roles.
         const rx::Step* post = posted->def ? stepAt(posted->def->steps, posted->path) : nullptr;
@@ -640,7 +630,7 @@ namespace synapsys::controller {
         r.syncLater = true;
 
         // The post's reflex, still here and on.
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Posts, messageId);
+        const auto row = ctx_.messages.reflexRow(Rows::Posts, messageId);
         if (!row) return;
         r.id = row->owner;
         {
@@ -678,7 +668,7 @@ namespace synapsys::controller {
 
         // The steps as they were posted, read once when it was pressed. Nothing run for a deciding press, as the
         // reflex went or was switched off a moment ago, takes its decision off again: it can be pressed later.
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Posts, messageId);
+        const auto row = ctx_.messages.reflexRow(Rows::Posts, messageId);
         const rx::Step* post = def ? stepAt(def->steps, path) : nullptr;
         bool going = row && post && button < static_cast<int>(post->buttons.size());
         if (going) {
@@ -719,7 +709,7 @@ namespace synapsys::controller {
                 decided = now->decided;
                 if (decided.isEmpty()) decided = QJsonObject{ {"by", QString::number(event.actorId)}, {"at", static_cast<double>(nowMs())} };
                 decided["note"] = sealFor(ctx_, event.postChannelId, r.markNote);
-                ctx_.messageController.reflexStore().setReflexPostDecided(messageId, sealDecided(decided, messageId));
+                ctx_.messages.setReflexPostDecided(messageId, sealDecided(decided, messageId));
             }
             pushPostState(event.postChannelId, messageId, QJsonObject{ {"decided", decided} });
         }
@@ -732,7 +722,7 @@ namespace synapsys::controller {
     QString ReflexEngine::cancelForm(uint64_t userId, uint64_t runId) { return form(userId, runId, std::nullopt); }
 
     QString ReflexEngine::form(uint64_t userId, uint64_t runId, const std::optional<QJsonArray>& answers) {
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Waiting, runId);
+        const auto row = ctx_.messages.reflexRow(Rows::Waiting, runId);
         if (!row) return QStringLiteral("NOT_FOUND");
         const QJsonObject data = openRow(row->data, runId);
         if (!data.contains("form") || data.value("asked").toString().toULongLong() != userId) return QStringLiteral("NOT_FOUND");
@@ -792,7 +782,7 @@ namespace synapsys::controller {
     void ReflexEngine::endWaiting(uint64_t runId, const QString& state, const QString& reason, const QJsonObject& args) {
         // Out of the waiting already: its time is not kept, its row goes, and its history says why it ended.
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-run:") + QString::number(runId));
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         store.removeReflexRow(Rows::Waiting, runId);
         if (const auto row = store.reflexRow(Rows::Runs, runId)) {
             QJsonObject data = openRun(*row);
@@ -812,11 +802,11 @@ namespace synapsys::controller {
         // As the saver may do it in a channel now; a lost permission pauses the reflex.
         const auto mayIn = [&](uint64_t channel, Permission permission) -> std::optional<Flow> {
             const QJsonObject where{ {"channel", QString::number(channel)} };
-            if (!ctx_.messageController.channelExists(channel)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
+            if (!ctx_.channels.channelExists(channel)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
 
             // A channel this reflex made is closed to everyone but the member it is for: the saver is judged there by
             // what they hold server-wide, which is what let them make it.
-            const bool own = channel == r.made || ctx_.messageController.reflexOf(channel) == r.id;
+            const bool own = channel == r.made || ctx_.channels.reflexOf(channel) == r.id;
             if (own) {
                 if (hasPermission(ctx_.roles.serverPermissions(r.saver), permission)) return std::nullopt;
                 QJsonObject args = where;
@@ -827,7 +817,7 @@ namespace synapsys::controller {
             const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(channel));
             if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, permission)) {
                 // A lock that keeps the saver out for now fails this run only, as it does a post.
-                if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(channel)))
+                if (ctx_.roles.lockedOut(r.saver, ctx_.channels.permissionsFrom(channel)))
                     return failRun(r, QStringLiteral("CHANNEL_LOCKED"), where);
                 QJsonObject args = where;
                 args["permission"] = permissionKey(permission);
@@ -890,17 +880,7 @@ namespace synapsys::controller {
                                         {"asked", QString::number(whom)}, {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event, whom);
-                row.v = 2;
-
-                // The place kept for it is given back when it cannot be written: nothing waits there.
-                try {
-                    ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting, row);
-                } catch (...) {
-                    std::unique_lock lock(mutex_);
-                    waiting_.remove(r.runId);
-                    throw;
-                }
-                armRun(r.runId, r.dueMs);
+                putByWaiting(std::move(row));
                 sendToUser(ctx_, whom, MAGIC_REFLEX_FORM,
                            QJsonObject{ {"runId", QString::number(r.runId)},
                                         {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
@@ -929,7 +909,7 @@ namespace synapsys::controller {
                 // reading them all again for every channel would grow with the square of the channels.
                 struct Pending { uint64_t row; int was; int set; };
                 QHash<quint64, QVector<Pending>> pendingByChannel;
-                auto& undoRows = ctx_.messageController.reflexStore();
+                auto& undoRows = ctx_.messages;
                 for (const MessageDatabase::ReflexRow& pending : undoRows.reflexRows(Rows::Undo)) {
                     const QJsonObject earlier = openRow(pending.data, pending.id);
                     if (earlier.value("kind").toString() != QLatin1String("slow")) continue;
@@ -943,7 +923,7 @@ namespace synapsys::controller {
                     if (const QString result = ctx_.roles.setSlowMode(channel, step.seconds); !result.isEmpty())
                         return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
                     recordAudit(ctx_, r.saver, AuditAction::ChannelSlowMode, AuditTarget::Channel, channel,
-                                QJsonObject{ {"name", ctx_.messageController.itemName(channel, false)}, {"from", was}, {"to", step.seconds},
+                                QJsonObject{ {"name", ctx_.messages.itemName(channel, false)}, {"from", was}, {"to", step.seconds},
                                              {"reflex", r.reflexJson} });
 
                     // Back to what it was when the time is up, unless someone has changed it since. What a reflex
@@ -971,7 +951,7 @@ namespace synapsys::controller {
                         armUndo(rowId, due);
                     }
                 }
-                ctx_.messageController.broadcastChannelStructure();
+                ctx_.channels.broadcastChannelStructure();
                 return Flow::Go;
             }
 
@@ -990,7 +970,7 @@ namespace synapsys::controller {
 
                 for (quint64 channel : lockChannels) {
                     if (const auto stop = mayIn(channel, ManageChannels)) return *stop;
-                    if (ctx_.messageController.parentOf(channel) != 0)
+                    if (ctx_.channels.parentOf(channel) != 0)
                         return failRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(channel)} });
                 }
                 if (r.dry) {
@@ -1000,7 +980,7 @@ namespace synapsys::controller {
                 }
 
                 for (quint64 channel : lockChannels) {
-                    const QString name = ctx_.messageController.itemName(channel, false);
+                    const QString name = ctx_.messages.itemName(channel, false);
                     if (!step.on) {
                         if (const QString result = ctx_.roles.setLock(channel, false, 0, r.saver, {}); !result.isEmpty())
                             return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
@@ -1028,7 +1008,7 @@ namespace synapsys::controller {
                                 QJsonObject{ {"name", name}, {"minutes", step.minutes}, {"until", QString::number(until)},
                                              {"exempt", exempt}, {"reflex", r.reflexJson} });
                 }
-                ctx_.messageController.broadcastChannelStructure();
+                ctx_.channels.broadcastChannelStructure();
                 return Flow::Go;
             }
 
@@ -1071,7 +1051,7 @@ namespace synapsys::controller {
                         return Flow::Go;
                     }
                     ids.append(QString::number(r.event.messageId));
-                    author = ctx_.messageController.getMessageAuthorUserId(ids.first());
+                    author = ctx_.messages.getMessageAuthorUserId(ids.first());
                     if (author == 0) return failRun(r, QStringLiteral("MESSAGE_NOT_FOUND"));
                 } else {
                     author = subjectOf(step.target, r.event);
@@ -1080,16 +1060,16 @@ namespace synapsys::controller {
                     query.channels = { r.event.channelId };
                     query.authors = { author };
                     query.limit = step.count;
-                    const auto found = ctx_.messageController.searchIndex().search(query);
+                    const auto found = ctx_.messages.searchIndex().search(query);
                     if (!found) return failRun(r, QStringLiteral("SERVER_BUSY"));
                     for (uint64_t id : found->ids) ids.append(QString::number(id));
                 }
 
                 const QJsonObject args{ {"count", static_cast<int>(ids.size())}, {"member", QString::number(author)} };
                 for (const QString& id : ids) {
-                    const QString channel = ctx_.messageController.getChannelIdForMessage(id);
+                    const QString channel = ctx_.messages.getChannelIdForMessage(id);
                     const quint64 perms = channelPermissions(ctx_, r.saver, channel);
-                    const Permission moderates = moderationFor(ctx_.messageController.getMessageKind(id));
+                    const Permission moderates = moderationFor(ctx_.messages.getMessageKind(id));
                     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, moderates))
                         return haltRun(r, QStringLiteral("SAVER_LOST"),
                                        QJsonObject{ {"permission", permissionKey(moderates)}, {"channel", channel} });
@@ -1106,12 +1086,12 @@ namespace synapsys::controller {
                 }
 
                 for (const QString& id : ids) {
-                    const QString channel = ctx_.messageController.getChannelIdForMessage(id);
+                    const QString channel = ctx_.messages.getChannelIdForMessage(id);
                     if (!ctx_.messageController.deleteMessage(id, author, ctx_.state.hardDelete)) continue;
                     const uint64_t place = auditPlaceOf(ctx_, channel.toULongLong());
                     recordAudit(ctx_, r.saver, AuditAction::MessageDelete, AuditTarget::User, author,
                                 QJsonObject{ {"inChannel", QJsonObject{ {"id", QString::number(place)},
-                                                                        {"name", ctx_.messageController.itemName(place, false)} }},
+                                                                        {"name", ctx_.messages.itemName(place, false)} }},
                                              {"reflex", r.reflexJson} });
                     ctx_.messageController.broadcastMessageDelete(QJsonObject{ {"messageId", id}, {"channelId", channel},
                                                                                {"hard", ctx_.state.hardDelete} });
@@ -1130,8 +1110,8 @@ namespace synapsys::controller {
                 const uint64_t starter = step.channel == 0 ? r.event.messageId : 0;
                 const uint64_t channel = step.channel != 0 ? step.channel : r.event.channelId;
                 if (const auto stop = mayIn(channel, SendMessages)) return *stop;
-                const ChannelType type = ctx_.messageController.channelType(channel);
-                if (ctx_.messageController.parentOf(channel) != 0 || !holdsMessages(type) || type == ChannelType::Forum
+                const ChannelType type = ctx_.channels.channelType(channel);
+                if (ctx_.channels.parentOf(channel) != 0 || !holdsMessages(type) || type == ChannelType::Forum
                     || ((type == ChannelType::Announcements || type == ChannelType::Media) && starter == 0))
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
                 const QString name = cleanName(filled(step.title)).left(rx::kMaxThreadName);
@@ -1175,7 +1155,7 @@ namespace synapsys::controller {
 
             case rx::StepKind::CreatePoll: {
                 if (const auto stop = mayIn(step.channel, SendMessages)) return *stop;
-                if (!takesChat(ctx_.messageController.channelType(step.channel)) && ctx_.messageController.parentOf(step.channel) == 0)
+                if (!takesChat(ctx_.channels.channelType(step.channel)) && ctx_.channels.parentOf(step.channel) == 0)
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(step.channel)} });
                 cards::PollText words;
                 words.question = filled(step.title).left(cards::kMaxQuestionChars);
@@ -1252,13 +1232,13 @@ namespace synapsys::controller {
                 // The thread it happened in, of a channel that is not a forum, as one who manages threads there.
                 const bool archive = step.kind == rx::StepKind::ArchiveThread;
                 const uint64_t thread = r.event.channelId;
-                const uint64_t parent = thread != 0 ? ctx_.messageController.parentOf(thread) : 0;
+                const uint64_t parent = thread != 0 ? ctx_.channels.parentOf(thread) : 0;
                 if (parent == 0) return failRun(r, QStringLiteral("NOT_A_THREAD"));
-                if (ctx_.messageController.channelType(parent) == ChannelType::Forum)
+                if (ctx_.channels.channelType(parent) == ChannelType::Forum)
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(parent)} });
-                const Permission manages = ctx_.messageController.isPrivateThread(thread) ? ManagePrivateThreads : ManagePublicThreads;
+                const Permission manages = ctx_.channels.isPrivateThread(thread) ? ManagePrivateThreads : ManagePublicThreads;
                 if (const auto stop = mayIn(parent, manages)) return *stop;
-                const auto now = ctx_.messageController.thread(thread);
+                const auto now = ctx_.messages.thread(thread);
                 if (!now) return failRun(r, QStringLiteral("NOT_A_THREAD"));
                 const char* what = archive ? (step.on ? "archive_thread" : "unarchive_thread") : (step.on ? "lock_thread" : "unlock_thread");
                 if (r.dry) {
@@ -1274,7 +1254,7 @@ namespace synapsys::controller {
                 recordAudit(ctx_, r.saver, archive ? (step.on ? AuditAction::ThreadArchive : AuditAction::ThreadUnarchive)
                                                    : (step.on ? AuditAction::ThreadLock : AuditAction::ThreadUnlock),
                             AuditTarget::Channel, parent,
-                            withThread({ {"name", ctx_.messageController.itemName(parent, false)}, {"reflex", r.reflexJson} }, *now));
+                            withThread({ {"name", ctx_.messages.itemName(parent, false)}, {"reflex", r.reflexJson} }, *now));
                 return Flow::Go;
             }
 
@@ -1330,7 +1310,7 @@ namespace synapsys::controller {
                 if (!topOfType(ctx_, step.channel, ChannelType::Forum))
                     return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(step.channel)} });
                 if (const auto stop = mayIn(step.channel, CreateForumPosts)) return *stop;
-                if (const auto settings = ctx_.messageController.forumSettings(step.channel); settings && !settings->tagIds.isEmpty())
+                if (const auto settings = ctx_.messages.forumSettings(step.channel); settings && !settings->tagIds.isEmpty())
                     return failRun(r, QStringLiteral("TAGS_REQUIRED"), QJsonObject{ {"channel", QString::number(step.channel)} });
                 const QString title = cleanName(filled(step.title)).left(rx::kMaxThreadName);
                 const QString body = filled(step.text);
@@ -1375,7 +1355,7 @@ namespace synapsys::controller {
         }
 
         // A thread counts as the channel it belongs to, so a reflex scoped there sees it and a flood is counted across its threads.
-        const uint64_t scope = ctx_.messageController.permissionsFrom(message.channelId);
+        const uint64_t scope = ctx_.channels.permissionsFrom(message.channelId);
         if (!def->channels.isEmpty() && !def->channels.contains(scope)) return;
 
         // Moderators are not counted: they are who it calls for.
@@ -1518,7 +1498,7 @@ namespace synapsys::controller {
             return people;
         };
 
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         for (const MessageDatabase::ReflexRow& row : store.reflexRowsNaming(Rows::Runs, tag)) {
             QJsonObject data = openRun(row);
             QJsonObject event = data.value("event").toObject();
@@ -1586,7 +1566,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::undo(uint64_t rowId) {
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         const auto row = store.reflexRow(Rows::Undo, rowId);
         if (!row) return;
         store.removeReflexRow(Rows::Undo, rowId);
@@ -1595,7 +1575,7 @@ namespace synapsys::controller {
 
         // Only what the step set: someone who changed it since meant it.
         const uint64_t channel = data.value("channel").toString().toULongLong();
-        if (!ctx_.messageController.channelExists(channel) || ctx_.roles.moderation(channel).slowSeconds != data.value("set").toInt()) return;
+        if (!ctx_.channels.channelExists(channel) || ctx_.roles.moderation(channel).slowSeconds != data.value("set").toInt()) return;
         const int was = data.value("was").toInt();
         if (!ctx_.roles.setSlowMode(channel, was).isEmpty()) return;
 
@@ -1606,9 +1586,9 @@ namespace synapsys::controller {
             if (it != entries_.constEnd() && it->def) name = it->def->name;
         }
         recordAudit(ctx_, 0, AuditAction::ChannelSlowMode, AuditTarget::Channel, channel,
-                    QJsonObject{ {"name", ctx_.messageController.itemName(channel, false)}, {"from", data.value("set").toInt()}, {"to", was},
+                    QJsonObject{ {"name", ctx_.messages.itemName(channel, false)}, {"from", data.value("set").toInt()}, {"to", was},
                                  {"reflex", reflexDetail(row->owner, name)} });
-        ctx_.messageController.broadcastChannelStructure();
+        ctx_.channels.broadcastChannelStructure();
     }
 
     // --- Before a calendar event starts ---
@@ -1632,7 +1612,7 @@ namespace synapsys::controller {
         }
         QSet<QString> fired;
         for (uint64_t id : watching)
-            for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
+            for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
                 const Event event = Event::fromJson(openRun(row).value("event").toObject());
                 if (const QString key = event.extra.value(QStringLiteral("event.occurrence")).text; !key.isEmpty()) fired.insert(key);
             }
@@ -1640,23 +1620,17 @@ namespace synapsys::controller {
         firedOccurrences_.unite(fired);
     }
 
-    void ReflexEngine::armEvents() {
-        // The earliest moment a reflex is due before an occurrence, over the next two days; looked at again in six hours anyway.
-        const qint64 now = nowMs();
-        qint64 next = now + 6LL * 3600 * 1000;
+    bool ReflexEngine::eachOccurrence(qint64 now, qint64 beyond, const OccurrenceVisitor& each) {
         QVector<QPair<uint64_t, Def>> watching;
         {
             std::shared_lock lock(mutex_);
             for (const Entry& e : entries_)
                 if (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == rx::Trigger::EventSoon) watching.append({ e.rec.id, e.def });
         }
-        if (watching.isEmpty()) {
-            ctx_.services.scheduler.cancel(QStringLiteral("reflex-events"));
-            return;
-        }
+        if (watching.isEmpty()) return false;
 
         QVector<quint64> calendars;
-        for (uint64_t id : ctx_.messageController.allChannels())
+        for (uint64_t id : ctx_.channels.allChannels())
             if (topOfType(ctx_, id, ChannelType::Calendar)) calendars.append(id);
 
         // Each calendar a reflex watches is read once, for the longest lead among them, and only when each event
@@ -1667,32 +1641,44 @@ namespace synapsys::controller {
         for (const auto& [id, held] : watching) {
             const rx::Definition& def = *held;
             const qint64 lead = static_cast<qint64>(def.leadMinutes) * 60 * 1000;
-            // Only what eventsDue() would run: calendars the saver sees, occurrences not yet begun, found the same way.
+            // Only calendars the saver sees.
             for (quint64 calendar : def.channels.isEmpty() ? calendars : def.channels) {
                 if (!calendars.contains(calendar) || !saverSees(id, calendar)) continue;
                 auto read = looked.find(calendar);
                 if (read == looked.end())
-                    read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
-                                                       calendar, now, now + widest + 2LL * 24 * 3600 * 1000, events::kMaxEvents));
+                    read = looked.insert(calendar, ctx_.messages.eventTimesBetween(calendar, now, now + widest + beyond, events::kMaxEvents));
                 for (const events::EventInfo& info : read.value()) {
                     // Only the events it names, when it names any.
                     if (!def.eventIds.isEmpty() && !def.eventIds.contains(info.id)) continue;
-                    for (qint64 start : startsBetween(info, now, now + lead + 2LL * 24 * 3600 * 1000, kOccurrencesLooked)) {
-                        // Made or moved inside its lead time: due now, if not already run for it.
-                        const qint64 due = std::max(start - lead, now);
-                        qint64 at = due;
-                        if (due == now) {
-                            const QString key = QStringLiteral("%1:%2:%3").arg(id).arg(info.id).arg(start);
-                            std::lock_guard lock(eventsMutex_);
-                            if (firedOccurrences_.contains(key)) continue;
-
-                            // One that was refused (paused, busy, cooling down) is looked at again when it may go, not at once.
-                            at = std::max(at, eventRetryAt_.value(key, 0));
-                        }
-                        next = std::min(next, at);
-                    }
+                    for (qint64 start : startsBetween(info, now, now + lead + beyond, kOccurrencesLooked))
+                        each(id, calendar, info, start, lead, QString::number(id) + u':' + QString::number(info.id) + u':' + QString::number(start));
                 }
             }
+        }
+        return true;
+    }
+
+    void ReflexEngine::armEvents() {
+        // The earliest moment a reflex is due before an occurrence, over the next two days; looked at again in six hours anyway.
+        const qint64 now = nowMs();
+        qint64 next = now + 6LL * 3600 * 1000;
+        const bool watched = eachOccurrence(now, 2LL * 24 * 3600 * 1000, [&](uint64_t, quint64, const events::EventInfo&, qint64 start, qint64 lead,
+                                                                                 const QString& key) {
+            // Made or moved inside its lead time: due now, if not already run for it.
+            const qint64 due = std::max(start - lead, now);
+            qint64 at = due;
+            if (due == now) {
+                std::lock_guard lock(eventsMutex_);
+                if (firedOccurrences_.contains(key)) return;
+
+                // One that was refused (paused, busy, cooling down) is looked at again when it may go, not at once.
+                at = std::max(at, eventRetryAt_.value(key, 0));
+            }
+            next = std::min(next, at);
+        });
+        if (!watched) {
+            ctx_.services.scheduler.cancel(QStringLiteral("reflex-events"));
+            return;
         }
 
         // Never at once again: whatever was due now was just run, so another look a moment later is the soonest.
@@ -1706,95 +1692,64 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::eventsDue() {
+        // Occurrences starting within a reflex's lead from now that haven't begun: each once. Those already under way
+        // are passed over however many there are, as armEvents() passes them over.
         const qint64 now = nowMs();
-        QVector<QPair<uint64_t, Def>> watching;
-        {
-            std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                if (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == rx::Trigger::EventSoon) watching.append({ e.rec.id, e.def });
-        }
-
-        QVector<quint64> calendars;
-        for (uint64_t id : ctx_.messageController.allChannels())
-            if (topOfType(ctx_, id, ChannelType::Calendar)) calendars.append(id);
-
-        // As armEvents() reads them: once per calendar, by time alone; the title only of what is due.
-        qint64 widest = 0;
-        for (const auto& [id, held] : watching) widest = std::max(widest, static_cast<qint64>(held->leadMinutes) * 60 * 1000);
-        QHash<quint64, std::vector<events::EventInfo>> looked;
-        for (const auto& [id, held] : watching) {
-            const rx::Definition& def = *held;
-
-            // Occurrences starting within its lead from now that haven't begun: each once. Those already under way
-            // are passed over however many there are, as armEvents() passes them over.
-            const qint64 lead = static_cast<qint64>(def.leadMinutes) * 60 * 1000;
-            for (quint64 calendar : def.channels.isEmpty() ? calendars : def.channels) {
-                if (!calendars.contains(calendar) || !saverSees(id, calendar)) continue;
-                auto read = looked.find(calendar);
-                if (read == looked.end())
-                    read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
-                                                       calendar, now, now + widest + 60000, events::kMaxEvents));
-                for (const events::EventInfo& info : read.value()) {
-                    // Only the events it names, when it names any.
-                    if (!def.eventIds.isEmpty() && !def.eventIds.contains(info.id)) continue;
-                    for (qint64 start : startsBetween(info, now, now + lead + 60000, kOccurrencesLooked)) {
-                        if (start - lead > now + 1000) continue;
-                        const QString key = QStringLiteral("%1:%2:%3").arg(id).arg(info.id).arg(start);
-                        {
-                            std::lock_guard lock(eventsMutex_);
-                            if (firedOccurrences_.contains(key)) continue;
-                            if (eventRetryAt_.value(key, 0) > now) continue;
-                        }
-
-                        // Marked only once the run is queued: one refused or not found is tried again, after a while.
-                        const auto later = [&](qint64 ms) {
-                            std::lock_guard lock(eventsMutex_);
-                            eventRetryAt_.insert(key, now + ms);
-                        };
-
-                        // Its title, when it starts, and who said they're going.
-                        Event e;
-                        e.trigger = rx::Trigger::EventSoon;
-                        const auto record = ctx_.messageController.event(info.id);
-                        if (!record) {
-                            later(30 * 1000);
-                            continue;
-                        }
-                        const QString title = unsealFor(ctx_, calendar, record->info.title);
-                        e.extra.insert(QStringLiteral("event.title"), rx::Value{ title, {}, {}, {}, {} });
-                        e.extra.insert(QStringLiteral("event.start"),
-                                       rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
-                                                      + QStringLiteral(" UTC"),
-                                                  {}, {}, {}, {} });
-                        int total = 0;
-                        QVector<uint64_t> going;
-                        for (const MessageDatabase::RsvpRecord& rsvp
-                             : ctx_.messageController.rsvpsOf(info.id, start, 0, rx::kMaxJoinedNamed, false, &total))
-                            if (rsvp.status == QLatin1String("going")) going << rsvp.userId;
-                        e.extra.insert(QStringLiteral("event.going"), peopleValue(ctx_, going));
-
-                        // Kept with the run, so a restart knows it was run for: no template can name it.
-                        e.extra.insert(QStringLiteral("event.occurrence"), rx::Value{ key, {}, {}, {}, {} });
-                        const UseResult admitted = admit(id, 0);
-                        if (!admitted.error.isEmpty() || !queue(id, e)) {
-                            later(std::clamp<qint64>(static_cast<qint64>(admitted.retryAfterSeconds) * 1000, 30 * 1000, 10LL * 60 * 1000));
-                            continue;
-                        }
-
-                        // The occurrences of the past go when there are many: never the ones still to come, which would repeat.
-                        std::lock_guard lock(eventsMutex_);
-                        if (firedOccurrences_.size() > 10000) {
-                            const auto past = [now](const QString& k) { return k.mid(k.lastIndexOf(QLatin1Char(':')) + 1).toLongLong() < now; };
-                            firedOccurrences_.removeIf(past);
-                            for (auto r = eventRetryAt_.begin(); r != eventRetryAt_.end();)
-                                r = past(r.key()) ? eventRetryAt_.erase(r) : std::next(r);
-                        }
-                        firedOccurrences_.insert(key);
-                        eventRetryAt_.remove(key);
-                    }
-                }
+        eachOccurrence(now, 60000, [&](uint64_t id, quint64 calendar, const events::EventInfo& info, qint64 start, qint64 lead,
+                                       const QString& key) {
+            if (start - lead > now + 1000) return;
+            {
+                std::lock_guard lock(eventsMutex_);
+                if (firedOccurrences_.contains(key)) return;
+                if (eventRetryAt_.value(key, 0) > now) return;
             }
-        }
+
+            // Marked only once the run is queued: one refused or not found is tried again, after a while.
+            const auto later = [&](qint64 ms) {
+                std::lock_guard lock(eventsMutex_);
+                eventRetryAt_.insert(key, now + ms);
+            };
+
+            // Its title, when it starts, and who said they're going.
+            Event e;
+            e.trigger = rx::Trigger::EventSoon;
+            const auto record = ctx_.messages.event(info.id);
+            if (!record) {
+                later(30 * 1000);
+                return;
+            }
+            const QString title = unsealFor(ctx_, calendar, record->info.title);
+            e.extra.insert(QStringLiteral("event.title"), rx::Value{ title, {}, {}, {}, {} });
+            e.extra.insert(QStringLiteral("event.start"),
+                           rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                                          + QStringLiteral(" UTC"),
+                                      {}, {}, {}, {} });
+            int total = 0;
+            QVector<uint64_t> going;
+            for (const MessageDatabase::RsvpRecord& rsvp
+                 : ctx_.messages.rsvpsOf(info.id, start, 0, rx::kMaxJoinedNamed, false, &total))
+                if (rsvp.status == QLatin1String("going")) going << rsvp.userId;
+            e.extra.insert(QStringLiteral("event.going"), peopleValue(ctx_, going));
+
+            // Kept with the run, so a restart knows it was run for: no template can name it.
+            e.extra.insert(QStringLiteral("event.occurrence"), rx::Value{ key, {}, {}, {}, {} });
+            const UseResult admitted = admit(id, 0);
+            if (!admitted.error.isEmpty() || !queue(id, e)) {
+                later(std::clamp<qint64>(static_cast<qint64>(admitted.retryAfterSeconds) * 1000, 30 * 1000, 10LL * 60 * 1000));
+                return;
+            }
+
+            // The occurrences of the past go when there are many: never the ones still to come, which would repeat.
+            std::lock_guard lock(eventsMutex_);
+            if (firedOccurrences_.size() > 10000) {
+                const auto past = [now](const QString& k) { return k.mid(k.lastIndexOf(QLatin1Char(':')) + 1).toLongLong() < now; };
+                firedOccurrences_.removeIf(past);
+                for (auto r = eventRetryAt_.begin(); r != eventRetryAt_.end();)
+                    r = past(r.key()) ? eventRetryAt_.erase(r) : std::next(r);
+            }
+            firedOccurrences_.insert(key);
+            eventRetryAt_.remove(key);
+        });
         armEvents();
     }
 }

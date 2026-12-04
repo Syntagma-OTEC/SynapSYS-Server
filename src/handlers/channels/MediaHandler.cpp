@@ -1,4 +1,5 @@
 #include "src/handlers/channels/MediaHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/ChannelType.h"
@@ -49,7 +50,7 @@ namespace {
             if (a.coverId != 0 && !ids.contains(static_cast<int64_t>(a.coverId))) ids.append(static_cast<int64_t>(a.coverId));
         QHash<uint64_t, QJsonObject> out;
         if (ids.isEmpty()) return out;
-        std::vector<Message> found = ctx.messageController.returnMessagesByIds(ids);
+        std::vector<Message> found = ctx.messages.fetchMessagesByIds(ids);
         found.erase(std::remove_if(found.begin(), found.end(), [](const Message& m) { return m.deleted(); }), found.end());
         for (const QJsonValue& v : messagesToJson(ctx, found, viewer)) out.insert(v.toObject()["id"].toString().toULongLong(), v.toObject());
         return out;
@@ -82,7 +83,7 @@ namespace {
         wanted.reserve(ids.size());
         for (uint64_t id : ids) wanted.append(static_cast<int64_t>(id));
         QHash<uint64_t, Message> found;
-        for (Message& m : ctx.messageController.returnMessagesByIds(wanted)) {
+        for (Message& m : ctx.messages.fetchMessagesByIds(wanted)) {
             const uint64_t id = m.id().toULongLong();
             found.insert(id, std::move(m));
         }
@@ -117,11 +118,11 @@ void MediaHandler::handleList(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // One answer for a channel that is not there and one this account may not see.
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+    if (!ctx.channels.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
     bool more = false;
-    std::vector<Message> items = ctx.messageController.mediaItems(channel, all ? QString() : filter, before,
+    std::vector<Message> items = ctx.messages.mediaItems(channel, all ? QString() : filter, before,
                                                                          media::kPageSize, more);
     QJsonObject reply{
         {"status", "success"}, {"channelId", QString::number(channel)}, {"filter", filter},
@@ -138,7 +139,7 @@ void MediaHandler::handleAlbums(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
-    if (!ctx.mediaAlbums || !ctx.messageController.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+    if (!ctx.mediaAlbums || !ctx.channels.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
     // Each with its cover's item, if it has one, to draw it from.
@@ -165,7 +166,7 @@ void MediaHandler::handleAlbum(ClientRequest& r) {
 
     // One answer for an album that is not there and one in a channel this account may not see.
     const std::optional<Album> album = ctx.mediaAlbums ? ctx.mediaAlbums->album(albumId) : std::nullopt;
-    if (!album || !ctx.messageController.channelOfType(album->channelId, ChannelType::Media)
+    if (!album || !ctx.channels.channelOfType(album->channelId, ChannelType::Media)
         || !hasChannelPermission(ctx, r.userId, QString::number(album->channelId), ViewChannel))
         return r.fail(ErrorCode::AlbumNotFound);
 
@@ -175,7 +176,7 @@ void MediaHandler::handleAlbum(ClientRequest& r) {
         ids.append(static_cast<int64_t>(e.itemId));
         order.append(QString::number(e.itemId));
     }
-    std::vector<Message> items = ids.isEmpty() ? std::vector<Message>() : ctx.messageController.returnMessagesByIds(ids);
+    std::vector<Message> items = ids.isEmpty() ? std::vector<Message>() : ctx.messages.fetchMessagesByIds(ids);
 
     QJsonObject shown = albumSummary(*album);
     shown["channelId"] = QString::number(album->channelId);
@@ -214,11 +215,11 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
         const QString name = r.body["name"].toString();
         QVector<uint64_t> ids;
         if (channel == 0 || !acceptableName(name) || (r.body.contains("itemIds") && !idsFrom(r.body["itemIds"], ids))) return r.fail(ErrorCode::InvalidFormat);
-        if (!ctx.messageController.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
+        if (!ctx.channels.channelOfType(channel, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
         if (!hasChannelPermission(ctx, r.userId, QString::number(channel), CreateMedia)) return r.fail(ErrorCode::Forbidden);
         if (const QString held = interactionRefusal(ctx, r.userId, QString::number(channel)); !held.isEmpty())
             return r.fail(held);
-        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
 
         const auto items = itemsOf(ctx, channel, ids);
         if (!items) return r.fail(ErrorCode::ItemNotFound);
@@ -230,7 +231,7 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
 
     // Anything else is to one there is, in a channel one sees, by its maker or whoever manages media there.
     std::optional<Album> album = ctx.mediaAlbums->album(albumId);
-    if (!album || !ctx.messageController.channelOfType(album->channelId, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(album->channelId), ViewChannel))
+    if (!album || !ctx.channels.channelOfType(album->channelId, ChannelType::Media) || !hasChannelPermission(ctx, r.userId, QString::number(album->channelId), ViewChannel))
         return r.fail(ErrorCode::AlbumNotFound);
     const QString channelText = QString::number(album->channelId);
     const bool maker = album->makerId == r.userId;
@@ -240,14 +241,14 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
     // The maker's own changes are as bound by a time-out, a lock and the rules as writing is; a manager's are moderation.
     if (!manages) {
         if (const QString held = interactionRefusal(ctx, r.userId, channelText); !held.isEmpty()) return r.fail(held);
-        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     }
 
     // Somebody else's album, changed by a manager: on the record. The name is sealed, so the record has its id.
     auto record = [&](model::AuditAction action) {
         if (maker) return;
         recordAudit(ctx, r.userId, action, AuditTarget::Channel, album->channelId,
-                    { {"name", ctx.messageController.itemName(album->channelId, false)}, {"albumId", QString::number(albumId)},
+                    { {"name", ctx.messages.itemName(album->channelId, false)}, {"albumId", QString::number(albumId)},
                       {"op", op} });
     };
 

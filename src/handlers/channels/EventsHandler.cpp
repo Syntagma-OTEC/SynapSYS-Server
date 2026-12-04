@@ -1,4 +1,5 @@
 #include "src/handlers/channels/EventsHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/voice/CallService.h"
@@ -30,7 +31,7 @@ namespace {
     /** @return An event as @p reader is told it: the channel it happens in only if they see that channel. */
     QJsonObject eventFor(ServerContext& ctx, const events::EventInfo& e, uint64_t reader) {
         QJsonObject o = e.toJson();
-        if (e.placeChannelId != 0 && !ctx.messageController.canView(reader, e.placeChannelId)) {
+        if (e.placeChannelId != 0 && !ctx.channels.canView(reader, e.placeChannelId)) {
             o.remove(QStringLiteral("placeChannelId"));
             o.remove(QStringLiteral("placeRoomId"));
         }
@@ -88,7 +89,7 @@ namespace {
         uint64_t place = 0;
         if (o.contains("placeChannelId")) {
             place = idFrom(o["placeChannelId"]);
-            if (place == 0 || !ctx.messageController.channelExists(place) || !ctx.messageController.canView(actorId, place))
+            if (place == 0 || !ctx.channels.channelExists(place) || !ctx.channels.canView(actorId, place))
                 return fail(ErrorCode::PlaceNotFound);
         }
 
@@ -96,8 +97,8 @@ namespace {
         uint64_t room = 0;
         if (o.contains("placeRoomId")) {
             room = idFrom(o["placeRoomId"]);
-            if (room == 0 || place == 0 || !ctx.calls || ctx.messageController.parentOf(place) != 0
-                || ctx.messageController.channelType(place) != ChannelType::Voice)
+            if (room == 0 || place == 0 || !ctx.calls || ctx.channels.parentOf(place) != 0
+                || ctx.channels.channelType(place) != ChannelType::Voice)
                 return fail(ErrorCode::PlaceNotFound);
             const auto found = ctx.calls->rooms().room(place, room);
             if (!found || found->temporary) return fail(ErrorCode::PlaceNotFound);
@@ -137,8 +138,8 @@ namespace {
 
     EventAccess accessTo(ServerContext& ctx, uint64_t eventId, uint64_t userId) {
         EventAccess a;
-        a.event = ctx.messageController.event(eventId);
-        if (!a.event || !ctx.messageController.channelOfType(a.event->info.channelId, ChannelType::Calendar)) {
+        a.event = ctx.messages.event(eventId);
+        if (!a.event || !ctx.channels.channelOfType(a.event->info.channelId, ChannelType::Calendar)) {
             a.event.reset();
             return a;
         }
@@ -156,7 +157,7 @@ namespace {
 
     /** @return How many said what about one occurrence. */
     services::MessageDatabase::RsvpCount countsFor(ServerContext& ctx, uint64_t eventId, qint64 occurrence) {
-        for (const auto& c : ctx.messageController.rsvpCounts({ eventId }, occurrence, occurrence + 1))
+        for (const auto& c : ctx.messages.rsvpCounts({ eventId }, occurrence, occurrence + 1))
             if (c.occurrence == occurrence) return c;
         services::MessageDatabase::RsvpCount none;
         none.eventId = eventId;
@@ -188,24 +189,24 @@ void EventsHandler::handleList(ClientRequest& r) {
         return r.fail(ErrorCode::InvalidFormat);
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Calendar) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+    if (!ctx.channels.channelOfType(channel, ChannelType::Calendar) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
     // Only those that do happen in it: a repeating one may have no occurrence there.
     QJsonArray listed;
     std::vector<uint64_t> ids;
-    for (const events::EventInfo& e : ctx.messageController.eventsBetween(channel, *from, *to)) {
+    for (const events::EventInfo& e : ctx.messages.eventsBetween(channel, *from, *to, events::kMaxEvents)) {
         if (events::occurrences(e, *from, *to, 1).isEmpty()) continue;
         listed.append(eventFor(ctx, e, r.userId));
         ids.push_back(e.id);
     }
 
     QJsonArray counts;
-    for (const auto& c : ctx.messageController.rsvpCounts(ids, *from, *to))
+    for (const auto& c : ctx.messages.rsvpCounts(ids, *from, *to))
         counts.append(QJsonObject{ {"eventId", QString::number(c.eventId)}, {"occurrence", c.occurrence},
                                    {"going", c.going}, {"maybe", c.maybe}, {"cant", c.cant} });
     QJsonArray mine;
-    for (const auto& rsvp : ctx.messageController.rsvpsBy(r.userId, ids, *from, *to))
+    for (const auto& rsvp : ctx.messages.rsvpsBy(r.userId, ids, *from, *to))
         mine.append(QJsonObject{ {"eventId", QString::number(rsvp.eventId)}, {"occurrence", rsvp.occurrence}, {"status", rsvp.status} });
 
     r.ok({
@@ -230,7 +231,7 @@ void EventsHandler::handleGet(ClientRequest& r) {
     // Who said what, the first so many of each named.
     int total = 0;
     QJsonArray going, maybe, cant;
-    for (const auto& rsvp : ctx.messageController.rsvpsOf(eventId, *occurrence, 0, 3 * events::kMaxNamed, false, &total)) {
+    for (const auto& rsvp : ctx.messages.rsvpsOf(eventId, *occurrence, 0, 3 * events::kMaxNamed, false, &total)) {
         QJsonArray& into = rsvp.status == QLatin1String("going") ? going : rsvp.status == QLatin1String("maybe") ? maybe : cant;
         if (into.size() < events::kMaxNamed) into.append(QString::number(rsvp.userId));
     }
@@ -243,9 +244,9 @@ void EventsHandler::handleGet(ClientRequest& r) {
         {"mayReadAnswers", access.mayChange}
     };
     if (access.event->info.threadId != 0)
-        if (const auto thread = ctx.messageController.thread(access.event->info.threadId))
+        if (const auto thread = ctx.messages.thread(access.event->info.threadId))
             answer["threadReplies"] = thread->messageCount;
-    for (const auto& rsvp : ctx.messageController.rsvpsBy(r.userId, { eventId }, *occurrence, *occurrence + 1))
+    for (const auto& rsvp : ctx.messages.rsvpsBy(r.userId, { eventId }, *occurrence, *occurrence + 1))
         if (rsvp.occurrence == *occurrence) answer["mine"] = QJsonObject{ {"status", rsvp.status}, {"answers", rsvp.answers} };
 
     r.ok(answer);
@@ -258,7 +259,7 @@ void EventsHandler::handleCreate(ClientRequest& r) {
     if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Calendar) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Calendar) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, CreateEvents)) return r.fail(ErrorCode::Forbidden);
 
@@ -292,7 +293,7 @@ void EventsHandler::handleEdit(ClientRequest& r) {
     ErrorCode error{};
     if (!readEvent(ctx, r.userId, r.body, record, &error)) return r.fail(error);
     record.info.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-    if (!ctx.messageController.editEvent(record)) return r.fail(ErrorCode::EventNotFound);
+    if (!ctx.messages.editEvent(record)) return r.fail(ErrorCode::EventNotFound);
 
     r.ok({{"status", "success"}, {"eventId", QString::number(eventId)}});
     ctx.messageController.broadcastEvent(record.info);
@@ -301,7 +302,7 @@ void EventsHandler::handleEdit(ClientRequest& r) {
     // Somebody else's, changed by whoever manages events, is something to account for.
     if (record.info.organizerId != r.userId)
         recordAudit(ctx, r.userId, AuditAction::EventEdit, AuditTarget::Channel, record.info.channelId,
-                    { {"name", ctx.messageController.itemName(record.info.channelId, false)} });
+                    { {"name", ctx.messages.itemName(record.info.channelId, false)} });
 }
 
 void EventsHandler::handleDelete(ClientRequest& r) {
@@ -319,7 +320,7 @@ void EventsHandler::handleDelete(ClientRequest& r) {
 
     if (access->event->info.organizerId != r.userId)
         recordAudit(ctx, r.userId, AuditAction::EventDelete, AuditTarget::Channel, channel,
-                    { {"name", ctx.messageController.itemName(channel, false)} });
+                    { {"name", ctx.messages.itemName(channel, false)} });
 }
 
 void EventsHandler::handleRsvp(ClientRequest& r) {
@@ -364,7 +365,7 @@ void EventsHandler::handleRsvp(ClientRequest& r) {
     }
 
     const uint64_t channel = access.event->info.channelId;
-    ctx.messageController.setRsvp(eventId, channel, *occurrence, r.userId, status, answers);
+    ctx.messages.setRsvp(eventId, channel, *occurrence, r.userId, status, answers);
     r.ok({{"status", "success"}, {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}});
 
     const auto counts = countsFor(ctx, eventId, *occurrence);
@@ -388,7 +389,7 @@ void EventsHandler::handleAnswers(ClientRequest& r) {
 
     int total = 0;
     QJsonArray responses;
-    for (const auto& rsvp : ctx.messageController.rsvpsOf(eventId, *occurrence, offset, events::kAnswersPage, true, &total))
+    for (const auto& rsvp : ctx.messages.rsvpsOf(eventId, *occurrence, offset, events::kAnswersPage, true, &total))
         responses.append(QJsonObject{ {"userId", QString::number(rsvp.userId)}, {"status", rsvp.status}, {"answers", rsvp.answers},
                                       {"at", rsvp.atMs} });
 
@@ -413,7 +414,7 @@ void EventsHandler::handleThread(ClientRequest& r) {
     // One that has started is read by everyone who sees the calendar; the first is started by whoever may write in it.
     uint64_t threadId = access.event->info.threadId;
     if (threadId == 0) {
-        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
         if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
         switch (ctx.messageController.eventThread(eventId, name, r.userId, &threadId)) {

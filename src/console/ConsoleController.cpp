@@ -2277,7 +2277,7 @@ void ConsoleController::unlockKey(const QStringList& args) {
 }
 
 void ConsoleController::listChannels() {
-    const QJsonArray categories = ctx_.messageController.returnChannelStructure();
+    const QJsonArray categories = ctx_.channels.wholeTree();
 
     log("[INFO] Channels:");
     for (const auto& catVal : categories) {

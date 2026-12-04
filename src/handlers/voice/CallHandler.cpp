@@ -29,8 +29,8 @@ namespace {
 
     /** @return Whether @p channel holds calls: a voice or streaming channel, not a thread. */
     bool isCallChannel(ServerContext& ctx, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && holdsCalls(ctx.messageController.channelType(channel));
+        return channel != 0 && ctx.channels.channelExists(channel) && ctx.channels.parentOf(channel) == 0
+            && holdsCalls(ctx.channels.channelType(channel));
     }
 
     /** @return Whether calls are on: LiveKit configured. */
@@ -40,7 +40,7 @@ namespace {
 
     /** @return Whether @p channel is a voice channel, the kind that has rooms. */
     bool isVoiceChannel(ServerContext& ctx, uint64_t channel) {
-        return isCallChannel(ctx, channel) && ctx.messageController.channelType(channel) == ChannelType::Voice;
+        return isCallChannel(ctx, channel) && ctx.channels.channelType(channel) == ChannelType::Voice;
     }
 
     /** @return An id given as text, 0 included; nothing for anything else. */
@@ -66,7 +66,7 @@ namespace {
 
     /** @return The audit details naming a room in its channel. */
     QJsonObject roomDetails(ServerContext& ctx, uint64_t channel, const QString& room) {
-        return { {"inChannel", QJsonObject{ {"id", QString::number(channel)}, {"name", ctx.messageController.itemName(channel, false)} }},
+        return { {"inChannel", QJsonObject{ {"id", QString::number(channel)}, {"name", ctx.messages.itemName(channel, false)} }},
                  {"room", room} };
     }
 }
@@ -94,7 +94,7 @@ void CallHandler::handleTicket(ClientRequest& r) {
 
     // In a streaming channel one may only watch; a voice channel's call is for talking.
     CallRegistry::Grant grant;
-    grant.voice = ctx.messageController.channelType(channel) != ChannelType::Streaming || r.body["voice"].toBool(true);
+    grant.voice = ctx.channels.channelType(channel) != ChannelType::Streaming || r.body["voice"].toBool(true);
     grant.sources = calls.grantsFor(r.userId, channel, perms, grant.canSubscribe, { grant.voice, false, false });
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     const QString token = calls.liveKit().joinToken(LiveKit::roomFor(channel), LiveKit::identityFor(r.userId),
@@ -264,7 +264,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
         if (!error)
             recordAudit(ctx, actorId, kind->audited, AuditTarget::User, target,
                         { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
-                                                     {"name", ctx.messageController.itemName(channel, false)} }} });
+                                                     {"name", ctx.messages.itemName(channel, false)} }} });
         r.ok({ {"status", "success"}, {"channelId", QString::number(channel)}, {"userId", QString::number(target)}, {"action", action} });
         return;
     }
@@ -317,7 +317,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
     if (changed) {
         recordAudit(ctx, actorId, kind->audited, AuditTarget::User, target,
                     { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
-                                                 {"name", ctx.messageController.itemName(channel, false)} }} });
+                                                 {"name", ctx.messages.itemName(channel, false)} }} });
     }
 
     r.ok({ {"status", "success"}, {"channelId", QString::number(channel)}, {"userId", QString::number(target)}, {"action", action} });
@@ -698,7 +698,7 @@ void CallHandler::handleVoiceSettings(ClientRequest& r) {
         if (const QString error = calls.saveSettings(channel, settings); !error.isEmpty()) return r.fail(error);
         calls.announceRooms(channel);
         recordAudit(ctx, actorId, AuditAction::ChannelVoiceSettings, AuditTarget::Channel, channel, {
-            {"name", ctx.messageController.itemName(channel, false)},
+            {"name", ctx.messages.itemName(channel, false)},
             {"bitrate", settings.bitrateKbps}, {"tempRooms", settings.temporaryRooms},
             {"maxRooms", settings.maxRooms}, {"defaultLimit", settings.defaultLimit},
             {"videoCap", settings.videoCap}, {"maxStreams", settings.maxStreams}
@@ -718,7 +718,7 @@ void CallHandler::handleVoice(ClientRequest& r) {
     // Only a streaming channel's call can be watched without talking.
     const uint64_t channel = ctx.calls ? ctx.calls->registry().callOf(r.userId) : 0;
     if (channel == 0) return r.fail(ErrorCode::NotInCall);
-    if (ctx.messageController.channelType(channel) != ChannelType::Streaming) return r.fail(ErrorCode::Forbidden);
+    if (ctx.channels.channelType(channel) != ChannelType::Streaming) return r.fail(ErrorCode::Forbidden);
 
     if (const QString error = ctx.calls->setVoice(r.userId, channel, r.body["on"].toBool()); !error.isEmpty()) return r.fail(error);
     r.ok({{"status", "success"}, {"on", r.body["on"].toBool()}});

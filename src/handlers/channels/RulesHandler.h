@@ -6,7 +6,7 @@
  * Whoever can see the rules channel reads the rules and agrees to them;
  * whoever manages its channels saves a new version, asking everyone to
  * agree again or not. Until a member agrees to the version that last asked,
- * MessageController::gatedByRules() keeps them from writing.
+ * ChannelDirectory::gatedByRules() keeps them from writing.
  */
 
 #pragma once

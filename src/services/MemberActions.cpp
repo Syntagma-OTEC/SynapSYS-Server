@@ -1,4 +1,5 @@
 #include "src/services/MemberActions.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/admin/RoleHandler.h"
 #include "src/handlers/base/HandlerSupport.h"
@@ -138,7 +139,7 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
 
     QSet<QString> changedChannels;
     try {
-        ctx_.messageController.forgetRuleAgreement(userId);
+        ctx_.channels.forgetRuleAgreement(userId);
         changedChannels = ctx_.messageController.purgeAuthor(userId, options.removeMessages, options.removeMetadata,
                                                              ctx_.state.hardDelete);
     } catch (const std::exception& e) {

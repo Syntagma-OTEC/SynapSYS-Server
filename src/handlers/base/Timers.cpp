@@ -1,4 +1,5 @@
 #include "src/handlers/base/Timers.h"
+#include "src/channels/MessageController.h"
 #include "src/handlers/base/AuditLog.h"
 #include "src/handlers/devices/SyncHandler.h"
 #include "src/rules/SyncRules.h"
@@ -29,7 +30,7 @@ namespace synapsys::controller {
 
     void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs) {
         ctx.services.scheduler.at(untilMs, QStringLiteral("lock:") + QString::number(channelId), [&ctx, channelId, untilMs] {
-            if (ctx.roles.liftExpiredLock(channelId, untilMs)) ctx.messageController.broadcastChannelStructure();
+            if (ctx.roles.liftExpiredLock(channelId, untilMs)) ctx.channels.broadcastChannelStructure();
         });
     }
 

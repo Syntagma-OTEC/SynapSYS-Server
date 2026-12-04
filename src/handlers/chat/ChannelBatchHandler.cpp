@@ -1,4 +1,5 @@
 #include "src/handlers/chat/ChannelBatchHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/base/Timers.h"
@@ -163,19 +164,19 @@ namespace {
         if (type == QLatin1String("create_channel")) {
             const uint64_t cat = op["category_id"].toString().toULongLong();
             if (!op["category_id"].toString().startsWith(QLatin1String("temp-"))
-                && !ctx.messageController.showsCategory(actorId, cat)) return forbidden;
+                && !ctx.channels.showsCategory(actorId, cat)) return forbidden;
             return {};
         }
 
         if (id == 0) return {}; // made in this batch, or not about an item
 
         if (type == QLatin1String("update_channel") || type == QLatin1String("delete_channel")) {
-            if (!ctx.messageController.canView(actorId, id)) return forbidden;
+            if (!ctx.channels.canView(actorId, id)) return forbidden;
         } else if (type == QLatin1String("update_category") || type == QLatin1String("delete_category")) {
-            if (!ctx.messageController.showsCategory(actorId, id)) return forbidden;
+            if (!ctx.channels.showsCategory(actorId, id)) return forbidden;
             if (type == QLatin1String("delete_category") && !(actorPerms & Administrator))
-                for (uint64_t channel : ctx.messageController.channelsIn(id))
-                    if (!ctx.messageController.canView(actorId, channel)) return forbidden;
+                for (uint64_t channel : ctx.channels.channelsIn(id))
+                    if (!ctx.channels.canView(actorId, channel)) return forbidden;
         }
         return {};
     }
@@ -213,7 +214,7 @@ namespace {
         quint64 actorWith(const QVector<Overwrite>& set, const QString& channelKey = QString()) {
             const quint64 perms = model::channelPermissions(roles_, actorHeld_, actorOwner_, actorId_, set);
             if (channelKey.isEmpty()) return perms;
-            return ctx_.messageController.gatedByRules(actorId_, permissionsIn(channel(channelKey).type, perms));
+            return ctx_.channels.gatedByRules(actorId_, permissionsIn(channel(channelKey).type, perms));
         }
 
         void createCategory(const QString& key) { categories_.insert(key, {}); }
@@ -277,11 +278,11 @@ namespace {
             Channel c;
             if (!isNew(key)) {
                 const uint64_t id = key.toULongLong();
-                const uint64_t category = ctx_.messageController.categoryOf(id);
+                const uint64_t category = ctx_.channels.categoryOf(id);
                 if (category != 0) c.category = QString::number(category);
                 c.synced = ctx_.roles.synced(id);
                 c.own = ctx_.roles.overwrites(id, false);
-                c.type = ctx_.messageController.channelType(id);
+                c.type = ctx_.channels.channelType(id);
             }
             return *channels_.insert(key, c);
         }
@@ -366,7 +367,7 @@ namespace {
             const QString targetKey = targetNew ? targetStr : QString::number(target);
 
             // Nor a category missing from their own tree, even just to order it.
-            if (!targetNew && !ctx.messageController.showsCategory(actorId, target)) return forbidden;
+            if (!targetNew && !ctx.channels.showsCategory(actorId, target)) return forbidden;
 
             const QJsonArray channels = entry["channels"].toArray();
             listed += channels.size();
@@ -504,12 +505,12 @@ void ChannelBatchHandler::handleChannelUpdates(ClientRequest& r) {
         if (existing) {
             const uint64_t id = key.toULongLong();
             const bool there = category
-                ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
-                : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
+                ? !ctx.messages.itemName(id, true).isEmpty() && ctx.channels.showsCategory(actorId, id)
+                : ctx.channels.channelExists(id) && ctx.channels.parentOf(id) == 0;
             if (!there) return r.fail(ErrorCode::Forbidden);
 
             // A channel a reflex made has the permissions the reflex gave it, until it is taken over.
-            if (!category && ctx.messageController.reflexOf(id) != 0) return r.fail(ErrorCode::ReflexChannel);
+            if (!category && ctx.channels.reflexOf(id) != 0) return r.fail(ErrorCode::ReflexChannel);
         }
 
         // What applies there now, and what the actor holds with it; somewhere
@@ -595,7 +596,7 @@ void ChannelBatchHandler::handleChannelUpdates(ClientRequest& r) {
 
     // After the answer, so the admin's client has its mappings before the tree they describe arrives; a batch is
     // not a transaction, so after a failure every tree shows what came before it too.
-    ctx.messageController.broadcastChannelStructure();
+    ctx.channels.broadcastChannelStructure();
 }
 
 void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientRequest& r) {
@@ -620,8 +621,8 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
 
         // A channel the actor sees and may manage; never a thread, which has no settings of its own.
         if (!positiveId(op["id"], c.channel)) return r.fail(ErrorCode::InvalidFormat);
-        if (!ctx.messageController.channelExists(c.channel) || ctx.messageController.parentOf(c.channel) != 0
-            || !ctx.messageController.canView(actorId, c.channel))
+        if (!ctx.channels.channelExists(c.channel) || ctx.channels.parentOf(c.channel) != 0
+            || !ctx.channels.canView(actorId, c.channel))
             return r.fail(ErrorCode::Forbidden);
         if (!hasPermission(channelPermissions(ctx, actorId, QString::number(c.channel)), ManageChannels))
             return r.fail(ErrorCode::Forbidden);
@@ -656,7 +657,7 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
     }
 
     for (const Change& c : std::as_const(changes)) {
-        const QString name = ctx.messageController.itemName(c.channel, false);
+        const QString name = ctx.messages.itemName(c.channel, false);
 
         if (c.slow) {
             const int before = ctx.roles.moderation(c.channel).slowSeconds;
@@ -695,7 +696,7 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
     }
 
     r.ok({{"success", true}, {"mappings", QJsonObject()}});
-    ctx.messageController.broadcastChannelStructure();
+    ctx.channels.broadcastChannelStructure();
 }
 
 }

@@ -1,4 +1,5 @@
 #include "src/network/ClientConnection.h"
+#include "src/channels/MessageController.h"
 #include "src/voice/CallService.h"
 #include "src/shared/SecureProtocol.h"
 

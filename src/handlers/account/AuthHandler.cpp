@@ -1,4 +1,5 @@
 #include "src/handlers/account/AuthHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/account/PasswordCheck.h"
 #include "src/handlers/chat/AttachmentHandler.h"
@@ -588,7 +589,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // what it may do in each channel it is allowed to see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));
     payload["roles"]       = ctx.roles.rolesJson();
-    payload["channels"]    = ctx.messageController.structureFor(userId);
+    payload["channels"]    = ctx.channels.structureFor(userId);
     // Whether the GIF picker can search, so it only credits KLIPY where KLIPY is there.
     payload["gifSearch"] = ctx.services.gifs.enabled();
     // The largest file this server takes, so a client can say so before uploading.
@@ -615,13 +616,13 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // Where this account stands with the rules: whether it must agree before writing.
     {
         // Which channel holds them, only to one who sees it.
-        const auto rules = ctx.messageController.rulesState();
-        const bool seesRules = rules.channel != 0 && ctx.messageController.canView(static_cast<uint64_t>(userId), rules.channel);
+        const auto rules = ctx.channels.rulesState();
+        const bool seesRules = rules.channel != 0 && ctx.channels.canView(static_cast<uint64_t>(userId), rules.channel);
         payload["rules"] = QJsonObject{
             {"channelId", seesRules ? QString::number(rules.channel) : QStringLiteral("0")},
             {"version", rules.version}, {"requiredVersion", rules.required},
-            {"agreedVersion", ctx.messageController.agreedVersion(userId)},
-            {"mustAgree", ctx.messageController.mustAgreeToRules(userId)},
+            {"agreedVersion", ctx.channels.agreedVersion(userId)},
+            {"mustAgree", ctx.channels.mustAgreeToRules(userId)},
         };
     }
 

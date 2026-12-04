@@ -52,7 +52,7 @@ namespace synapsys::controller {
     }
 
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
-        const uint64_t parent = ctx.messageController.parentOf(channelId);
+        const uint64_t parent = ctx.channels.parentOf(channelId);
         return parent != 0 ? parent : channelId;
     }
 }

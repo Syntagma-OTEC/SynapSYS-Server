@@ -31,16 +31,16 @@ namespace {
 
     /** @return Whether @p userId is in @p channelId's call, and it is a streaming channel's. */
     bool inStreamCall(ServerContext& ctx, uint64_t userId, uint64_t channelId) {
-        return ctx.calls && channelId != 0 && ctx.messageController.channelExists(channelId)
-            && ctx.messageController.parentOf(channelId) == 0
-            && ctx.messageController.channelType(channelId) == ChannelType::Streaming
+        return ctx.calls && channelId != 0 && ctx.channels.channelExists(channelId)
+            && ctx.channels.parentOf(channelId) == 0
+            && ctx.channels.channelType(channelId) == ChannelType::Streaming
             && ctx.calls->registry().callOf(userId) == channelId;
     }
 
     /** @return Whether @p channelId is a media channel @p userId sees. */
     bool seesMedia(ServerContext& ctx, uint64_t userId, uint64_t channelId) {
-        return channelId != 0 && ctx.messageController.channelExists(channelId) && ctx.messageController.parentOf(channelId) == 0
-            && ctx.messageController.channelType(channelId) == ChannelType::Media
+        return channelId != 0 && ctx.channels.channelExists(channelId) && ctx.channels.parentOf(channelId) == 0
+            && ctx.channels.channelType(channelId) == ChannelType::Media
             && hasChannelPermission(ctx, userId, QString::number(channelId), ViewChannel);
     }
 
@@ -93,7 +93,7 @@ namespace {
         if (!cache.built) {
             cache.built = true;
             std::vector<Message> item;
-            if (const std::optional<Message> m = ctx.messageController.message(s->itemId); m && !m->deleted()) item.push_back(*m);
+            if (const std::optional<Message> m = ctx.messages.messageById(s->itemId); m && !m->deleted()) item.push_back(*m);
             const QJsonArray shown = messagesToJson(ctx, item, viewer);
             if (!shown.isEmpty()) cache.item = shown.first();
         }
@@ -208,7 +208,7 @@ void WatchHandler::handleStart(ClientRequest& r) {
 
     // A video of a media channel they see, and nothing else.
     if (!seesMedia(ctx, r.userId, source)) return r.fail(ErrorCode::ChannelNotFound);
-    const std::optional<Message> m = ctx.messageController.message(item);
+    const std::optional<Message> m = ctx.messages.messageById(item);
     if (!m || m->deleted() || m->channelId().toULongLong() != source || m->kind() != media::kMedia
         || m->target() != media::kindKey(media::Kind::Video))
         return r.fail(ErrorCode::ItemNotFound);
@@ -334,7 +334,7 @@ void WatchHandler::handleStop(ClientRequest& r) {
     ctx.watchSessions->end(channel);
     if (!host)
         recordAudit(ctx, r.userId, AuditAction::MemberCallStopStream, AuditTarget::User, s->hostId,
-                    { {"channelId", QString::number(channel)}, {"name", ctx.messageController.itemName(channel, false)},
+                    { {"channelId", QString::number(channel)}, {"name", ctx.messages.itemName(channel, false)},
                       {"what", QStringLiteral("watch")} });
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});

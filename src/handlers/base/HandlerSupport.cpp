@@ -1,4 +1,5 @@
 #include "src/handlers/base/HandlerSupport.h"
+#include "src/channels/MessageController.h"
 #include "src/model/Card.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Forum.h"
@@ -40,18 +41,18 @@ namespace synapsys::controller {
     quint64 channelPermissions(ServerContext& ctx, uint64_t userId, const QString& channelId) {
         bool ok = false;
         const uint64_t id = channelId.toULongLong(&ok);
-        if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
+        if (!ok || id == 0 || !ctx.channels.channelExists(id)) return 0;
 
         // A private thread holds nothing for whoever is not let in: it is not there for them.
-        if (!ctx.messageController.letsIn(userId, id)) return 0;
+        if (!ctx.channels.letsIn(userId, id)) return 0;
 
         // Nobody sends, pins or moves messages where a channel holds none. A
         // thread has no permissions of its own: its channel's hold there.
         // And nobody writes before agreeing to the rules.
-        return ctx.messageController.gatedByRules(userId,
-            model::permissionsIn(ctx.messageController.channelType(id),
-                                 ctx.roles.channelPermissions(userId, ctx.messageController.permissionsFrom(id),
-                                                              ctx.messageController.categoryOf(id))));
+        return ctx.channels.gatedByRules(userId,
+            model::permissionsIn(ctx.channels.channelType(id),
+                                 ctx.roles.channelPermissions(userId, ctx.channels.permissionsFrom(id),
+                                                              ctx.channels.categoryOf(id))));
     }
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
@@ -311,7 +312,7 @@ namespace synapsys::controller {
         }
 
         if (!cardIds.empty()) {
-            const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
+            const QHash<uint64_t, QJsonObject> states = ctx.messages.cardStates(cardIds, viewer);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
@@ -324,7 +325,7 @@ namespace synapsys::controller {
         }
 
         if (!forumIds.empty()) {
-            const QHash<uint64_t, QJsonObject> states = ctx.messageController.forumStates(forumIds);
+            const QHash<uint64_t, QJsonObject> states = ctx.messages.forumStates(forumIds);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
@@ -339,15 +340,15 @@ namespace synapsys::controller {
             auto known = answering.constFind(thread);
             if (known == answering.constEnd()) {
                 bool qa = false;
-                if (ctx.messageController.parentOf(thread) != 0 && ctx.messageController.channelType(thread) == model::ChannelType::Forum)
-                    if (const auto post = ctx.messageController.forumPostByThread(thread))
+                if (ctx.channels.parentOf(thread) != 0 && ctx.channels.channelType(thread) == model::ChannelType::Forum)
+                    if (const auto post = ctx.messages.forumPostByThread(thread))
                         qa = ctx.messageController.forumQa(post->channelId);
                 known = answering.insert(thread, qa);
             }
             if (*known) answerIds.push_back(msg.id().toULongLong());
         }
         if (!answerIds.empty()) {
-            const auto votes = ctx.messageController.forumVotes(answerIds, viewer);
+            const auto votes = ctx.messages.forumVotes(answerIds, viewer);
             const std::unordered_set<uint64_t> answers(answerIds.begin(), answerIds.end());
             for (auto& msg : messages) {
                 const uint64_t id = msg.id().toULongLong();
@@ -383,7 +384,7 @@ namespace synapsys::controller {
     QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted) {
         using namespace synapsys::model;
 
-        const QVector<Overwrite> applying = ctx.roles.effectiveOverwrites(channel, ctx.messageController.categoryOf(channel));
+        const QVector<Overwrite> applying = ctx.roles.effectiveOverwrites(channel, ctx.channels.categoryOf(channel));
         const QVector<RoleDef> roles = ctx.roles.roles();
 
         QJsonArray allowed;
@@ -404,7 +405,7 @@ namespace synapsys::controller {
 
             const quint64 held = placed.category
                 ? ctx.roles.channelPermissions(actorId, 0, placed.targetId)
-                : ctx.roles.channelPermissions(actorId, placed.targetId, ctx.messageController.categoryOf(placed.targetId));
+                : ctx.roles.channelPermissions(actorId, placed.targetId, ctx.channels.categoryOf(placed.targetId));
             if (!model::canGrant(held, bits)) return false;
         }
         return true;
@@ -439,10 +440,10 @@ namespace synapsys::controller {
         // lift that lock by hand, or who is not kept out by it themselves.
         if (giving) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
-            for (uint64_t channel : ctx.messageController.allChannels()) {
+            for (uint64_t channel : ctx.channels.allChannels()) {
                 const auto held = ctx.roles.moderation(channel);
                 if (!held.lockActive(now) || !held.exempt.contains(roleId) || !ctx.roles.lockedOut(actorId, channel)) continue;
-                const quint64 there = ctx.roles.channelPermissions(actorId, channel, ctx.messageController.categoryOf(channel));
+                const quint64 there = ctx.roles.channelPermissions(actorId, channel, ctx.channels.categoryOf(channel));
                 if (hasPermission(there, ManageChannels)) continue;
                 if (lockedIn) *lockedIn = channel;
                 return QStringLiteral("CANNOT_GRANT");
@@ -476,7 +477,7 @@ namespace synapsys::controller {
         // and wrote nothing in it has nothing in it to lose.
         allowed = true;
         for (const model::Thread& t : threads) {
-            for (const uint64_t writer : ctx.messageController.authorsIn(t.id))
+            for (const uint64_t writer : ctx.messages.authorsIn(t.id))
                 if (!mayModerateAuthor(ctx, actor, writer)) { allowed = false; break; }
             if (!allowed) break;
         }
@@ -507,19 +508,19 @@ namespace synapsys::controller {
         bool ok = false;
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0) return {};
-        return ctx.roles.lockedOut(userId, ctx.messageController.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
+        return ctx.roles.lockedOut(userId, ctx.channels.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
     }
 
     const char* threadWriteRefusal(ServerContext& ctx, uint64_t channel, quint64 perms) {
-        if (channel == 0 || ctx.messageController.parentOf(channel) == 0) return nullptr;
+        if (channel == 0 || ctx.channels.parentOf(channel) == 0) return nullptr;
 
-        if (ctx.messageController.channelType(channel) == model::ChannelType::Forum) {
+        if (ctx.channels.channelType(channel) == model::ChannelType::Forum) {
             if (model::hasPermission(perms, model::ManageForumPosts)) return nullptr;
-            const auto post = ctx.messageController.forumPostByThread(channel);
+            const auto post = ctx.messages.forumPostByThread(channel);
             return post && post->state.locked ? "POST_LOCKED" : nullptr;
         }
 
-        const auto thread = ctx.messageController.thread(channel);
+        const auto thread = ctx.messages.thread(channel);
         if (!thread || (!thread->archived && !thread->locked)) return nullptr;
         if (thread->archived) return "THREAD_ARCHIVED";
 
@@ -535,7 +536,7 @@ namespace synapsys::controller {
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0) return 0;
 
-        const uint64_t channel = ctx.messageController.permissionsFrom(id);
+        const uint64_t channel = ctx.channels.permissionsFrom(id);
         const int seconds = ctx.roles.moderation(channel).slowSeconds;
         return ctx.services.slowMode.take(channel, userId, seconds, QDateTime::currentMSecsSinceEpoch());
     }

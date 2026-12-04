@@ -1,4 +1,5 @@
 #include "src/handlers/chat/ThreadHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
@@ -84,8 +85,8 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     // In a channel that holds messages, and not in a thread: threads do not branch.
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
-    if (ctx.messageController.mustAgreeToRules(actorId)) return r.fail(ErrorCode::RulesNotAgreed);
-    if (ctx.messageController.parentOf(channel) != 0 || !holdsMessages(ctx.messageController.channelType(channel))
+    if (ctx.channels.mustAgreeToRules(actorId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.parentOf(channel) != 0 || !holdsMessages(ctx.channels.channelType(channel))
         || !hasPermission(perms, SendMessages)) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(channel));
         return r.fail(held.isEmpty() ? text(ErrorCode::Forbidden) : held);
@@ -94,7 +95,7 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     // In an announcements channel a thread is a post's comments, and in a media
     // channel an item's: it starts from one. In a forum each post's replies come
     // with it, and nothing else starts one.
-    const ChannelType type = ctx.messageController.channelType(channel);
+    const ChannelType type = ctx.channels.channelType(channel);
     if (((type == ChannelType::Announcements || type == ChannelType::Media) && starter == 0) || type == ChannelType::Forum)
         return r.fail(ErrorCode::Forbidden);
 
@@ -103,7 +104,7 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     if (isPrivate) {
         if (!takesChat(type)) return r.fail(ErrorCode::Forbidden);
         if (const QString why = checkAudience(*roles, *members, actorId, {}); !why.isEmpty()) return r.fail(why);
-        if (ctx.messageController.activePrivateThreadsOf(channel, actorId) >= kMaxActivePrivateThreads) return r.fail(ErrorCode::PrivateThreadLimit);
+        if (ctx.messages.activePrivateThreadsOf(channel, actorId) >= kMaxActivePrivateThreads) return r.fail(ErrorCode::PrivateThreadLimit);
     }
 
     // A thread is a write under the channel's slow mode, and the last check: the turn is used when taken.
@@ -146,7 +147,7 @@ void ThreadHandler::handleList(ClientRequest& r) {
     const uint64_t userId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel) || ctx.messageController.parentOf(channel) != 0)
+    if (!hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel) || ctx.channels.parentOf(channel) != 0)
         return r.fail(ErrorCode::Forbidden, {{"channelId", QString::number(channel)}});
 
     bool more = false;
@@ -155,13 +156,13 @@ void ThreadHandler::handleList(ClientRequest& r) {
     // A private thread they are not let into: by id only that it is there, for the message it started
     // from; in the list, not at all.
     if (!ids.empty()) {
-        for (const Thread& t : ctx.messageController.threadsByIds(channel, ids))
-            threads.append(ctx.messageController.letsIn(userId, t) ? t.toJson() : t.hiddenJson());
+        for (const Thread& t : ctx.messages.threadsByIds(channel, ids))
+            threads.append(ctx.channels.letsIn(userId, t) ? t.toJson() : t.hiddenJson());
         return r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"byId", true}, {"threads", threads}});
     }
 
     for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more, userId))
-        if (ctx.messageController.letsIn(userId, t)) threads.append(t.toJson());
+        if (ctx.channels.letsIn(userId, t)) threads.append(t.toJson());
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}, {"offset", offset}, {"threads", threads}, {"more", more}});
 }
 
@@ -177,7 +178,7 @@ void ThreadHandler::handleRename(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
     // Asked of the thread, not its channel: a private one is not there for whoever is not let in.
-    auto thread = ctx.messageController.thread(id);
+    auto thread = ctx.messages.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ThreadNotFound);
     const Permission manage = managing(*thread);
@@ -192,7 +193,7 @@ void ThreadHandler::handleRename(ClientRequest& r) {
         if (!held.isEmpty()) return r.fail(held);
     }
 
-    if (!ctx.messageController.renameThread(id, name)) return r.fail(ErrorCode::ThreadNotFound);
+    if (!ctx.messages.renameThread(id, name)) return r.fail(ErrorCode::ThreadNotFound);
     const QString before = thread->name;
     thread->name = name;
 
@@ -202,8 +203,8 @@ void ThreadHandler::handleRename(ClientRequest& r) {
     // Somebody else's, renamed by a moderator, is something to account for.
     if (thread->createdBy != actorId)
         recordAudit(ctx, actorId, AuditAction::ThreadRename, AuditTarget::Channel, thread->channelId,
-                    thread->isPrivate ? QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"private", true} }
-                                      : QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"from", before}, {"to", name} });
+                    thread->isPrivate ? QJsonObject{ {"name", ctx.messages.itemName(thread->channelId, false)}, {"private", true} }
+                                      : QJsonObject{ {"name", ctx.messages.itemName(thread->channelId, false)}, {"from", before}, {"to", name} });
 }
 
 void ThreadHandler::handleDelete(ClientRequest& r) {
@@ -215,19 +216,19 @@ void ThreadHandler::handleDelete(ClientRequest& r) {
     const uint64_t actorId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const auto thread = ctx.messageController.thread(id);
+    const auto thread = ctx.messages.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ThreadNotFound);
     if (!hasPermission(perms, managing(*thread))) return r.fail(ErrorCode::Forbidden);
 
     // A forum post's replies go with the post, not on their own.
-    const ChannelType type = ctx.messageController.channelType(thread->channelId);
+    const ChannelType type = ctx.channels.channelType(thread->channelId);
     if (type == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
 
     // Everything in it goes: only if the moderator could delete each of its
     // messages one by one, so outranks its starter and every author in it.
     if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) return r.fail(ErrorCode::Forbidden);
-    for (const uint64_t author : ctx.messageController.authorsIn(id))
+    for (const uint64_t author : ctx.messages.authorsIn(id))
         if (!mayModerateAuthor(ctx, actorId, author)) return r.fail(ErrorCode::Forbidden);
 
     // A list item's comments may go; the item stays, and its next comment starts a new thread.
@@ -241,7 +242,7 @@ void ThreadHandler::handleDelete(ClientRequest& r) {
     ctx.messageController.broadcastThreadDeleted(id, gone->channelId, &*gone);
 
     recordAudit(ctx, actorId, AuditAction::ThreadDelete, AuditTarget::Channel, gone->channelId,
-                withThread({ {"name", ctx.messageController.itemName(gone->channelId, false)}, {"messages", thread->messageCount} }, *gone));
+                withThread({ {"name", ctx.messages.itemName(gone->channelId, false)}, {"messages", thread->messageCount} }, *gone));
 }
 
 void ThreadHandler::handleFollow(ClientRequest& r) {
@@ -254,11 +255,11 @@ void ThreadHandler::handleFollow(ClientRequest& r) {
     const uint64_t actorId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const auto thread = ctx.messageController.thread(id);
+    const auto thread = ctx.messages.thread(id);
     if (!thread || !hasChannelPermission(ctx, actorId, QString::number(thread->id), ViewChannel))
         return r.fail(ErrorCode::ThreadNotFound);
 
-    const auto now = ctx.messageController.setFollowing(id, actorId, obj["on"].toBool());
+    const auto now = ctx.messages.setFollowing(id, actorId, obj["on"].toBool());
     if (!now) return r.fail(ErrorCode::ThreadNotFound);
 
     r.ok({{"status", "success"}, {"thread", now->toJson()}});
@@ -279,7 +280,7 @@ namespace {
 
     ThreadAccess threadAccess(ServerContext& ctx, uint64_t id, uint64_t actorId) {
         ThreadAccess a;
-        a.thread = ctx.messageController.thread(id);
+        a.thread = ctx.messages.thread(id);
         if (!a.thread) return a;
         a.perms = channelPermissions(ctx, actorId, QString::number(a.thread->id));
         if (!hasPermission(a.perms, ViewChannel)) {
@@ -307,7 +308,7 @@ void ThreadHandler::handleMark(ClientRequest& r, bool archive) {
     if (!a.thread) return r.fail(ErrorCode::ThreadNotFound);
 
     // A forum post's replies have the post's own lock; everything else's thread may be locked or archived.
-    if (ctx.messageController.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
+    if (ctx.channels.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
 
     // Its starter, for their own, unless a manager put it so; whoever manages threads here, for anyone's they outrank.
     const bool isOn = archive ? a.thread->archived : a.thread->locked;
@@ -332,7 +333,7 @@ void ThreadHandler::handleMark(ClientRequest& r, bool archive) {
     if (!a.own)
         recordAudit(ctx, actorId, archive ? (on ? AuditAction::ThreadArchive : AuditAction::ThreadUnarchive) : (on ? AuditAction::ThreadLock : AuditAction::ThreadUnlock),
                     AuditTarget::Channel, a.thread->channelId,
-                    withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)} }, *a.thread));
+                    withThread({ {"name", ctx.messages.itemName(a.thread->channelId, false)} }, *a.thread));
 }
 
 void ThreadHandler::handleToForum(ClientRequest& r) {
@@ -350,16 +351,16 @@ void ThreadHandler::handleToForum(ClientRequest& r) {
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) return r.fail(ErrorCode::ThreadNotFound);
     if (a.thread->isPrivate) return r.fail(ErrorCode::PrivateThread);
-    if (!a.manager || ctx.messageController.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
+    if (!a.manager || ctx.channels.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
     if (a.thread->movedToPost != 0) return r.fail(ErrorCode::AlreadyMoved);
 
     // Into a forum they may post in, with tags it offers, as a post of theirs would need.
     const quint64 inForum = channelPermissions(ctx, actorId, QString::number(forum));
-    if (!ctx.messageController.channelExists(forum) || ctx.messageController.parentOf(forum) != 0
-        || ctx.messageController.channelType(forum) != ChannelType::Forum || !hasPermission(inForum, ViewChannel))
+    if (!ctx.channels.channelExists(forum) || ctx.channels.parentOf(forum) != 0
+        || ctx.channels.channelType(forum) != ChannelType::Forum || !hasPermission(inForum, ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(inForum, CreateForumPosts)) return r.fail(ErrorCode::Forbidden);
-    const auto settings = ctx.messageController.forumSettings(forum);
+    const auto settings = ctx.messages.forumSettings(forum);
     const QStringList offered = settings ? settings->tagIds : QStringList();
     for (const QString& tag : *tags)
         if (!offered.contains(tag)) return r.fail(ErrorCode::TagUnknown);
@@ -375,8 +376,8 @@ void ThreadHandler::handleToForum(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}, {"forumId", QString::number(forum)}, {"postId", QString::number(post)}});
     recordAudit(ctx, actorId, AuditAction::ThreadToForum, AuditTarget::Channel, a.thread->channelId,
-                { {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"thread", a.thread->name},
-                  {"forum", ctx.messageController.itemName(forum, false)} });
+                { {"name", ctx.messages.itemName(a.thread->channelId, false)}, {"thread", a.thread->name},
+                  {"forum", ctx.messages.itemName(forum, false)} });
 }
 
 void ThreadHandler::handleAudience(ClientRequest& r) {
@@ -428,7 +429,7 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
         for (quint64 role : *roles) added += a.thread->roles.contains(role) ? 0 : 1;
         for (quint64 role : a.thread->roles) removed += roles->contains(role) ? 0 : 1;
         recordAudit(ctx, actorId, AuditAction::ThreadAudience, AuditTarget::Channel, a.thread->channelId,
-                    withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"added", added},
+                    withThread({ {"name", ctx.messages.itemName(a.thread->channelId, false)}, {"added", added},
                                  {"removed", removed} }, *a.thread));
     }
 }

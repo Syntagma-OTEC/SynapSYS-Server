@@ -1,4 +1,5 @@
 #include "src/handlers/channels/SchedulingHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
@@ -52,8 +53,8 @@ namespace {
 
     PollAccess accessTo(ServerContext& ctx, uint64_t pollId, uint64_t userId) {
         PollAccess a;
-        a.poll = ctx.messageController.poll(pollId);
-        if (!a.poll || !ctx.messageController.channelOfType(a.poll->channelId, ChannelType::Scheduling)) {
+        a.poll = ctx.messages.poll(pollId);
+        if (!a.poll || !ctx.channels.channelOfType(a.poll->channelId, ChannelType::Scheduling)) {
             a.poll.reset();
             return a;
         }
@@ -81,14 +82,14 @@ void SchedulingHandler::handleGet(ClientRequest& r) {
     if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
 
     QJsonArray history;
-    for (const sc::PastPoll& p : ctx.messageController.pastPolls(channel)) history.append(p.toJson());
+    for (const sc::PastPoll& p : ctx.messages.pastPolls(channel)) history.append(p.toJson());
     QJsonObject answer{ {"status", "success"}, {"channelId", QString::number(channel)}, {"history", history} };
 
-    const std::optional<sc::PollInfo> poll = ctx.messageController.currentPoll(channel);
+    const std::optional<sc::PollInfo> poll = ctx.messages.currentPoll(channel);
     if (!poll) return r.ok(answer);
 
     // How many are free in each slot, from every answer; the answers themselves up to a point.
@@ -96,7 +97,7 @@ void SchedulingHandler::handleGet(ClientRequest& r) {
     QVector<int> counts(total, 0);
     QJsonArray answers;
     QSet<uint64_t> answered;
-    for (const auto& a : ctx.messageController.pollAnswers(poll->id)) {
+    for (const auto& a : ctx.messages.pollAnswers(poll->id)) {
         if (a.free.size() != sc::bitmapBytes(total) || answered.contains(a.userId)) continue;
         answered.insert(a.userId);
         for (int i = 0; i < total; ++i)
@@ -111,7 +112,7 @@ void SchedulingHandler::handleGet(ClientRequest& r) {
     // Who may answer and has not; the first so many by name. Everyone who may answer is worked
     // out once until the roles, the channels or the accounts change, not for every opening.
     const uint64_t membersAt = ctx.userDatabase.membersGeneration();
-    const auto writers = ctx.messageController.writersOf(channel, membersAt, [this] {
+    const auto writers = ctx.channels.membersWho(ChannelDirectory::Reach::Writes, channel, membersAt, [this] {
         std::vector<uint64_t> active;
         for (const User& u : ctx.userDatabase.getUsers())
             if (u.isActive()) active.push_back(static_cast<uint64_t>(u.userId()));
@@ -144,7 +145,7 @@ void SchedulingHandler::handleCreate(ClientRequest& r) {
     if (channel == 0) return r.fail(ErrorCode::InvalidFormat);
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Scheduling) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, CreateEvents)) return r.fail(ErrorCode::Forbidden);
 
@@ -196,7 +197,7 @@ void SchedulingHandler::handleCreate(ClientRequest& r) {
     // Somebody else's, still open, ended by whoever manages events, is something to account for.
     if (replaced && replaced->createdBy != r.userId && replaced->open(now))
         recordAudit(ctx, r.userId, AuditAction::EventPollReplace, AuditTarget::Channel, channel,
-                    { {"name", ctx.messageController.itemName(channel, false)} });
+                    { {"name", ctx.messages.itemName(channel, false)} });
 }
 
 void SchedulingHandler::handleAnswer(ClientRequest& r) {
@@ -211,14 +212,14 @@ void SchedulingHandler::handleAnswer(ClientRequest& r) {
     if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
     // Only the channel's poll, while it is open.
-    const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access.poll->channelId);
+    const std::optional<sc::PollInfo> current = ctx.messages.currentPoll(access.poll->channelId);
     if (!current || current->id != pollId || !current->open(QDateTime::currentMSecsSinceEpoch())) return r.fail(ErrorCode::PollClosed);
 
     bool ok = false;
     const QByteArray free = sc::bitmapFrom(r.body["free"].toString(), sc::slotCount(current->runs), &ok);
     if (!ok) return r.fail(ErrorCode::InvalidFormat);
 
-    ctx.messageController.setPollAnswer(pollId, current->channelId, r.userId, free);
+    ctx.messages.setPollAnswer(pollId, current->channelId, r.userId, free);
     r.ok({{"status", "success"}, {"pollId", QString::number(pollId)}});
     ctx.messageController.broadcastScheduling(current->channelId, QStringLiteral("answer"), QJsonObject{
         {"pollId", QString::number(pollId)}, {"userId", QString::number(r.userId)}, {"free", sc::bitmapToString(free)} });
@@ -234,7 +235,7 @@ void SchedulingHandler::handleClose(ClientRequest& r) {
     // Closed already is closed.
     sc::PollInfo poll = *access->poll;
     const bool wasOpen = poll.open(QDateTime::currentMSecsSinceEpoch());
-    if (!poll.closed && !ctx.messageController.closePoll(pollId)) return r.fail(ErrorCode::PollNotFound);
+    if (!poll.closed && !ctx.messages.closePoll(pollId)) return r.fail(ErrorCode::PollNotFound);
     poll.closed = true;
 
     r.ok({{"status", "success"}, {"pollId", QString::number(pollId)}});
@@ -243,7 +244,7 @@ void SchedulingHandler::handleClose(ClientRequest& r) {
 
     if (poll.createdBy != r.userId)
         recordAudit(ctx, r.userId, AuditAction::EventPollClose, AuditTarget::Channel, poll.channelId,
-                    { {"name", ctx.messageController.itemName(poll.channelId, false)} });
+                    { {"name", ctx.messages.itemName(poll.channelId, false)} });
 }
 
 void SchedulingHandler::handleRemind(ClientRequest& r) {
@@ -254,19 +255,19 @@ void SchedulingHandler::handleRemind(ClientRequest& r) {
     if (!access) return;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access->poll->channelId);
+    const std::optional<sc::PollInfo> current = ctx.messages.currentPoll(access->poll->channelId);
     if (!current || current->id != pollId || !current->open(now)) return r.fail(ErrorCode::PollClosed);
 
     // Once in twelve hours, however many ask at once.
-    if (!ctx.messageController.markPollReminded(pollId, now, sc::kRemindEveryMs)) {
-        const std::optional<sc::PollInfo> latest = ctx.messageController.poll(pollId);
+    if (!ctx.messages.markPollReminded(pollId, now, sc::kRemindEveryMs)) {
+        const std::optional<sc::PollInfo> latest = ctx.messages.poll(pollId);
         const qint64 retryAt = latest ? latest->remindedAtMs + sc::kRemindEveryMs : 0;
         if (retryAt > 0) return r.fail(ErrorCode::TooSoon, QJsonObject{{"retryAt", retryAt}});
         return r.fail(ErrorCode::TooSoon);
     }
 
     QSet<uint64_t> answered;
-    for (const auto& a : ctx.messageController.pollAnswers(pollId)) answered.insert(a.userId);
+    for (const auto& a : ctx.messages.pollAnswers(pollId)) answered.insert(a.userId);
     ctx.messageController.remindAboutPoll(current->channelId, QJsonObject{
         {"channelId", QString::number(current->channelId)}, {"pollId", QString::number(pollId)}, {"title", current->title},
         {"askedBy", QString::number(current->createdBy)} }, answered);

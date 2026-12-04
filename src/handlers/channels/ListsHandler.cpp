@@ -1,4 +1,5 @@
 #include "src/handlers/channels/ListsHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/reflexes/ReflexEngine.h"
@@ -86,7 +87,7 @@ namespace {
     ItemAccess accessTo(ServerContext& ctx, uint64_t itemId, uint64_t userId) {
         ItemAccess a;
         a.item = ctx.messageController.listItem(itemId, false, userId);
-        if (!a.item || !ctx.messageController.channelOfType(a.item->channelId, ChannelType::List)) {
+        if (!a.item || !ctx.channels.channelOfType(a.item->channelId, ChannelType::List)) {
             a.item.reset();
             return a;
         }
@@ -109,10 +110,10 @@ void ListsHandler::handleGet(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!ctx.messageController.channelOfType(channel, ChannelType::List) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+    if (!ctx.channels.channelOfType(channel, ChannelType::List) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
-    const auto settings = ctx.messageController.listSettings(channel);
+    const auto settings = ctx.messages.listSettings(channel);
     QJsonArray items;
     for (const lists::ItemInfo& i : ctx.messageController.listItems(channel, r.userId)) items.append(i.toJson());
 
@@ -135,7 +136,7 @@ void ListsHandler::handleItem(ClientRequest& r) {
 
     // One answer for an item that is not there and one this account may not see.
     const auto item = ctx.messageController.listItem(itemId, true, r.userId);
-    if (!item || !ctx.messageController.channelOfType(item->channelId, ChannelType::List)
+    if (!item || !ctx.channels.channelOfType(item->channelId, ChannelType::List)
         || !hasChannelPermission(ctx, r.userId, QString::number(item->channelId), ViewChannel))
         return r.fail(ErrorCode::ItemNotFound);
 
@@ -154,7 +155,7 @@ void ListsHandler::handleCreate(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
 
     // No column given: the list's first, wherever that is now.
-    const QString column = r.body["column"].toString().isEmpty() && channel != 0 && ctx.messageController.channelOfType(channel, ChannelType::List)
+    const QString column = r.body["column"].toString().isEmpty() && channel != 0 && ctx.channels.channelOfType(channel, ChannelType::List)
                          ? ctx.messageController.listColumns(channel).value(0) : r.body["column"].toString();
     const auto checks = checksFrom(r.body["checks"]);
     const auto label = r.body.contains("label") ? labelFrom(r.body["label"]) : std::optional<QString>(QString());
@@ -170,9 +171,9 @@ void ListsHandler::handleCreate(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!hasPermission(perms, CreateListItems)) return r.fail(ErrorCode::Forbidden);
 
     lists::ItemInfo item;
@@ -241,7 +242,7 @@ void ListsHandler::handleEdit(ClientRequest& r) {
 
     const ItemAccess access = accessTo(ctx, itemId, r.userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
     const ListResult result = ctx.messageController.editListItem(itemId, edit, threadName, r.userId);
@@ -252,7 +253,7 @@ void ListsHandler::handleEdit(ClientRequest& r) {
     // Somebody else's words, rewritten by a manager, go on the record; moving and ticking items do not.
     if (access.item->info.createdBy != r.userId && access.item->info.assignee != r.userId)
         recordAudit(ctx, r.userId, AuditAction::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
-                    { {"name", ctx.messageController.itemName(access.item->channelId, false)}, {"itemId", QString::number(itemId)} });
+                    { {"name", ctx.messages.itemName(access.item->channelId, false)}, {"itemId", QString::number(itemId)} });
 }
 
 void ListsHandler::handleMove(ClientRequest& r) {
@@ -268,7 +269,7 @@ void ListsHandler::handleMove(ClientRequest& r) {
 
     const ItemAccess access = accessTo(ctx, itemId, r.userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
     const ListResult result = ctx.messageController.moveListItem(itemId, column, index, r.userId);
@@ -296,7 +297,7 @@ void ListsHandler::handleCheck(ClientRequest& r) {
 
     const ItemAccess access = accessTo(ctx, itemId, r.userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
     const ListResult result = ctx.messageController.checkListItem(itemId, index, r.body["done"].toBool(), r.userId);
@@ -315,7 +316,7 @@ void ListsHandler::handleVote(ClientRequest& r) {
 
     const ItemAccess access = accessTo(ctx, itemId, r.userId);
     if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
     const bool on = r.body["on"].toBool();
@@ -350,14 +351,14 @@ void ListsHandler::handleDelete(ClientRequest& r) {
     const uint64_t threadId = access.item->info.threadId;
     std::vector<model::Thread> comments;
     if (threadId != 0)
-        if (auto t = ctx.messageController.thread(threadId)) comments.push_back(std::move(*t));
+        if (auto t = ctx.messages.thread(threadId)) comments.push_back(std::move(*t));
     const bool othersComments = ctx.messageController.othersWroteIn(comments, r.userId);
     if (!moderator && (!maker || othersComments)) return r.fail(ErrorCode::Forbidden);
 
     // The comments go with it: only if the deleter outranks every author in
     // them. Whoever only opened the thread and wrote nothing has nothing in it.
     if (!comments.empty()) {
-        for (const uint64_t writer : ctx.messageController.authorsIn(threadId))
+        for (const uint64_t writer : ctx.messages.authorsIn(threadId))
             if (!mayModerateAuthor(ctx, r.userId, writer)) return r.fail(ErrorCode::Forbidden);
     }
 
@@ -369,7 +370,7 @@ void ListsHandler::handleDelete(ClientRequest& r) {
     // Somebody else's item, or others' comments, gone: on the record.
     if (!maker || othersComments)
         recordAudit(ctx, r.userId, AuditAction::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
-                    { {"name", ctx.messageController.itemName(access.item->channelId, false)} });
+                    { {"name", ctx.messages.itemName(access.item->channelId, false)} });
 }
 
 void ListsHandler::handleThread(ClientRequest& r) {
@@ -388,7 +389,7 @@ void ListsHandler::handleThread(ClientRequest& r) {
     // One that has comments is read by everyone; the first is written by whoever may write in it.
     uint64_t threadId = access.item->info.threadId;
     if (threadId == 0) {
-        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
         if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
         const ListResult result = ctx.messageController.listItemThread(itemId, name, r.userId, &threadId);
@@ -414,7 +415,7 @@ void ListsHandler::handleSettingsSave(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
@@ -426,7 +427,7 @@ void ListsHandler::handleSettingsSave(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     recordAudit(ctx, r.userId, AuditAction::ChannelList, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
+                { {"name", ctx.messages.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
 }
 
@@ -441,12 +442,12 @@ void ListsHandler::handleTemplates(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // For whoever may set a list up: they are what it is set up from.
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     QJsonArray templates;
-    for (const auto& t : ctx.messageController.listTemplates()) {
+    for (const auto& t : ctx.messages.listTemplates()) {
         const auto content = lists::templateFrom(QJsonDocument::fromJson(t.content.toUtf8()).object());
         if (!content) continue;
         templates.append(QJsonObject{ {"id", QString::number(t.id)}, {"template", *content}, {"createdBy", QString::number(t.createdBy)} });
@@ -468,18 +469,18 @@ void ListsHandler::handleTemplateSave(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     services::MessageDatabase::ListTemplateRecord record{ generateSnowflake(), written, r.userId };
-    if (!ctx.messageController.addListTemplate(record)) return r.fail(ErrorCode::TemplateLimit);
+    if (!ctx.messages.addListTemplate(record)) return r.fail(ErrorCode::TemplateLimit);
 
     r.ok({
         {"status", "success"}, {"templateId", QString::number(record.id)}
     });
     recordAudit(ctx, r.userId, AuditAction::ListTemplateSave, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"template", (*content)["name"].toString()} });
+                { {"name", ctx.messages.itemName(channel, false)}, {"template", (*content)["name"].toString()} });
 }
 
 void ListsHandler::handleTemplateDelete(ClientRequest& r) {
@@ -491,21 +492,21 @@ void ListsHandler::handleTemplateDelete(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     // The whole server's: its maker, or whoever manages channels across the server.
-    const auto kept = ctx.messageController.listTemplate(templateId);
+    const auto kept = ctx.messages.listTemplate(templateId);
     if (!kept) return r.fail(ErrorCode::TemplateNotFound);
     if (kept->createdBy != r.userId && !hasPermission(ctx.roles.serverPermissions(r.userId), ManageChannels)) return r.fail(ErrorCode::Forbidden);
-    if (!ctx.messageController.removeListTemplate(templateId)) return r.fail(ErrorCode::TemplateNotFound);
+    if (!ctx.messages.removeListTemplate(templateId)) return r.fail(ErrorCode::TemplateNotFound);
 
     r.ok({
         {"status", "success"}, {"templateId", QString::number(templateId)}
     });
     const auto content = lists::templateFrom(QJsonDocument::fromJson(kept->content.toUtf8()).object());
     recordAudit(ctx, r.userId, AuditAction::ListTemplateDelete, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"template", content ? (*content)["name"].toString() : QString()} });
+                { {"name", ctx.messages.itemName(channel, false)}, {"template", content ? (*content)["name"].toString() : QString()} });
 }
 
 void ListsHandler::handleTemplateApply(ClientRequest& r) {
@@ -540,9 +541,9 @@ void ListsHandler::handleTemplateApply(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::List) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (!hasPermission(perms, ManageChannels) || (!items.empty() && !hasPermission(perms, CreateListItems))) return r.fail(ErrorCode::Forbidden);
 
     services::MessageDatabase::ListSettingsRecord settings;
@@ -554,7 +555,7 @@ void ListsHandler::handleTemplateApply(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
     recordAudit(ctx, r.userId, AuditAction::ChannelListTemplateApply, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
+                { {"name", ctx.messages.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"items", static_cast<int>(items.size())} });
 }
 

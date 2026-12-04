@@ -1,4 +1,5 @@
 #include "src/handlers/channels/DocsHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/chat/AttachmentHandler.h"
 #include "src/handlers/base/HandlerSupport.h"
@@ -138,11 +139,11 @@ namespace {
     std::optional<Writable> writable(ClientRequest& r, uint64_t pageId) {
         if (!r.budget(r.ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return std::nullopt;
 
-        const uint64_t channel = r.ctx.messageController.docPageChannel(pageId);
-        const quint64 perms = r.ctx.messageController.channelOfType(channel, ChannelType::Docs)
+        const uint64_t channel = r.ctx.messages.docPageChannel(pageId);
+        const quint64 perms = r.ctx.channels.channelOfType(channel, ChannelType::Docs)
                             ? channelPermissions(r.ctx, r.userId, QString::number(channel)) : 0;
         if (!hasPermission(perms, ViewChannel)) { r.fail(ErrorCode::PageNotFound); return std::nullopt; }
-        if (r.ctx.messageController.mustAgreeToRules(r.userId)) { r.fail(ErrorCode::RulesNotAgreed); return std::nullopt; }
+        if (r.ctx.channels.mustAgreeToRules(r.userId)) { r.fail(ErrorCode::RulesNotAgreed); return std::nullopt; }
         if (const auto refused = writeRefusal(r.ctx, r.userId, channel)) { r.fail(*refused); return std::nullopt; }
         if (!hasPermission(perms, CreatePages)) { r.fail(ErrorCode::Forbidden); return std::nullopt; }
         return Writable{ channel, perms };
@@ -167,7 +168,7 @@ void DocsHandler::handleList(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
+    if (!ctx.channels.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
     // Only the pages this account may read: the rest are not in its tree at all.
@@ -197,7 +198,7 @@ void DocsHandler::handlePage(ClientRequest& r) {
 
     // One answer for a page that is not there and one this account may not see.
     auto page = ctx.messageController.docPage(pageId, true);
-    const quint64 perms = page && ctx.messageController.channelOfType(page->channelId, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(page->channelId)) : 0;
+    const quint64 perms = page && ctx.channels.channelOfType(page->channelId, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(page->channelId)) : 0;
     std::vector<docs::PageInfo> all;
     const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(page->channelId, r.userId, pageId, &all) : docs::Rights{};
     if (!rights.read) return r.fail(ErrorCode::PageNotFound);
@@ -212,7 +213,7 @@ void DocsHandler::handlePage(ClientRequest& r) {
     bool more = false;
     int64_t total = 0;
     QJsonArray versions;
-    for (const docs::VersionInfo& v : ctx.messageController.docVersions(pageId, 0, kNewestVersions, &more, &total))
+    for (const docs::VersionInfo& v : ctx.messages.docVersions(pageId, 0, kNewestVersions, &more, &total))
         versions.append(v.toJson());
 
     QJsonObject answer{
@@ -244,9 +245,9 @@ void DocsHandler::handleCreate(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (const auto refused = writeRefusal(ctx, r.userId, channel)) return r.fail(*refused);
     if (!hasPermission(perms, CreatePages)) return r.fail(ErrorCode::Forbidden);
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) return r.fail(ErrorCode::Forbidden);
@@ -269,7 +270,7 @@ void DocsHandler::handleCreate(ClientRequest& r) {
     const DocsResult result = ctx.messageController.createDocPage(channel, *parent, r.body["title"].toString(),
                                                                   r.body["content"].toString(), *attachments, r.userId, &pageId);
     if (result != DocsResult::Done) return r.fail(errorFor(result));
-    if (!links->isEmpty()) ctx.messageController.setDocLinks(pageId, *links);
+    if (!links->isEmpty()) ctx.messages.setDocPageLinks(pageId, *links);
 
     r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"pageId", QString::number(pageId)}
@@ -307,7 +308,7 @@ void DocsHandler::handleSave(ClientRequest& r) {
                                                                 r.body["content"].toString(), *attachments, r.userId,
                                                                 r.socket, &version);
     if (result != DocsResult::Done) return r.fail(errorFor(result));
-    if (links) ctx.messageController.setDocLinks(pageId, *links);
+    if (links) ctx.messages.setDocPageLinks(pageId, *links);
 
     r.ok({
         {"status", "success"}, {"pageId", QString::number(pageId)}, {"version", version}
@@ -323,13 +324,13 @@ void DocsHandler::handleLock(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::PageNotFound);
 
     // Letting go needs no right: whoever lost theirs since still gives the page back.
     if (on) {
-        if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
         if (const auto refused = writeRefusal(ctx, r.userId, channel)) return r.fail(*refused);
         if (!hasPermission(perms, CreatePages)) return r.fail(ErrorCode::Forbidden);
 
@@ -390,15 +391,15 @@ void DocsHandler::handleHistory(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    if (!ctx.channels.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)
         || !rightsOn(channel, r.userId, pageId).read)
         return r.fail(ErrorCode::PageNotFound);
 
     bool more = false;
     int64_t total = 0;
     QJsonArray versions;
-    for (const docs::VersionInfo& v : ctx.messageController.docVersions(pageId, offset, docs::kHistoryPageSize, &more, &total))
+    for (const docs::VersionInfo& v : ctx.messages.docVersions(pageId, offset, docs::kHistoryPageSize, &more, &total))
         versions.append(v.toJson());
 
     r.ok({
@@ -418,12 +419,12 @@ void DocsHandler::handleVersion(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    if (!ctx.channels.channelOfType(channel, ChannelType::Docs) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel)
         || !rightsOn(channel, r.userId, pageId).read)
         return r.fail(ErrorCode::PageNotFound);
 
-    const auto kept = ctx.messageController.docVersion(pageId, version);
+    const auto kept = ctx.messages.docVersion(pageId, version);
     if (!kept) return r.fail(ErrorCode::VersionNotFound);
 
     r.ok({
@@ -469,7 +470,7 @@ void DocsHandler::handleDelete(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
     const auto page = ctx.messageController.docPage(pageId, false);
-    const quint64 perms = page && ctx.messageController.channelOfType(page->channelId, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(page->channelId)) : 0;
+    const quint64 perms = page && ctx.channels.channelOfType(page->channelId, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(page->channelId)) : 0;
     std::vector<docs::PageInfo> all;
     const docs::Rights top = hasPermission(perms, ViewChannel) ? rightsOn(page->channelId, r.userId, pageId, &all) : docs::Rights{};
     if (!top.read) return r.fail(ErrorCode::PageNotFound);
@@ -503,7 +504,7 @@ void DocsHandler::handleDelete(ClientRequest& r) {
     // Someone else's work, gone: on the record.
     if (othersWork)
         recordAudit(ctx, r.userId, AuditAction::MessagePageDelete, AuditTarget::Channel, page->channelId,
-                    { {"name", ctx.messageController.itemName(page->channelId, false)}, {"pages", removed} });
+                    { {"name", ctx.messages.itemName(page->channelId, false)}, {"pages", removed} });
 }
 
 
@@ -517,8 +518,8 @@ void DocsHandler::handleAccess(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::PageNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
@@ -530,7 +531,7 @@ void DocsHandler::handleAccess(ClientRequest& r) {
     r.ok({{"status", "success"}, {"pageId", QString::number(pageId)}});
 
     recordAudit(ctx, r.userId, AuditAction::MessagePageAccess, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"rows", static_cast<int>(rows->size())} });
+                { {"name", ctx.messages.itemName(channel, false)}, {"rows", static_cast<int>(rows->size())} });
 }
 
 void DocsHandler::handleTemplates(ClientRequest& r) {
@@ -542,12 +543,12 @@ void DocsHandler::handleTemplates(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // For starting pages from: whoever may write them.
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, CreatePages)) return r.fail(ErrorCode::Forbidden);
 
     QJsonArray templates;
-    for (const docs::Template& t : ctx.messageController.docTemplates(channel)) templates.append(t.toJson());
+    for (const docs::Template& t : ctx.messages.docTemplates(channel)) templates.append(t.toJson());
     r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"templates", templates}
     });
@@ -562,21 +563,21 @@ void DocsHandler::handleTemplateSave(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     if (!withinDocWrites(r, r.body["title"].toString().size() + r.body["content"].toString().size())) return;
 
     const uint64_t templateId = generateSnowflake();
-    if (!ctx.messageController.addDocTemplate(templateId, channel, r.body["title"].toString(), r.body["content"].toString(), r.userId))
+    if (!ctx.messages.addDocTemplate(templateId, channel, r.body["title"].toString(), r.body["content"].toString(), r.userId))
         return r.fail(ErrorCode::TemplateLimit);
 
     r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"templateId", QString::number(templateId)}
     });
     recordAudit(ctx, r.userId, AuditAction::MessagePageTemplate, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)} });
+                { {"name", ctx.messages.itemName(channel, false)} });
 }
 
 void DocsHandler::handleTemplateDelete(ClientRequest& r) {
@@ -587,17 +588,17 @@ void DocsHandler::handleTemplateDelete(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const uint64_t channel = ctx.messageController.docTemplateChannel(templateId);
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const uint64_t channel = ctx.messages.docTemplateChannel(templateId);
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::TemplateNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
-    if (!ctx.messageController.removeDocTemplate(templateId)) return r.fail(ErrorCode::TemplateNotFound);
+    if (!ctx.messages.removeDocTemplate(templateId)) return r.fail(ErrorCode::TemplateNotFound);
 
     r.ok({
         {"status", "success"}, {"templateId", QString::number(templateId)}
     });
     recordAudit(ctx, r.userId, AuditAction::MessagePageTemplateDelete, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)} });
+                { {"name", ctx.messages.itemName(channel, false)} });
 }
 
 // --- Comments and suggestions -----------------------------------------------------------
@@ -629,8 +630,8 @@ void DocsHandler::handleComments(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
     // Whoever reads the page reads what is said about it.
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, r.userId, pageId).read) return r.fail(ErrorCode::PageNotFound);
 
     // Well under a frame, the whole answer sealed with it: the rest comes when the client asks from "after".
@@ -638,7 +639,7 @@ void DocsHandler::handleComments(ClientRequest& r) {
     bool more = false;
     uint64_t last = after;
     QJsonArray comments;
-    for (const docs::Comment& c : ctx.messageController.docComments(pageId, after, kMaxAnswerBytes, &more, &last))
+    for (const docs::Comment& c : ctx.messages.docComments(pageId, after, kMaxAnswerBytes, &more, &last))
         comments.append(c.toJson());
     r.ok({
         {"status", "success"}, {"pageId", QString::number(pageId)}, {"comments", comments}, {"more", more},
@@ -660,10 +661,10 @@ void DocsHandler::handleCommentAdd(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const uint64_t channel = ctx.messages.docPageChannel(pageId);
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, r.userId, pageId).read) return r.fail(ErrorCode::PageNotFound);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (const auto refused = writeRefusal(ctx, r.userId, channel)) return r.fail(*refused);
     if (!hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
@@ -692,15 +693,15 @@ void DocsHandler::handleCommentResolve(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
     // A thread of a page this account reads; one answer for one not there and one not seen.
-    const auto thread = ctx.messageController.docComment(commentId);
-    const uint64_t channel = thread ? ctx.messageController.docPageChannel(thread->pageId) : 0;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const auto thread = ctx.messages.docComment(commentId);
+    const uint64_t channel = thread ? ctx.messages.docPageChannel(thread->pageId) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(channel, r.userId, thread->pageId) : docs::Rights{};
     if (!rights.read || !thread->isThread()) return r.fail(ErrorCode::CommentNotFound);
 
     // A suggestion is settled, not resolved.
     if (thread->kind == docs::Comment::Suggestion) return r.fail(ErrorCode::InvalidFormat);
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
 
     const bool author = thread->authorId == r.userId;
     if (!author && !rights.edit) return r.fail(ErrorCode::Forbidden);
@@ -714,7 +715,7 @@ void DocsHandler::handleCommentResolve(ClientRequest& r) {
     // Someone else's thread, closed or opened by an editor: on the record.
     if (!author)
         recordAudit(ctx, r.userId, r.body["resolved"].toBool() ? AuditAction::MessagePageCommentResolve : AuditAction::MessagePageCommentReopen,
-                    AuditTarget::Channel, channel, { {"name", ctx.messageController.itemName(channel, false)} });
+                    AuditTarget::Channel, channel, { {"name", ctx.messages.itemName(channel, false)} });
 }
 
 void DocsHandler::handleCommentDelete(ClientRequest& r) {
@@ -725,9 +726,9 @@ void DocsHandler::handleCommentDelete(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const auto comment = ctx.messageController.docComment(commentId);
-    const uint64_t channel = comment ? ctx.messageController.docPageChannel(comment->pageId) : 0;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const auto comment = ctx.messages.docComment(commentId);
+    const uint64_t channel = comment ? ctx.messages.docPageChannel(comment->pageId) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, r.userId, comment->pageId).read) return r.fail(ErrorCode::CommentNotFound);
 
     // Its author; or whoever manages pages here, over someone they outrank. A thread goes with its replies, and
@@ -738,7 +739,7 @@ void DocsHandler::handleCommentDelete(ClientRequest& r) {
     bool moderator = managesPages && mayModerateAuthor(ctx, r.userId, comment->authorId);
     bool mayTakeReplies = true;
     if (comment->isThread()) {
-        for (uint64_t by : ctx.messageController.docReplyAuthors(comment->id)) {
+        for (uint64_t by : ctx.messages.docReplyAuthors(comment->id)) {
             if (by == r.userId) continue;
             if (!managesPages || !mayModerateAuthor(ctx, r.userId, by)) { mayTakeReplies = false; break; }
         }
@@ -751,7 +752,7 @@ void DocsHandler::handleCommentDelete(ClientRequest& r) {
     });
     if (!author)
         recordAudit(ctx, r.userId, AuditAction::MessagePageCommentDelete, AuditTarget::Channel, channel,
-                    { {"name", ctx.messageController.itemName(channel, false)}, {"thread", comment->isThread()} });
+                    { {"name", ctx.messages.itemName(channel, false)}, {"thread", comment->isThread()} });
 }
 
 void DocsHandler::handleSuggestionSettle(ClientRequest& r) {
@@ -762,9 +763,9 @@ void DocsHandler::handleSuggestionSettle(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
-    const auto suggestion = ctx.messageController.docComment(commentId);
-    const uint64_t channel = suggestion ? ctx.messageController.docPageChannel(suggestion->pageId) : 0;
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const auto suggestion = ctx.messages.docComment(commentId);
+    const uint64_t channel = suggestion ? ctx.messages.docPageChannel(suggestion->pageId) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(channel, r.userId, suggestion->pageId) : docs::Rights{};
     if (!rights.read || !suggestion->isThread() || suggestion->kind != docs::Comment::Suggestion) return r.fail(ErrorCode::CommentNotFound);
 

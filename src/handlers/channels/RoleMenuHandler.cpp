@@ -1,4 +1,5 @@
 #include "src/handlers/channels/RoleMenuHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/services/MemberActions.h"
@@ -30,8 +31,8 @@ namespace {
 
     /** @return Whether @p channel is a Roles channel @p userId may see. */
     bool seesRolesChannel(ServerContext& ctx, uint64_t userId, uint64_t channel) {
-        return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
-            && ctx.messageController.channelType(channel) == ChannelType::Roles
+        return channel != 0 && ctx.channels.channelExists(channel) && ctx.channels.parentOf(channel) == 0
+            && ctx.channels.channelType(channel) == ChannelType::Roles
             && hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel);
     }
 
@@ -155,7 +156,7 @@ void RoleMenuHandler::handleGet(ClientRequest& r) {
     answer["counts"] = countsOf(ctx, menu.roleIds());
 
     // What the asker may do: pick once they agreed and while not timed out; edit with both permissions.
-    answer["mayPick"] = !ctx.messageController.mustAgreeToRules(r.userId) && !ctx.roles.isTimedOut(r.userId);
+    answer["mayPick"] = !ctx.channels.mustAgreeToRules(r.userId) && !ctx.roles.isTimedOut(r.userId);
     answer["canEdit"] = hasPermission(channelPermissions(ctx, r.userId, QString::number(channel)), ManageChannels)
                         && hasPermission(serverPermissions(ctx, r.userId), ManageRoles);
     r.ok(answer);
@@ -202,7 +203,7 @@ void RoleMenuHandler::handleSave(ClientRequest& r) {
     for (quint64 roleId : before.roleIds())
         if (menu.groupOf(roleId) < 0) removed.append(QString::number(roleId));
     recordAudit(ctx, r.userId, AuditAction::ChannelRolesPage, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"groups", static_cast<int>(menu.groups.size())},
+                { {"name", ctx.messages.itemName(channel, false)}, {"groups", static_cast<int>(menu.groups.size())},
                   {"roles", static_cast<int>(menu.roleIds().size())}, {"added", added}, {"removed", removed} });
 
     // Everyone looking asks for the page again.
@@ -224,7 +225,7 @@ void RoleMenuHandler::handlePick(ClientRequest& r) {
     if (!ctx.roleMenus || !seesRolesChannel(ctx, r.userId, channel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Like voting: a member looks, but picks only once they have agreed to the rules.
-    if (ctx.messageController.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
+    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (ctx.roles.isTimedOut(r.userId)) return r.fail(ErrorCode::TimedOut);
 
     // Checked against one generation of the roles, and written only if nothing moved since. Anyone else's role change

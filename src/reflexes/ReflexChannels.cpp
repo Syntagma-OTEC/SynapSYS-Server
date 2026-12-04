@@ -15,6 +15,7 @@
  *  - A run in a channel a reflex made can never make another: no chains, no loops.
  */
 #include "src/reflexes/ReflexEngine.h"
+#include "src/channels/MessageController.h"
 #include "src/reflexes/ReflexRun.h"
 #include "src/reflexes/ReflexSupport.h"
 
@@ -81,7 +82,7 @@ namespace synapsys::controller {
     // --- The rows ---
 
     std::optional<ReflexEngine::Made> ReflexEngine::madeRow(uint64_t channelId) const {
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Made, channelId);
+        const auto row = ctx_.messages.reflexRow(Rows::Made, channelId);
         if (!row) return std::nullopt;
         return madeFrom(*row);
     }
@@ -101,8 +102,8 @@ namespace synapsys::controller {
     void ReflexEngine::saveMade(const Made& made) {
         const QJsonObject data{ {"member", QString::number(made.member)}, {"idleDays", made.idleDays},
                                 {"deleteAt", static_cast<double>(made.deleteAt)} };
-        ctx_.messageController.reflexStore().saveReflexRow(Rows::Made, MessageDatabase::ReflexRow{ made.channel, made.reflex, made.at, sealRow(data, made.channel) });
-        ctx_.messageController.setReflexChannel(made.channel, made.reflex);
+        ctx_.messages.saveReflexRow(Rows::Made, MessageDatabase::ReflexRow{ made.channel, made.reflex, made.at, sealRow(data, made.channel) });
+        ctx_.channels.setReflexChannel(made.channel, made.reflex);
     }
 
     uint64_t ReflexEngine::placeChannel(const rx::Step& step, const Run& r) const {
@@ -112,13 +113,13 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::restoreMade(Run& r) const {
-        if (r.made == 0 || !ctx_.messageController.channelExists(r.made)) {
+        if (r.made == 0 || !ctx_.channels.channelExists(r.made)) {
             r.made = 0;
             return;
         }
-        r.values.insert(QStringLiteral("new.channel"), rx::Value{ ctx_.messageController.itemName(r.made, false), {},
+        r.values.insert(QStringLiteral("new.channel"), rx::Value{ ctx_.messages.itemName(r.made, false), {},
                                                                   QStringLiteral("<#%1>").arg(r.made), {}, {} });
-        r.values.insert(QStringLiteral("new.name"), rx::Value{ ctx_.messageController.itemName(r.made, false), {}, {}, {}, {} });
+        r.values.insert(QStringLiteral("new.name"), rx::Value{ ctx_.messages.itemName(r.made, false), {}, {}, {}, {} });
     }
 
     // --- Create channel ---
@@ -161,7 +162,7 @@ namespace synapsys::controller {
         }
         // A thread counts as its channel: a message in one under a made channel is a run in that channel.
         const uint64_t place = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
-        if (place != 0 && ctx_.messageController.reflexOf(ctx_.messageController.permissionsFrom(place)) != 0) return refuse(QStringLiteral("NO_CHAIN"));
+        if (place != 0 && ctx_.channels.reflexOf(ctx_.channels.permissionsFrom(place)) != 0) return refuse(QStringLiteral("NO_CHAIN"));
 
         // For someone who is still here.
         const User who = member ? memberOf(member) : User();
@@ -170,7 +171,7 @@ namespace synapsys::controller {
         // As the saver may do it by hand, as they are now: a lost permission pauses the reflex, as it does for a post.
         if (!hasPermission(ctx_.roles.serverPermissions(r.saver), ManageChannels))
             return haltRun(r, QStringLiteral("SAVER_LOST"), QJsonObject{ {"permission", permissionKey(ManageChannels)} });
-        const QString category = ctx_.messageController.itemName(step.channel, true);
+        const QString category = ctx_.messages.itemName(step.channel, true);
         if (category.isEmpty()) return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(step.channel)} });
 
         const auto kind = channelTypeFromKey(step.channelType);
@@ -203,7 +204,7 @@ namespace synapsys::controller {
 
         // One at a time: the caps are counted, and the row kept, under one lock.
         std::lock_guard<std::mutex> creating(madeMutex_);
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         const std::vector<MessageDatabase::ReflexRow> all = store.reflexRows(Rows::Made);
         const int perReflexCap = ctx_.services.settings.value(rx::kChannelsPerReflexSetting);
         const int perServerCap = ctx_.services.settings.value(rx::kChannelsServerSetting);
@@ -221,7 +222,7 @@ namespace synapsys::controller {
         }
         if (openForMember >= step.perMember) return refuse(QStringLiteral("ALREADY_OPEN"), QJsonObject{ {"channel", QString::number(theirs)} });
         if (ofThisReflex >= perReflexCap || static_cast<int>(all.size()) >= perServerCap
-            || static_cast<int>(ctx_.messageController.topLevelChannels().size()) >= tmpl::kMaxServerChannels)
+            || static_cast<int>(ctx_.channels.topLevelChannels().size()) >= tmpl::kMaxServerChannels)
             return refuse(QStringLiteral("CHANNEL_LIMIT"));
 
         // Between two for one member: when the last was made, kept only while it can still matter.
@@ -236,8 +237,8 @@ namespace synapsys::controller {
 
         // A name taken in that category gets a number.
         QSet<QString> taken;
-        for (uint64_t channel : ctx_.messageController.channelsIn(step.channel))
-            taken.insert(ctx_.messageController.itemName(channel, false).toLower());
+        for (uint64_t channel : ctx_.channels.channelsIn(step.channel))
+            taken.insert(ctx_.messages.itemName(channel, false).toLower());
         QString name = wanted;
         for (int n = 2; taken.contains(name) && n < 1000; ++n) name = QStringLiteral("%1-%2").arg(wanted).arg(n);
         if (taken.contains(name)) return refuse(QStringLiteral("CHANNEL_LIMIT"));
@@ -279,7 +280,7 @@ namespace synapsys::controller {
                     recordAudit(ctx_, std::move(e));
                 }
             }
-            ctx_.messageController.broadcastChannelStructure();
+            ctx_.channels.broadcastChannelStructure();
             return failRun(r, QStringLiteral("CREATE_FAILED"), QJsonObject{ {"error", error} });
         }
 
@@ -291,7 +292,7 @@ namespace synapsys::controller {
         made.idleDays = step.idleDays;
         saveMade(made);
         lastMade_.insert(member, now);
-        ctx_.messageController.broadcastChannelStructure();
+        ctx_.channels.broadcastChannelStructure();
 
         r.made = channel;
         restoreMade(r);
@@ -352,7 +353,7 @@ namespace synapsys::controller {
             if (made.member != 0) e.details["for"] = QJsonObject{ {"id", QString::number(made.member)} };
             recordAudit(ctx_, std::move(e));
         }
-        ctx_.messageController.broadcastChannelStructure();
+        ctx_.channels.broadcastChannelStructure();
         return ok;
     }
 
@@ -362,7 +363,7 @@ namespace synapsys::controller {
         if (!hasPermission(ctx_.roles.serverPermissions(actorId), ManageChannels)) return QStringLiteral("FORBIDDEN");
 
         // One answer for a channel they cannot see and one that is none.
-        if (!ctx_.messageController.channelExists(channelId) || !ctx_.messageController.canView(actorId, channelId)) return QStringLiteral("NOT_FOUND");
+        if (!ctx_.channels.channelExists(channelId) || !ctx_.channels.canView(actorId, channelId)) return QStringLiteral("NOT_FOUND");
         const auto made = madeRow(channelId);
         if (!made) return QStringLiteral("NOT_FOUND");
 
@@ -373,11 +374,11 @@ namespace synapsys::controller {
         }
 
         // For good: the reflex loses every right to it, and its permissions are edited like any channel's.
-        ctx_.messageController.reflexStore().removeReflexRow(Rows::Made, channelId);
-        ctx_.messageController.setReflexChannel(channelId, 0);
+        ctx_.messages.removeReflexRow(Rows::Made, channelId);
+        ctx_.channels.setReflexChannel(channelId, 0);
         recordAudit(ctx_, actorId, AuditAction::ChannelTakeOver, AuditTarget::Channel, channelId,
-                    QJsonObject{ {"name", ctx_.messageController.itemName(channelId, false)}, {"reflex", reflexDetail(made->reflex, name)} });
-        ctx_.messageController.broadcastChannelStructure();
+                    QJsonObject{ {"name", ctx_.messages.itemName(channelId, false)}, {"reflex", reflexDetail(made->reflex, name)} });
+        ctx_.channels.broadcastChannelStructure();
         return {};
     }
 
@@ -392,16 +393,16 @@ namespace synapsys::controller {
 
     void ReflexEngine::sweepMade() {
         const qint64 now = nowMs();
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Made)) {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Made)) {
             if (stopping_) return;
             const uint64_t channel = row.id;
 
             // A channel that went some other way: nothing to keep a row for. One only
             // failing its seal is not served, but its row stays.
-            if (!ctx_.messageController.channelExists(channel)) {
-                if (ctx_.messageController.channelDocumentExists(channel)) continue;
-                ctx_.messageController.reflexStore().removeReflexRow(Rows::Made, channel);
-                ctx_.messageController.setReflexChannel(channel, 0);
+            if (!ctx_.channels.channelExists(channel)) {
+                if (ctx_.channels.channelDocumentExists(channel)) continue;
+                ctx_.messages.removeReflexRow(Rows::Made, channel);
+                ctx_.channels.setReflexChannel(channel, 0);
                 continue;
             }
 
@@ -416,12 +417,12 @@ namespace synapsys::controller {
                 // its threads, and nothing is quiet while a call is going in it.
                 qint64 last = 0;
                 const auto newestOf = [&](uint64_t id) {
-                    const QString newest = ctx_.messageController.returnNewestMessageId(QString::number(id));
+                    const QString newest = ctx_.messages.newestMessageId(QString::number(id));
                     if (!newest.isEmpty()) last = std::max(last, static_cast<qint64>(newest.toULongLong() >> 22));
                 };
                 newestOf(channel);
-                for (uint64_t id : ctx_.messageController.allChannels())
-                    if (ctx_.messageController.parentOf(id) == channel) newestOf(id);
+                for (uint64_t id : ctx_.channels.allChannels())
+                    if (ctx_.channels.parentOf(id) == channel) newestOf(id);
 
                 const bool inCall = ctx_.calls && ctx_.calls->registry().size(channel) > 0;
                 due = !inCall && std::max(last, made.at) + idleMs <= now;

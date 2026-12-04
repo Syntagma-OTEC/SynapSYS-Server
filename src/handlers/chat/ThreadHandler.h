@@ -10,8 +10,8 @@
  * it; only the latter deletes it, with everything said in it.
  *
  * Its messages go through the channel requests like any channel's, under
- * the thread's id: MessageController knows a thread by its channel and
- * gives it the channel's permissions and key.
+ * the thread's id: ChannelDirectory knows a thread by its channel and
+ * gives it the channel's permissions; it shares the channel's key.
  */
 
 #pragma once

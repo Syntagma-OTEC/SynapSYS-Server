@@ -13,12 +13,14 @@
 #include "src/app/ServerServices.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/services/RoleService.h"
-#include "src/channels/MessageController.h"
+#include "src/channels/ChannelDirectory.h"
+
+namespace synapsys::controller { class MessageController; class PresenceController; class ReflexEngine; class CallService; }
 
 using synapsys::services::UserDatabase;
+using synapsys::controller::ChannelDirectory;
 using synapsys::controller::MessageController;
 
-namespace synapsys::controller { class PresenceController; class ReflexEngine; class CallService; }
 namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; class PlexusHubCalls; }
 
 namespace synapsys::model {
@@ -32,6 +34,12 @@ namespace synapsys::model {
 
         /** @brief Channel messages, and the broadcast paths. */
         MessageController& messageController;
+
+        /** @brief Which channels there are and who may do what in each. */
+        ChannelDirectory& channels;
+
+        /** @brief The message store, for reads and writes the controller adds nothing to. */
+        services::MessageDatabase& messages;
 
         /** @brief Identity, invite codes, rate limiters and the icon. */
         ServerServices& services;

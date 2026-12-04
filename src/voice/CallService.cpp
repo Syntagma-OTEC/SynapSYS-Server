@@ -1,4 +1,5 @@
 #include "src/voice/CallService.h"
+#include "src/channels/MessageController.h"
 #include "src/handlers/voice/WatchHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
@@ -125,7 +126,7 @@ quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms
     // On a stage room's floor nobody is heard: only its speakers get a microphone.
     quint8 sources = 0;
     if (wants.voice && hasPermission(perms, Speak) && !inAudience(userId, channelId)) sources |= LiveKit::Microphone;
-    const ChannelType type = ctx_.messageController.channelType(channelId);
+    const ChannelType type = ctx_.channels.channelType(channelId);
     if (type == ChannelType::Streaming) {
         if (wants.screen && hasPermission(perms, ShareScreen)) sources |= LiveKit::ScreenShare;
         if (wants.camera && hasPermission(perms, Camera)) sources |= LiveKit::CameraVideo;
@@ -145,7 +146,7 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
 
     // Each part needs its permission, and a moderator's mute stops both. A voice channel takes a screen only.
     const bool live = screen || camera;
-    const ChannelType type = ctx_.messageController.channelType(channelId);
+    const ChannelType type = ctx_.channels.channelType(channelId);
     const bool voiceRoom = type == ChannelType::Voice;
     if ((type != ChannelType::Streaming && !voiceRoom) || (voiceRoom && camera)
         || (screen && !hasPermission(perms, ShareScreen)) || (camera && !hasPermission(perms, Camera))
@@ -197,7 +198,7 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
 QString CallService::setWatching(uint64_t userId, uint64_t watched) {
     const uint64_t channelId = registry_->callOf(userId);
     if (channelId == 0) return QStringLiteral("NOT_IN_CALL");
-    if (ctx_.messageController.channelType(channelId) != ChannelType::Voice) return QStringLiteral("FORBIDDEN");
+    if (ctx_.channels.channelType(channelId) != ChannelType::Voice) return QStringLiteral("FORBIDDEN");
 
     // Only a screen shown in one's own room.
     if (watched != 0) {
@@ -757,7 +758,7 @@ void CallService::expireRooms() {
 void CallService::pruneRooms() {
     // No channels known at all is a cache that failed to load, not a server
     // whose channels all went: nothing is removed on its word.
-    if (ctx_.messageController.allChannels().empty()) return;
+    if (ctx_.channels.allChannels().empty()) return;
 
     const QVector<model::RoleDef> roles = ctx_.roles.roles();
     QSet<quint64> roleIds;
@@ -768,8 +769,8 @@ void CallService::pruneRooms() {
 
     for (uint64_t channelId : rooms_->channels()) {
         // A streaming channel holds calls too, and keeps its settings; only a voice channel has rooms.
-        const bool exists = ctx_.messageController.channelExists(channelId) && ctx_.messageController.parentOf(channelId) == 0;
-        const ChannelType type = exists ? ctx_.messageController.channelType(channelId) : ChannelType::Text;
+        const bool exists = ctx_.channels.channelExists(channelId) && ctx_.channels.parentOf(channelId) == 0;
+        const ChannelType type = exists ? ctx_.channels.channelType(channelId) : ChannelType::Text;
         const bool stands = exists && holdsCalls(type);
         const bool hasRooms = stands && type == ChannelType::Voice;
 
@@ -855,8 +856,8 @@ void CallService::sweep() {
     pruneRooms();
 
     for (const auto& [channelId, members] : registry_->calls()) {
-        const bool channelStands = ctx_.messageController.channelExists(channelId)
-            && ctx_.messageController.parentOf(channelId) == 0 && holdsCalls(ctx_.messageController.channelType(channelId));
+        const bool channelStands = ctx_.channels.channelExists(channelId)
+            && ctx_.channels.parentOf(channelId) == 0 && holdsCalls(ctx_.channels.channelType(channelId));
 
         bool changed = false;
         for (const CallRegistry::Member& m : members) {

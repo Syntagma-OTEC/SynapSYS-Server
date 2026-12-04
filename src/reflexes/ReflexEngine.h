@@ -527,6 +527,8 @@ namespace synapsys::controller {
 
         /** @brief Arms a run waiting, at its time. */
         void armRun(uint64_t runId, qint64 dueMs);
+        /** @brief Writes a waiting run's row and arms it; the place kept for it is given back when it cannot be written. */
+        void putByWaiting(services::MessageDatabase::ReflexRow row);
 
         // --- ReflexActions.cpp ---
         Flow runMore(const model::reflex::Step& step, Run& run, int depth);
@@ -567,6 +569,8 @@ namespace synapsys::controller {
 
         /** @return A post as kept, in either shape; nullopt when there is none. */
         std::optional<Posted> readPost(uint64_t messageId) const;
+        /** @return The post @p messageId where @p userId sees it and may act now; otherwise @p refused says why. */
+        std::optional<Posted> usablePost(uint64_t userId, uint64_t messageId, UseResult& refused) const;
 
         /** @return A definition posts were made with, read once and kept a while; null when it can't be read. */
         Def postDefinition(uint64_t defId, uint64_t reflex) const;
@@ -590,6 +594,10 @@ namespace synapsys::controller {
         void armUndo(uint64_t rowId, qint64 dueMs);
         void undo(uint64_t rowId);
         void armEvents();
+        using OccurrenceVisitor = std::function<void(uint64_t id, quint64 calendar, const model::events::EventInfo& info, qint64 start, qint64 lead,
+                                                     const QString& key)>;
+        /** @brief Each occurrence (keyed reflex:event:start) from @p now to a watching reflex's lead plus @p beyond, in calendars its saver sees; false when none watches. */
+        bool eachOccurrence(qint64 now, qint64 beyond, const OccurrenceVisitor& each);
 
         /** @brief Takes a member's names out of every run, wait and post kept: they asked to leave no trace. */
         void forgetNames(uint64_t userId);

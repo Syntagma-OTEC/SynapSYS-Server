@@ -10,6 +10,7 @@
  * nothing: each step says what it would do instead.
  */
 #include "src/reflexes/ReflexEngine.h"
+#include "src/channels/MessageController.h"
 #include "src/reflexes/ReflexRun.h"
 #include "src/reflexes/ReflexSupport.h"
 
@@ -156,11 +157,11 @@ namespace synapsys::controller {
         // Here: where it happened, or for a press where the post is.
         if (const uint64_t place = event.postChannelId ? event.postChannelId : event.channelId; place != 0) {
             const QString link = QStringLiteral("<#%1>").arg(place);
-            values.insert(QStringLiteral("here"), rx::Value{ ctx_.messageController.itemName(place, false), {}, link, {}, {} });
+            values.insert(QStringLiteral("here"), rx::Value{ ctx_.messages.itemName(place, false), {}, link, {}, {} });
         }
         if (event.channelId != 0) {
             const QString link = QStringLiteral("<#%1>").arg(event.channelId);
-            values.insert(QStringLiteral("message.channel"), rx::Value{ ctx_.messageController.itemName(event.channelId, false), {}, link, {}, {} });
+            values.insert(QStringLiteral("message.channel"), rx::Value{ ctx_.messages.itemName(event.channelId, false), {}, link, {}, {} });
         }
         if (event.messageId != 0) {
             values.insert(QStringLiteral("message.text"), rx::Value{ event.messageText, {}, {}, {}, {} });
@@ -282,7 +283,7 @@ namespace synapsys::controller {
             }
 
             case rx::ConditionKind::InChannel:
-                return r.event.channelId != 0 && c.channels.contains(ctx_.messageController.permissionsFrom(r.event.channelId));
+                return r.event.channelId != 0 && c.channels.contains(ctx_.channels.permissionsFrom(r.event.channelId));
 
             case rx::ConditionKind::Compare: {
                 fillSaved(c.value, r);
@@ -313,7 +314,7 @@ namespace synapsys::controller {
         if (pausedAll_) return;
 
         // What happens in a channel a reflex made, or in a thread of one, never sets that reflex off: no loops.
-        if (event.channelId != 0 && ctx_.messageController.reflexOf(ctx_.messageController.permissionsFrom(event.channelId)) == id) return;
+        if (event.channelId != 0 && ctx_.channels.reflexOf(ctx_.channels.permissionsFrom(event.channelId)) == id) return;
 
         Run r;
         r.id = id;
@@ -333,11 +334,11 @@ namespace synapsys::controller {
         // Saved again since this was set off: only what it listens to now, where it listens now.
         if (r.def.trigger != event.trigger
             || (event.channelId != 0 && !r.def.channels.isEmpty() && rx::hasPlace(r.def.trigger) && r.def.trigger != rx::Trigger::Command
-                && !r.def.channels.contains(ctx_.messageController.permissionsFrom(event.channelId))))
+                && !r.def.channels.contains(ctx_.channels.permissionsFrom(event.channelId))))
             return;
 
         // Inside a private thread its saver is not let into, nothing happens: what is said there is not theirs to act on.
-        if (event.channelId != 0 && !ctx_.messageController.letsIn(r.saver, event.channelId)) return;
+        if (event.channelId != 0 && !ctx_.channels.letsIn(r.saver, event.channelId)) return;
 
         QJsonObject args;
         bool skip = false;
@@ -494,7 +495,7 @@ namespace synapsys::controller {
             const QString channel = QString::number(channelId);
             QString sealed, sealedArgs;
             try {
-                NCCrypt crypt(ctx_.messageController.channelKey(channelId));
+                NCCrypt crypt(ctx_.messages.getChannelKey(channelId));
                 sealed = QString::fromStdString(crypt.msgEncrypt((media + text).toStdString()));
                 if (answer && !r.event.invocationArgs.isEmpty())
                     sealedArgs = QString::fromStdString(crypt.msgEncrypt(r.event.invocationArgs.toStdString()));
@@ -536,16 +537,16 @@ namespace synapsys::controller {
                     note("post", QJsonObject{ {"into", "new"} }, *shown);
                     return Flow::Go;
                 }
-                if (target == 0 || !ctx_.messageController.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
+                if (target == 0 || !ctx_.channels.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
 
                 // As the saver may write there now. A lock that keeps them out passes, like a time-out. A channel this
                 // reflex made is closed to everyone but its member: there the saver is judged by what they hold
                 // server-wide, which is what let them make it.
-                const bool own = target == r.made || ctx_.messageController.reflexOf(target) == r.id;
+                const bool own = target == r.made || ctx_.channels.reflexOf(target) == r.id;
                 const quint64 perms = own ? ctx_.roles.serverPermissions(r.saver) | ViewChannel
                                           : channelPermissions(ctx_, r.saver, QString::number(target));
                 if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
-                    if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(target)))
+                    if (ctx_.roles.lockedOut(r.saver, ctx_.channels.permissionsFrom(target)))
                         return fail(QStringLiteral("CHANNEL_LOCKED"), where);
                     QJsonObject args = where;
                     args["permission"] = permissionKey(SendMessages);
@@ -696,7 +697,7 @@ namespace synapsys::controller {
                 if (giving && step.seconds > 0) {
                     const MessageDatabase::ReflexWait wait{ generateSnowflake(), r.id, whom, step.role,
                                                             nowMs() + static_cast<qint64>(step.seconds) * 1000 };
-                    ctx_.messageController.addReflexWaitRecord(wait);
+                    ctx_.messages.addReflexWait(wait);
                     armWait(wait);
                 }
                 return Flow::Go;
@@ -751,17 +752,7 @@ namespace synapsys::controller {
                                         {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event);
-                row.v = 2;
-
-                // The place kept for it is given back when it cannot be written: nothing waits there.
-                try {
-                    ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting, row);
-                } catch (...) {
-                    std::unique_lock lock(mutex_);
-                    waiting_.remove(r.runId);
-                    throw;
-                }
-                armRun(r.runId, r.dueMs);
+                putByWaiting(std::move(row));
                 return Flow::Waited;
             }
 
@@ -840,6 +831,20 @@ namespace synapsys::controller {
 
     // --- Waits ---
 
+    void ReflexEngine::putByWaiting(MessageDatabase::ReflexRow row) {
+        row.v = 2;
+
+        // The place kept for it is given back when it cannot be written: nothing waits there.
+        try {
+            ctx_.messages.saveReflexRow(Rows::Waiting, row);
+        } catch (...) {
+            std::unique_lock lock(mutex_);
+            waiting_.remove(row.id);
+            throw;
+        }
+        armRun(row.id, row.at);
+    }
+
     void ReflexEngine::armRun(uint64_t runId, qint64 dueMs) {
         ctx_.services.scheduler.at(dueMs, QStringLiteral("reflex-run:") + QString::number(runId), [this, runId] {
             if (stopping_) return;
@@ -853,7 +858,7 @@ namespace synapsys::controller {
         // Every run waits while everything is paused: they are armed again when it all runs again.
         if (pausedAll_) return;
 
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         const auto row = store.reflexRow(Rows::Waiting, runId);
         // Carried on once: by its time or by an answer, whichever takes it from the waiting first.
         uint64_t reflex = 0;
@@ -950,6 +955,6 @@ namespace synapsys::controller {
         }
 
         saveRun(r.runId, r.id, r.startedMs, data);
-        ctx_.messageController.reflexStore().trimReflexRows(Rows::Runs, r.id, rx::kMaxHistory);
+        ctx_.messages.trimReflexRows(Rows::Runs, r.id, rx::kMaxHistory);
     }
 }

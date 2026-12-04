@@ -345,8 +345,8 @@ void ReflexHandler::handleEvents(ClientRequest& r) {
     const uint64_t channelId = r.named("channelId");
 
     // A calendar they see: another channel, or one hidden from them, is as good as none.
-    if (channelId == 0 || !ctx.messageController.channelExists(channelId) || ctx.messageController.parentOf(channelId) != 0
-        || ctx.messageController.channelType(channelId) != ChannelType::Calendar
+    if (channelId == 0 || !ctx.channels.channelExists(channelId) || ctx.channels.parentOf(channelId) != 0
+        || ctx.channels.channelType(channelId) != ChannelType::Calendar
         || !hasChannelPermission(ctx, r.userId, QString::number(channelId), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
@@ -362,7 +362,7 @@ void ReflexHandler::handleEvents(ClientRequest& r) {
     if (ids.isUndefined()) {
         // Those not over, the earliest first; one more than shown says there are more.
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        const auto found = ctx.messageController.eventsBetween(channelId, now, std::numeric_limits<qint64>::max() / 2,
+        const auto found = ctx.messages.eventsBetween(channelId, now, std::numeric_limits<qint64>::max() / 2,
                                                                reflex::kMaxEventChoices + 1);
         for (size_t i = 0; i < found.size() && i < static_cast<size_t>(reflex::kMaxEventChoices); ++i) listed.append(brief(found[i]));
         answer["more"] = found.size() > static_cast<size_t>(reflex::kMaxEventChoices);
@@ -372,7 +372,7 @@ void ReflexHandler::handleEvents(ClientRequest& r) {
 
         // Each is read once; one from another calendar is told no more than one that is gone.
         for (const quint64 id : *wanted) {
-            const auto record = ctx.messageController.event(id);
+            const auto record = ctx.messages.event(id);
             if (record && record->info.channelId == channelId) listed.append(brief(record->info));
             else missing.append(QString::number(id));
         }

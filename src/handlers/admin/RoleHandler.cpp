@@ -1,4 +1,5 @@
 #include "src/handlers/admin/RoleHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/base/Timers.h"
@@ -87,7 +88,7 @@ namespace {
 void RoleHandler::announceRoleChange(ServerContext& ctx) {
     ctx.messageController.broadcastToChannel(QJsonObject{ {"roles", ctx.roles.rolesJson()} }, MAGIC_ROLE_LIST, 0);
     // Visibility may have changed for anyone, so everyone's tree goes again.
-    ctx.messageController.broadcastChannelStructure();
+    ctx.channels.broadcastChannelStructure();
     if (ctx.presence) ctx.presence->refreshUserList();
 }
 
@@ -604,7 +605,7 @@ void RoleHandler::handleExpressionDelete(ClientRequest& r) {
     }
 
     // Reactions with it go with it; the messages that name it keep its name in its place.
-    if (removed.kind == ex::Kind::Emoji) ctx.messageController.removeReactionKey(ex::customReactionKey(removed.id));
+    if (removed.kind == ex::Kind::Emoji) ctx.messages.removeReactionKey(ex::customReactionKey(removed.id));
 
     recordAudit(ctx, actorId, AuditAction::ExpressionDelete, AuditTarget::None, 0,
                 { {"name", removed.name}, {"kind", ex::kindName(removed.kind)}, {"animated", removed.animated} });

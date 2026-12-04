@@ -1,4 +1,5 @@
 #include "src/handlers/admin/TemplateHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/admin/RoleHandler.h"
@@ -50,7 +51,7 @@ namespace {
 
     Structure structureOf(ServerContext& ctx) {
         Structure out;
-        for (const QJsonValue& v : ctx.messageController.returnChannelStructure()) {
+        for (const QJsonValue& v : ctx.channels.wholeTree()) {
             const QJsonObject category = v.toObject();
             out.categories.append(category["id"].toString().toULongLong());
             out.names.append(category["name"].toString());
@@ -111,7 +112,7 @@ namespace {
         if (categories > tmpl::kMaxServerCategories || channels > tmpl::kMaxServerChannels) return Misfit{ ErrorCode::TooManyChannels, {} };
 
         if (replace && !replaceAllowed) return Misfit{ ErrorCode::ReplaceNotAllowed, {} };
-        if (rules && !replace && ctx.messageController.rulesChannelId() != 0) return Misfit{ ErrorCode::RulesExists, {} };
+        if (rules && !replace && ctx.messages.rulesChannel() != 0) return Misfit{ ErrorCode::RulesExists, {} };
         return std::nullopt;
     }
 
@@ -179,7 +180,7 @@ void TemplateHandler::handleState(ClientRequest& r) {
     if (!ctx.roles.isOwner(r.userId)) return r.fail(ErrorCode::Forbidden);
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    r.ok({{"status", "success"}, {"replaceAllowed", !ctx.messageController.holdsChannelContent()}});
+    r.ok({{"status", "success"}, {"replaceAllowed", !ctx.messages.holdsChannelContent()}});
 }
 
 void TemplateHandler::handleImport(ClientRequest& r) {
@@ -201,7 +202,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
     // with the plan is said before that it came too soon.
     const Structure before = structureOf(ctx);
     const bool replace = plan.mode == tmpl::Mode::Replace;
-    if (const auto misfit = check(ctx, plan, before, !replace || !ctx.messageController.holdsChannelContent()))
+    if (const auto misfit = check(ctx, plan, before, !replace || !ctx.messages.holdsChannelContent()))
         return r.fail(misfit->code, misfit->named);
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -265,7 +266,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
     // nothing, and goes first to make room for the template's.
     const bool newRules = std::any_of(plan.channels.cbegin(), plan.channels.cend(),
                                       [](const tmpl::PlanChannel& c) { return c.type == ChannelType::Rules; });
-    const uint64_t oldRules = ctx.messageController.rulesChannelId();
+    const uint64_t oldRules = ctx.messages.rulesChannel();
     if (replace && newRules && oldRules != 0) {
         QHash<QString, uint64_t> unused;
         QString error;

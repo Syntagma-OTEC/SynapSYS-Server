@@ -4,6 +4,7 @@
  * @author SashexSRB
  */
 #include "src/reflexes/ReflexEngine.h"
+#include "src/channels/MessageController.h"
 #include "src/reflexes/ReflexRun.h"
 #include "src/reflexes/ReflexSchedule.h"
 #include "src/reflexes/ReflexSupport.h"
@@ -56,7 +57,7 @@ namespace synapsys::controller {
         MessageDatabase::ReflexRow row{ runId, reflex, at, sealRow(data, runId) };
         row.people = peopleOf(data.value("event").toObject());
         row.v = 2;
-        ctx_.messageController.reflexStore().saveReflexRow(Rows::Runs, row);
+        ctx_.messages.saveReflexRow(Rows::Runs, row);
     }
 
     // --- Tags of accounts, for the rows that name them ---
@@ -153,7 +154,7 @@ namespace synapsys::controller {
         // Each kind a batch at a time; a row that fails to be written again is not tried twice. Without the tag key
         // nothing is moved, and a row that does not open is left as it is: under the right data key it opens again.
         if (tagOf(1).isEmpty()) return;
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         constexpr int kBatch = 500;
         QSet<uint64_t> done;
         const auto batch = [&](Rows where) {
@@ -242,7 +243,7 @@ namespace synapsys::controller {
         // A channel the tester sees, and one the reflex listens in when it names any: nothing else gets named.
         event.channelId = pretend.value("channel").toString().toULongLong();
         if (event.channelId != 0
-            && (!ctx_.messageController.channelExists(event.channelId)
+            && (!ctx_.channels.channelExists(event.channelId)
                 || !hasPermission(channelPermissions(ctx_, actorId, QString::number(event.channelId)), ViewChannel)
                 || (!def->channels.isEmpty() && def->trigger != rx::Trigger::EventSoon && !def->channels.contains(event.channelId)))) {
             refused.error = QStringLiteral("CHANNEL_NOT_FOUND");
@@ -274,7 +275,7 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("post.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : rx::escapeValue(title), {}, {}, {}, {} });
             if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
             event.extra.insert(QStringLiteral("post.channel"), rx::Value{ event.channelId != 0
-                ? rx::escapeValue(ctx_.messageController.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
+                ? rx::escapeValue(ctx_.messages.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
         }
         if (rx::isListTrigger(def->trigger)) {
             // An item as the tester names it, in the list it listens to; nothing is moved by a test.
@@ -283,7 +284,7 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("item.column"), rx::Value{ def->triggerColumn.isEmpty() ? QStringLiteral("…") : def->triggerColumn, {}, {}, {}, {} });
             if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
             event.extra.insert(QStringLiteral("item.list"), rx::Value{ event.channelId != 0
-                ? rx::escapeValue(ctx_.messageController.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
+                ? rx::escapeValue(ctx_.messages.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
         }
         if (def->trigger == rx::Trigger::EventSoon) {
             const QString title = pretend.value("text").toString().simplified().left(150);
@@ -326,7 +327,7 @@ namespace synapsys::controller {
 
     QJsonArray ReflexEngine::history(uint64_t id) const {
         QJsonArray out;
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
             QJsonObject run = openRun(row);
             run.remove("event");
             run["id"] = QString::number(row.id);
@@ -355,7 +356,7 @@ namespace synapsys::controller {
     }
 
     QString ReflexEngine::runAgain(uint64_t actorId, uint64_t id, uint64_t runId) {
-        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Runs, runId);
+        const auto row = ctx_.messages.reflexRow(Rows::Runs, runId);
         if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
         const Event event = Event::fromJson(openRun(*row).value("event").toObject());
 
@@ -434,7 +435,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::addVersion(uint64_t id, uint64_t saver, const QJsonObject& definition, bool enabled, const QJsonArray& changes) {
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         const auto last = store.reflexRows(Rows::Versions, id, 1);
         const int n = last.empty() ? 1 : openRow(last.front().data, last.front().id).value("n").toInt() + 1;
 
@@ -463,7 +464,7 @@ namespace synapsys::controller {
             for (const char* nested : { "steps", "then", "else", "buttons" }) collect(o.value(QLatin1String(nested)));
         };
 
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions))
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Versions, id, rx::kMaxVersions))
             collect(openRow(row.data, row.id).value("definition").toObject().value("steps"));
         held.remove(QString());
         ctx_.messageController.attachments().setHeldByReflex(id, held);
@@ -472,7 +473,7 @@ namespace synapsys::controller {
     QJsonArray ReflexEngine::versions(uint64_t id) const {
         QJsonArray out;
         bool current = true;
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
             QJsonObject v = openRow(row.data, row.id);
             v.remove("definition");
             v["at"] = static_cast<double>(row.at);
@@ -484,7 +485,7 @@ namespace synapsys::controller {
     }
 
     std::optional<QJsonObject> ReflexEngine::version(uint64_t id, int n) const {
-        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
             const QJsonObject v = openRow(row.data, row.id);
             if (v.value("n").toInt() == n) return QJsonObject{ {"definition", v.value("definition")}, {"enabled", v.value("enabled")} };
         }
@@ -509,7 +510,7 @@ namespace synapsys::controller {
     // --- Saved values ---
 
     void ReflexEngine::loadValues() {
-        auto& store = ctx_.messageController.reflexStore();
+        auto& store = ctx_.messages;
         for (const MessageDatabase::ReflexRow& row : store.reflexRows(Rows::Values)) {
             const QJsonObject o = QJsonDocument::fromJson(row.data.toUtf8()).object();
             rx::SavedValue v{ o.value("key").toString(), o.value("number").toBool(true), o.value("perMember").toBool(true),
@@ -537,7 +538,7 @@ namespace synapsys::controller {
 
         // From now on every change is written as it is made: numbers clear, lines sealed.
         values_.setPersist([this](uint64_t value, uint64_t member, const reflexes::ValueStore::Entry* e) {
-            auto& rows = ctx_.messageController.reflexStore();
+            auto& rows = ctx_.messages;
             const uint64_t rowId = entryRowId(value, member);
             if (!e) {
                 rows.removeReflexRow(Rows::ValueEntries, rowId);
@@ -564,7 +565,7 @@ namespace synapsys::controller {
         startGuarded(pool_, "daily purge", [this] {
             if (stopping_) return;
             values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
-            ctx_.messageController.reflexStore().removeReflexPostsWithoutMessage();
+            ctx_.messages.removeReflexPostsWithoutMessage();
         });
     }
 
@@ -673,7 +674,7 @@ namespace synapsys::controller {
         }
         const QJsonObject kept{ {"key", v.key}, {"number", v.number}, {"perMember", v.perMember},
                                 {"min", static_cast<double>(v.min)}, {"max", static_cast<double>(v.max)}, {"start", static_cast<double>(v.start)} };
-        ctx_.messageController.reflexStore().saveReflexRow(Rows::Values, MessageDatabase::ReflexRow{
+        ctx_.messages.saveReflexRow(Rows::Values, MessageDatabase::ReflexRow{
             id, 0, madeMs, QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact)) });
 
         recordAudit(ctx_, actorId, created ? AuditAction::ReflexValueCreate : AuditAction::ReflexValueUpdate, AuditTarget::None, 0,
@@ -702,7 +703,7 @@ namespace synapsys::controller {
             std::lock_guard lock(postDefsMutex_);
             postDefs_.clear();
         }
-        ctx_.messageController.reflexStore().removeReflexRow(Rows::Values, id);
+        ctx_.messages.removeReflexRow(Rows::Values, id);
         recordAudit(ctx_, actorId, AuditAction::ReflexValueDelete, AuditTarget::None, 0, QJsonObject{ {"value", d->value.key} });
         result.id = id;
         return result;

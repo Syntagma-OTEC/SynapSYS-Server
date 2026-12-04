@@ -1,4 +1,5 @@
 #include "src/handlers/channels/RulesHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
@@ -25,21 +26,21 @@ void RulesHandler::handleGet(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const auto state = ctx.messageController.rulesState();
+    const auto state = ctx.channels.rulesState();
 
     // No rules channel, or one this account cannot see: no rules for it.
     if (state.channel == 0 || !hasChannelPermission(ctx, r.userId, QString::number(state.channel), ViewChannel))
         return r.fail(ErrorCode::NoRules);
 
-    const auto rules = ctx.messageController.rules();
+    const auto rules = ctx.messages.rules();
     QJsonObject answer{
         {"status", "success"},
         {"channelId", QString::number(state.channel)},
         {"version", state.version},
         {"requiredVersion", state.required},
-        {"agreedVersion", ctx.messageController.agreedVersion(r.userId)},
-        {"mustAgree", ctx.messageController.mustAgreeToRules(r.userId)},
-        {"agreed", ctx.messageController.agreedCount()},
+        {"agreedVersion", ctx.channels.agreedVersion(r.userId)},
+        {"mustAgree", ctx.channels.mustAgreeToRules(r.userId)},
+        {"agreed", ctx.channels.agreedCount()},
     };
 
     if (rules && rules->channelId == state.channel) {
@@ -64,22 +65,22 @@ void RulesHandler::handleSave(ClientRequest& r) {
         || content.size() > rules::kMaxContentChars || content.toUcs4().size() < 3)
         return r.fail(ErrorCode::InvalidFormat);
 
-    const auto state = ctx.messageController.rulesState();
+    const auto state = ctx.channels.rulesState();
     const quint64 perms = channelPermissions(ctx, r.userId, QString::number(channel));
     if (state.channel != channel || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
     const bool reagree = r.body["reagree"].toBool();
-    const auto saved = ctx.messageController.saveRules(channel, content, r.userId, reagree);
+    const auto saved = ctx.channels.saveRules(channel, content, r.userId, reagree);
     r.ok({{"status", "success"}, {"version", saved.version}});
 
     recordAudit(ctx, r.userId, AuditAction::ChannelRules, AuditTarget::Channel, channel,
-                { {"name", ctx.messageController.itemName(channel, false)}, {"version", saved.version}, {"reagree", reagree} });
+                { {"name", ctx.messages.itemName(channel, false)}, {"version", saved.version}, {"reagree", reagree} });
 
     ctx.messageController.broadcastRulesUpdate();
 
     // Everyone who has not agreed to this version writes nowhere now.
-    if (reagree) ctx.messageController.broadcastChannelStructure();
+    if (reagree) ctx.channels.broadcastChannelStructure();
 }
 
 void RulesHandler::handleAgree(ClientRequest& r) {
@@ -87,7 +88,7 @@ void RulesHandler::handleAgree(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    const auto state = ctx.messageController.rulesState();
+    const auto state = ctx.channels.rulesState();
     if (state.channel == 0 || state.version == 0
         || !hasChannelPermission(ctx, r.userId, QString::number(state.channel), ViewChannel))
         return r.fail(ErrorCode::NoRules);
@@ -95,8 +96,8 @@ void RulesHandler::handleAgree(ClientRequest& r) {
     // To what is there now, which the asker has in front of them; not to a version gone by.
     if (!r.body["version"].isDouble() || r.body["version"].toInt(-1) != state.version) return r.fail(ErrorCode::RulesChanged);
 
-    const bool wasHeld = ctx.messageController.mustAgreeToRules(r.userId);
-    ctx.messageController.agreeToRules(r.userId, state.version);
+    const bool wasHeld = ctx.channels.mustAgreeToRules(r.userId);
+    ctx.channels.agreeToRules(r.userId, state.version);
     r.ok({{"status", "success"}, {"version", state.version}});
 
     // What they may do now, in every session they have.
@@ -111,14 +112,14 @@ void RulesHandler::handleArchive(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    if (!ctx.messageController.channelOfType(channel, ChannelType::Announcements)
+    if (!ctx.channels.channelOfType(channel, ChannelType::Announcements)
         || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
     // Who may post here.
     const QJsonArray posters = rolesAllowedIn(ctx, channel, CreateAnnouncements);
     r.ok({
-        {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messageController.postArchive(channel)},
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messages.postArchive(channel)},
         {"posters", posters}
     });
 }

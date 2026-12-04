@@ -1,4 +1,5 @@
 #include "src/handlers/channels/PostScheduleHandler.h"
+#include "src/channels/MessageController.h"
 
 #include "src/handlers/chat/AttachmentHandler.h"
 #include "src/handlers/base/HandlerSupport.h"
@@ -41,9 +42,9 @@ namespace {
 
     /** @return Why @p userId may not post in @p channel now; empty when they may. */
     QString postRefusal(ServerContext& ctx, uint64_t userId, uint64_t channel) {
-        const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+        const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
         if (!hasPermission(perms, ViewChannel)) return text(ErrorCode::ChannelNotFound);
-        if (ctx.messageController.mustAgreeToRules(userId)) return text(ErrorCode::RulesNotAgreed);
+        if (ctx.channels.mustAgreeToRules(userId)) return text(ErrorCode::RulesNotAgreed);
         if (const QString refused = interactionRefusal(ctx, userId, QString::number(channel)); !refused.isEmpty()) return refused;
         if (!hasPermission(perms, CreateAnnouncements)) return text(ErrorCode::Forbidden);
         return {};
@@ -82,12 +83,12 @@ namespace {
 
     /** @brief Sends one waiting post, as its author, if they still may; tells them when it could not go. */
     void publish(ServerContext& ctx, uint64_t id) {
-        const auto post = ctx.messageController.scheduledPost(id);
+        const auto post = ctx.messages.scheduledPost(id);
         if (!post) return;
 
         // Gone from the waiting ones first: a restart halfway sends it once, not twice. Taken only if it was still
         // there: one cancelled meanwhile, or sent by another run, is not sent again.
-        if (!ctx.messageController.removeScheduledPost(id)) return;
+        if (!ctx.messages.removeScheduledPost(id)) return;
         const uint64_t channel = post->channelId;
         const auto failed = [&](const QString& reason) {
             ctx.messageController.attachments().removeForMessages({ id });
@@ -118,7 +119,7 @@ namespace {
 
         uint64_t made = 0;
         if (!ctx.messageController.publishPost(msg, id, &made)) { failed(text(ErrorCode::ActionFailed)); return; }
-        if (post->confirm) ctx.messageController.createPostAck(made, channel, post->authorId);
+        if (post->confirm) ctx.messages.createPostAck(made, channel, post->authorId);
         ctx.messageController.announceScheduled(channel);
         if (ctx.reflexes) ctx.reflexes->postPublished(post->authorId, channel, made, post->content);
     }
@@ -130,7 +131,7 @@ namespace {
 }
 
 void scheduleWaitingPosts(ServerContext& ctx) {
-    for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(0)) scheduleOne(ctx, post);
+    for (const posts::ScheduledPost& post : ctx.messages.scheduledPosts(0)) scheduleOne(ctx, post);
 }
 
 void PostScheduleHandler::handleSchedule(ClientRequest& r) {
@@ -161,7 +162,7 @@ void PostScheduleHandler::handleSchedule(ClientRequest& r) {
     uint64_t groupId = idFrom(r.body["groupId"]);
     std::vector<posts::ScheduledPost> before;
     if (r.body.contains("groupId")) {
-        before = groupId != 0 ? ctx.messageController.scheduledGroup(groupId) : before;
+        before = groupId != 0 ? ctx.messages.scheduledGroup(groupId) : before;
         if (before.empty()) return r.fail(ErrorCode::ScheduleNotFound);
         if (before.front().authorId != r.userId) return r.fail(ErrorCode::Forbidden);
         QSet<uint64_t> had;
@@ -180,8 +181,8 @@ void PostScheduleHandler::handleSchedule(ClientRequest& r) {
 
     // So many in a channel, and so many of them one author's: one announcer cannot take every place.
     for (const Copy& c : copies) {
-        if (ctx.messageController.scheduledCount(c.channel, groupId) >= posts::kMaxScheduledPerChannel
-            || ctx.messageController.scheduledCount(c.channel, groupId, r.userId) >= kMaxScheduledPerAuthor)
+        if (ctx.messages.scheduledCount(c.channel, groupId) >= posts::kMaxScheduledPerChannel
+            || ctx.messages.scheduledCount(c.channel, groupId, r.userId) >= kMaxScheduledPerAuthor)
             return r.fail(ErrorCode::ScheduleLimit);
     }
 
@@ -210,14 +211,14 @@ void PostScheduleHandler::handleSchedule(ClientRequest& r) {
             post.id = generateSnowflake();
             if (!ctx.messageController.attachments().bindToMessage(QVector<QString>(c.attachments.begin(), c.attachments.end()), r.userId, post.id)) {
                 for (const auto& k : kept) {
-                    ctx.messageController.removeScheduledPost(k.id);
+                    ctx.messages.removeScheduledPost(k.id);
                     ctx.messageController.attachments().removeForMessages({ k.id });
                 }
                 return r.fail(ErrorCode::AttachmentInvalid);
             }
         }
         // A change lands only on a post still waiting; one sent or cancelled meanwhile is not made again.
-        if (!ctx.messageController.saveScheduledPost(post, old != before.end())) return r.fail(ErrorCode::ScheduleNotFound);
+        if (!ctx.messages.saveScheduledPost(post, old != before.end())) return r.fail(ErrorCode::ScheduleNotFound);
         kept.push_back(post);
     }
     for (const auto& post : kept) {
@@ -236,13 +237,13 @@ void PostScheduleHandler::handleScheduled(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const quint64 perms = ctx.messageController.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
 
     // Every copy of one, for its author to change: each sealed under its own channel's key.
     if (r.body.contains("groupId")) {
         const uint64_t groupId = idFrom(r.body["groupId"]);
-        const auto group = groupId != 0 ? ctx.messageController.scheduledGroup(groupId) : std::vector<posts::ScheduledPost>();
+        const auto group = groupId != 0 ? ctx.messages.scheduledGroup(groupId) : std::vector<posts::ScheduledPost>();
         const bool here = std::any_of(group.begin(), group.end(), [channel](const auto& p) { return p.channelId == channel; });
         if (!here || group.front().authorId != r.userId) return r.fail(ErrorCode::ScheduleNotFound);
         QJsonArray copies;
@@ -256,12 +257,12 @@ void PostScheduleHandler::handleScheduled(ClientRequest& r) {
     // Its own, or every one for whoever manages posts here; each with where its copies go.
     const bool manager = hasPermission(perms, ManageAnnouncements);
     QJsonArray out;
-    for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(channel)) {
+    for (const posts::ScheduledPost& post : ctx.messages.scheduledPosts(channel)) {
         if (post.authorId != r.userId && !manager) continue;
         QJsonArray copies;
         // Only the channels they see: the ids of private ones are not theirs to learn.
-        for (const auto& other : ctx.messageController.scheduledGroup(post.groupId))
-            if (ctx.messageController.canView(r.userId, other.channelId)) copies.append(QString::number(other.channelId));
+        for (const auto& other : ctx.messages.scheduledGroup(post.groupId))
+            if (ctx.channels.canView(r.userId, other.channelId)) copies.append(QString::number(other.channelId));
         QJsonObject o = post.toJson();
         o["channels"] = copies;
         out.append(o);
@@ -280,12 +281,12 @@ void PostScheduleHandler::handleCancel(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
     // Its author; or whoever manages posts in every channel it goes to, over an author they outrank.
-    const auto group = ctx.messageController.scheduledGroup(groupId);
+    const auto group = ctx.messages.scheduledGroup(groupId);
     if (group.empty()) return r.fail(ErrorCode::ScheduleNotFound);
     const uint64_t author = group.front().authorId;
     bool sees = true, manages = mayModerateAuthor(ctx, r.userId, author);
     for (const auto& post : group) {
-        const quint64 perms = ctx.messageController.channelOfType(post.channelId, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(post.channelId)) : 0;
+        const quint64 perms = ctx.channels.channelOfType(post.channelId, ChannelType::Announcements) ? channelPermissions(ctx, r.userId, QString::number(post.channelId)) : 0;
         sees = sees && hasPermission(perms, ViewChannel);
         manages = manages && hasPermission(perms, ManageAnnouncements);
     }
@@ -299,6 +300,6 @@ void PostScheduleHandler::handleCancel(ClientRequest& r) {
     r.ok({{"status", "success"}, {"groupId", QString::number(groupId)}});
     if (author != r.userId)
         recordAudit(ctx, r.userId, AuditAction::MessagePostScheduleCancel, AuditTarget::Channel, group.front().channelId,
-                    { {"name", ctx.messageController.itemName(group.front().channelId, false)}, {"copies", static_cast<int>(group.size())} });
+                    { {"name", ctx.messages.itemName(group.front().channelId, false)}, {"copies", static_cast<int>(group.size())} });
 }
 }
