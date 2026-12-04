@@ -20,6 +20,7 @@
 #pragma once
 
 #include "src/rules/SyncRules.h"
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QByteArray>
@@ -113,9 +114,9 @@ namespace synapsys::controller::sync {
      * Holds nothing of its own: any number of them may run at once, each
      * borrowing a pooled connection per request.
      */
-    class SyncStore {
+    class SyncStore : services::SqlStore {
     public:
-        explicit SyncStore(UserDatabase& db) : db_(db) {}
+        explicit SyncStore(UserDatabase& db) : SqlStore(db.pool(), kLogPrefix) {}
 
         /**
          * @brief Stores what of an append may be stored, in order, and makes room by letting go of the oldest pins.
@@ -161,7 +162,7 @@ namespace synapsys::controller::sync {
         int settleLapsedLeases(qint64 nowMs, int limit);
 
     private:
-        UserDatabase& db_;
+        static constexpr const char* kLogPrefix = "sync log:";
     };
 
 }

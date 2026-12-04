@@ -36,6 +36,7 @@
 #pragma once
 
 #include "src/security/integrity/KeyLogMath.h"
+#include "src/store/sql/SqlStore.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -63,7 +64,7 @@ namespace synapsys::services {
     class UserDatabase;
 
     /** @brief The log's state, its appends, its signed heads and its proofs. */
-    class KeyLog {
+    class KeyLog : SqlStore {
     public:
         /** @brief Gap between two signed heads while appends come in. */
         static constexpr int kHeadEveryMs = 1000;
@@ -220,7 +221,6 @@ namespace synapsys::services {
 
         void signerLoop();
 
-        UserDatabase& db_;
         const network::ServerIdentity& identity_;
 
         std::mutex writerMutex_;         ///< The one writer; frontier_, reload_. Taken after a DB connection, never before.

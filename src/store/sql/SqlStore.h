@@ -5,30 +5,13 @@
  */
 #pragma once
 
-#include "src/store/sql/ConnectionPool.h"
-
-#include <QDebug>
-#include <QSqlError>
-#include <QSqlQuery>
-#include <QVariant>
+#include "src/store/sql/Transaction.h"
 
 #include <exception>
 
 namespace synapsys::services {
 
-    namespace sql {
-        /** @return @p v as a bind value. */
-        inline QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
-
-        /** @brief Runs @p q; when it fails, logs "<log> <what> failed:" with the error. */
-        inline bool exec(QSqlQuery& q, const char* log, const char* what) {
-            if (q.exec()) return true;
-            qWarning() << log << what << "failed:" << q.lastError().text();
-            return false;
-        }
-    }
-
-    /** @brief A store on the pool; its calls never throw and log under one prefix. */
+    /** @brief A store on the pool, logging under one prefix; inTransaction() and reading() never throw. */
     class SqlStore {
     protected:
         /** @param reportFailedBody Also logs "<what> failed" when a transaction's body says no. */
@@ -39,18 +22,10 @@ namespace synapsys::services {
         template <typename Body>
         bool inTransaction(const char* what, Body body) {
             try {
-                auto guard = pool_.acquire();
-                QSqlDatabase& db = guard.db();
-                if (!db.transaction()) {
-                    qWarning() << log_ << what << "- no transaction:" << db.lastError().text();
-                    return false;
-                }
-                if (!body(db) || !db.commit()) {
-                    db.rollback();
-                    if (reportFailedBody_) qWarning() << log_ << what << "failed";
-                    return false;
-                }
-                return true;
+                Transaction t(pool_, log_, what);
+                if (t && body(t.db()) && t.commit()) return true;
+                if (t && reportFailedBody_) qWarning() << log_ << what << "failed";
+                return false;
             } catch (const std::exception& e) {
                 qWarning() << log_ << what << "failed:" << e.what();
                 return false;
@@ -70,6 +45,21 @@ namespace synapsys::services {
         }
 
         bool exec(QSqlQuery& q, const char* what) const { return sql::exec(q, log_, what); }
+
+        /** @brief Reads @p table's sealed columns, @p rest after the FROM, for a store's start. @throws std::runtime_error */
+        void selectAll(QSqlQuery& q, const QString& table, const QString& rest = {}) const;
+
+        /** @brief Prepares @p text, binds @p binds and runs it, logged as exec() is. */
+        bool run(QSqlQuery& q, const QString& text, const QVariantMap& binds, const char* what) const {
+            return sql::run(q, text, binds, log_, what);
+        }
+
+        /** @brief A transaction on its own connection. @throws PoolTimeout when none comes free. */
+        Transaction transaction(const char* what) { return Transaction(pool_, log_, what); }
+        /** @brief A transaction on @p db, a connection the store already holds. */
+        Transaction transaction(QSqlDatabase& db, const char* what) { return Transaction(db, log_, what); }
+        /** @brief A borrowed connection, outside any transaction. @throws PoolTimeout when none comes free. */
+        ConnectionPool::ConnectionGuard acquire() { return pool_.acquire(); }
 
     private:
         ConnectionPool& pool_;

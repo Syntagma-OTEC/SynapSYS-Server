@@ -27,7 +27,7 @@ namespace {
     /** @brief Most rows named in one IN list. */
     constexpr int kBatch = 500;
 
-    QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
+    using services::sql::u64;
 
     /** @brief Text, or NULL for none. */
     QVariant textOrNull(const QString& s) { return s.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(s); }
@@ -62,11 +62,7 @@ namespace {
 
     /** @brief Runs @p sql with @p binds; false, logged, on an error. */
     bool run(QSqlQuery& q, const QString& sql, const QVariantMap& binds, const char* what) {
-        q.prepare(sql);
-        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) q.bindValue(it.key(), it.value());
-        if (q.exec()) return true;
-        qWarning() << "sync log:" << what << "failed:" << q.lastError().text();
-        return false;
+        return services::sql::run(q, sql, binds, "sync log:", what);
     }
 
     /** @brief The account's state row, as read and locked. */
@@ -90,34 +86,6 @@ namespace {
         st->compactionBytes = r.value("compaction_bytes").toLongLong();
         return st->nextSeq >= 1;
     }
-
-    /** @brief One request's transaction on a borrowed connection, rolled back unless committed. */
-    class Tx {
-    public:
-        Tx(UserDatabase& users, const char* what) : guard_(users.acquire()), what_(what) {
-            open_ = guard_.db().transaction();
-            if (!open_) qWarning() << "sync log:" << what_ << "could not start a transaction:" << guard_.db().lastError().text();
-        }
-        Tx(const Tx&) = delete;
-        Tx& operator=(const Tx&) = delete;
-
-        bool open() const { return open_; }
-        QSqlDatabase& db() { return guard_.db(); }
-
-        bool commit() {
-            if (!open_) return false;
-            open_ = false;
-            if (guard_.db().commit()) return true;
-            qWarning() << "sync log:" << what_ << "commit failed:" << guard_.db().lastError().text();
-            guard_.db().rollback();
-            return false;
-        }
-
-    private:
-        UserDatabase::ConnectionGuard guard_;
-        const char* what_;
-        bool open_ = false;
-    };
 
     /**
      * @brief Locks the account's state row, making it on the account's first write; every write starts here.
@@ -298,8 +266,8 @@ namespace {
 
 AppendResult SyncStore::append(uint64_t userId, const QString& deviceId, const QVector<StoreEntry>& entries, qint64 cap, qint64 nowMs) {
     AppendResult out;
-    Tx tx(db_, "append");
-    if (!tx.open()) return out;
+    auto tx = transaction("append");
+    if (!tx) return out;
     QSqlDatabase& db = tx.db();
 
     State st;
@@ -450,7 +418,7 @@ AppendResult SyncStore::append(uint64_t userId, const QString& deviceId, const Q
 
 ReadResult SyncStore::read(uint64_t userId, qint64 afterSeq, int maxEntries) {
     ReadResult out;
-    auto guard = db_.acquire();
+    auto guard = acquire();
     QSqlDatabase& db = guard.db();
     const QVariantMap byUser{ { QStringLiteral(":user_id"), u64(userId) } };
 
@@ -532,8 +500,8 @@ ReadResult SyncStore::read(uint64_t userId, qint64 afterSeq, int maxEntries) {
 
 BeginResult SyncStore::begin(uint64_t userId, const QString& deviceId, qint64 nowMs) {
     BeginResult out;
-    Tx tx(db_, "compaction start");
-    if (!tx.open()) return out;
+    auto tx = transaction("compaction start");
+    if (!tx) return out;
     QSqlDatabase& db = tx.db();
 
     State st;
@@ -563,8 +531,8 @@ BeginResult SyncStore::begin(uint64_t userId, const QString& deviceId, qint64 no
 
 CommitResult SyncStore::commit(uint64_t userId, const QString& deviceId, const Commit& commit, qint64 nowMs) {
     CommitResult out;
-    Tx tx(db_, "compaction commit");
-    if (!tx.open()) return out;
+    auto tx = transaction("compaction commit");
+    if (!tx) return out;
     QSqlDatabase& db = tx.db();
     const QVariantMap byUser{ { QStringLiteral(":user_id"), u64(userId) } };
 
@@ -601,8 +569,7 @@ CommitResult SyncStore::commit(uint64_t userId, const QString& deviceId, const C
     upto.insert(QStringLiteral(":upto"), u64(static_cast<quint64>(commit.uptoSeq)));
     if (!rowseal::deleteRows(db, kLog, QStringLiteral("user_id = :user_id AND seq <= :upto"), upto, &out.deleted)) return out;
 
-    // The pages count from now on, readable by every device, under fresh numbers past the log's end:
-    // a reader whose cursor went past the numbers they were uploaded under still reaches them.
+    // The pages count from now on under fresh numbers past the log's end, so a cursor past their upload numbers still finds them.
     const qint64 shift = pageShift(commit.pageSeqs, st.nextSeq);
     for (qsizetype from = 0; from < commit.pageSeqs.size(); from += kBatch) {
         const QVector<qint64> batch = commit.pageSeqs.mid(from, kBatch);
@@ -648,8 +615,8 @@ CommitResult SyncStore::commit(uint64_t userId, const QString& deviceId, const C
 
 SwitchResult SyncStore::setEnabled(uint64_t userId, bool enabled, qint64 nowMs) {
     SwitchResult out;
-    Tx tx(db_, "history switch");
-    if (!tx.open()) return out;
+    auto tx = transaction("history switch");
+    if (!tx) return out;
     QSqlDatabase& db = tx.db();
     const QVariantMap byUser{ { QStringLiteral(":user_id"), u64(userId) } };
 
@@ -678,7 +645,7 @@ std::optional<QSet<QString>> SyncStore::heldPins(uint64_t userId, const QStringL
     QSet<QString> held;
     if (ids.isEmpty()) return held;
 
-    auto guard = db_.acquire();
+    auto guard = acquire();
     if (!pinsAmong(guard.db(), userId, ids, &held)) return std::nullopt;
     return held;
 }
@@ -687,7 +654,7 @@ int SyncStore::settleLapsedLeases(qint64 nowMs, int limit) {
     // The accounts whose compaction lapsed, read without a lock; each is settled under its own.
     QList<quint64> users;
     {
-        auto guard = db_.acquire();
+        auto guard = acquire();
         QSqlQuery q(guard.db());
         if (!run(q, QStringLiteral(R"SQL(
                 SELECT user_id FROM sync_log_state
@@ -701,8 +668,8 @@ int SyncStore::settleLapsedLeases(qint64 nowMs, int limit) {
 
     int settled = 0;
     for (const quint64 userId : users) {
-        Tx tx(db_, "settling a lapsed compaction");
-        if (!tx.open()) continue;
+        auto tx = transaction("settling a lapsed compaction");
+        if (!tx) continue;
 
         // Asked again under the lock: the device may have committed or begun again meanwhile.
         State st;

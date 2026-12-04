@@ -13,6 +13,7 @@
 #pragma once
 
 #include "src/model/Media.h"
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QHash>
@@ -27,7 +28,7 @@
 namespace synapsys::services {
 
     /** @brief The media channels' albums. Thread-safe. */
-    class MediaAlbums {
+    class MediaAlbums : SqlStore {
     public:
         /** @brief One item in an album: what it is, by the message's target. */
         struct Entry {
@@ -98,7 +99,6 @@ namespace synapsys::services {
         /** @brief Writes an album's row and its items and seals them again; the caller has a transaction open. */
         bool write(QSqlDatabase& db, const Album& album, bool fresh);
 
-        UserDatabase& db_;
         mutable std::shared_mutex mutex_;
         QHash<uint64_t, Album> albums_;
         QHash<uint64_t, QVector<uint64_t>> byItem_;   ///< Item id to the albums holding it.

@@ -12,6 +12,7 @@
 #pragma once
 
 #include "src/model/RoleMenu.h"
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QHash>
@@ -25,7 +26,7 @@
 namespace synapsys::services {
 
     /** @brief The Roles channels' pages. Thread-safe. */
-    class RoleMenus {
+    class RoleMenus : SqlStore {
     public:
         /** @brief Loads every page; throws std::runtime_error when the tables cannot be read. */
         explicit RoleMenus(UserDatabase& db);
@@ -45,7 +46,6 @@ namespace synapsys::services {
     private:
         void load();
 
-        UserDatabase& db_;
         std::mutex writeMutex_;            ///< One save or removal at a time, held across the database work.
         mutable std::shared_mutex mutex_;  ///< Guards menus_ alone, and only for the instant it is read or changed.
         QHash<uint64_t, model::RoleMenu> menus_;

@@ -5,21 +5,19 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QSet>
-#include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
 
 #include <algorithm>
 #include <mutex>
 #include <unordered_set>
-#include <stdexcept>
 
 namespace synapsys::services {
 
 namespace media = model::media;
 
 namespace {
-    QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
+    using sql::u64;
 
     int kindNumber(media::Kind k) {
         switch (k) {
@@ -39,30 +37,19 @@ namespace {
             default: return media::Kind::Picture;
         }
     }
-
-    bool run(QSqlQuery& q, const QString& sql, const QVector<std::pair<const char*, QVariant>>& binds) {
-        q.prepare(sql);
-        for (const auto& [name, value] : binds) q.bindValue(QString::fromLatin1(name), value);
-        if (q.exec()) return true;
-        qWarning() << "MediaAlbums: write failed:" << q.lastError().text();
-        return false;
-    }
 }
 
-MediaAlbums::MediaAlbums(UserDatabase& db) : db_(db) {
+MediaAlbums::MediaAlbums(UserDatabase& db) : SqlStore(db.pool(), "MediaAlbums:") {
     load();
 }
 
 void MediaAlbums::load() {
     QHash<uint64_t, Album> albums;
-    auto guard = db_.acquire();
+    auto guard = acquire();
     QSqlQuery q(guard.db());
 
-    // A row without the server's seal is left out: an album whose own row
-    // fails is gone with its items, and an item that fails is missing from it.
-    // cover_blob is sealed too: it names the stored file a new cover deletes.
-    if (!q.exec(QStringLiteral("SELECT %1 FROM media_albums").arg(rowseal::selectList(QStringLiteral("media_albums")))))
-        throw std::runtime_error("MediaAlbums: cannot read media_albums: " + q.lastError().text().toStdString());
+    // Unsealed rows are left out (a failed album goes with its items); cover_blob is sealed, as a new cover deletes its file.
+    selectAll(q, QStringLiteral("media_albums"));
     while (q.next()) {
         if (!rowseal::verify(QStringLiteral("media_albums"), q.record())) continue;
         Album a;
@@ -77,9 +64,7 @@ void MediaAlbums::load() {
         albums.insert(a.id, a);
     }
 
-    if (!q.exec(QStringLiteral("SELECT %1 FROM media_album_items ORDER BY album_id, position")
-                    .arg(rowseal::selectList(QStringLiteral("media_album_items")))))
-        throw std::runtime_error("MediaAlbums: cannot read media_album_items: " + q.lastError().text().toStdString());
+    selectAll(q, QStringLiteral("media_album_items"), QStringLiteral("ORDER BY album_id, position"));
     while (q.next()) {
         if (!rowseal::verify(QStringLiteral("media_album_items"), q.record())) continue;
         auto it = albums.find(q.value("album_id").toULongLong());
@@ -166,11 +151,11 @@ bool MediaAlbums::write(QSqlDatabase& db, const Album& album, bool fresh) {
     bool ok = fresh || run(q, QStringLiteral("UPDATE media_albums SET name = :n, cover_item = :c, cover_picture = :p, cover_blob = :b, "
                                              "updated_at = :u WHERE album_id = :a"),
                            { { ":n", album.name }, { ":c", u64(album.coverId) }, { ":p", notNull(album.coverPicture) }, { ":b", notNull(album.coverBlob) },
-                             { ":u", album.updatedAt }, { ":a", u64(album.id) } });
+                             { ":u", album.updatedAt }, { ":a", u64(album.id) } }, "write");
     ok = ok && rowseal::deleteRows(db, QStringLiteral("media_album_items"), QStringLiteral("album_id = :a"), byAlbum);
     for (int i = 0; ok && i < album.items.size(); ++i)
         ok = run(q, QStringLiteral("INSERT INTO media_album_items (album_id, item_id, position, kind) VALUES (:a, :i, :p, :k)"),
-                 { { ":a", u64(album.id) }, { ":i", u64(album.items.at(i).itemId) }, { ":p", i }, { ":k", kindNumber(album.items.at(i).kind) } });
+                 { { ":a", u64(album.id) }, { ":i", u64(album.items.at(i).itemId) }, { ":p", i }, { ":k", kindNumber(album.items.at(i).kind) } }, "write");
 
     // The album and its items are sealed in the caller's transaction, the fresh row from create() with them.
     return ok && (fresh ? rowseal::reseal(db, QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), byAlbum) : hold.reseal(db))
@@ -196,19 +181,14 @@ QString MediaAlbums::create(uint64_t channelId, const QString& name, uint64_t ma
     album.updatedAt = QDateTime::currentMSecsSinceEpoch();
     album.items = items;
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        auto t = transaction("making an album");
+        if (!t) return QStringLiteral("SERVER_ERROR");
 
-        QSqlQuery q(db);
+        QSqlQuery q(t.db());
         bool ok = run(q, QStringLiteral("INSERT INTO media_albums (channel_id, name, maker_id, cover_item, updated_at) VALUES (:ch, :n, :m, 0, :u)"),
-                      { { ":ch", u64(channelId) }, { ":n", name }, { ":m", u64(makerId) }, { ":u", album.updatedAt } });
+                      { { ":ch", u64(channelId) }, { ":n", name }, { ":m", u64(makerId) }, { ":u", album.updatedAt } }, "write");
         if (ok) album.id = q.lastInsertId().toULongLong();
-        ok = ok && album.id != 0 && write(db, album, true);
-        if (!ok || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        if (!ok || album.id == 0 || !write(t.db(), album, true) || !t.commit()) return QStringLiteral("SERVER_ERROR");
     }
     albums_.insert(album.id, album);
     index(album);
@@ -230,13 +210,8 @@ QString MediaAlbums::edit(uint64_t albumId, const std::function<QString(Album&)>
     album.makerId = it->makerId;
     album.updatedAt = QDateTime::currentMSecsSinceEpoch();
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-        if (!write(db, album, false) || !db.commit()) {
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        auto t = transaction("changing an album");
+        if (!t || !write(t.db(), album, false) || !t.commit()) return QStringLiteral("SERVER_ERROR");
     }
     unindex(*it);
     *it = album;
@@ -250,14 +225,10 @@ QString MediaAlbums::remove(uint64_t albumId) {
     if (it == albums_.end()) return QStringLiteral("ALBUM_NOT_FOUND");
     {
         // The album's items go with it by cascade: deleteRows tells the anchor of both, in one transaction.
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
-        if (!rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), { { QStringLiteral(":a"), u64(albumId) } })
-            || !db.commit()) {
-            db.rollback();
+        auto t = transaction("removing an album");
+        if (!t || !rowseal::deleteRows(t.db(), QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), { { QStringLiteral(":a"), u64(albumId) } })
+            || !t.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
     unindex(*it);
     if (auto here = byChannel_.find(it->channelId); here != byChannel_.end()) {
@@ -287,7 +258,7 @@ std::vector<MediaAlbums::Album> MediaAlbums::removeItems(const std::vector<uint6
     }
     if (touched.isEmpty()) return changed;
 
-    auto guard = db_.acquire();
+    auto guard = acquire();
     QSqlDatabase& db = guard.db();
     for (uint64_t id : std::as_const(touched)) {
         auto it = albums_.find(id);
@@ -300,11 +271,8 @@ std::vector<MediaAlbums::Album> MediaAlbums::removeItems(const std::vector<uint6
         if (gone.find(album.coverId) != gone.end()) album.coverId = 0;
         album.updatedAt = QDateTime::currentMSecsSinceEpoch();
 
-        if (!db.transaction()) continue;
-        if (!write(db, album, false) || !db.commit()) {
-            db.rollback();
-            continue;
-        }
+        auto t = transaction(db, "dropping removed items");
+        if (!t || !write(db, album, false) || !t.commit()) continue;
         unindex(*it);
         *it = album;
         index(album);
@@ -315,18 +283,15 @@ std::vector<MediaAlbums::Album> MediaAlbums::removeItems(const std::vector<uint6
 
 void MediaAlbums::removeChannels(const std::vector<uint64_t>& channelIds) {
     std::unique_lock lock(mutex_);
-    auto guard = db_.acquire();
+    auto guard = acquire();
     QSqlDatabase& db = guard.db();
     for (uint64_t channel : channelIds) {
         const auto here = byChannel_.find(channel);
         if (here == byChannel_.end()) continue;
 
-        const bool removed = db.transaction()
-                             && rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("channel_id = :c"),
-                                                    { { QStringLiteral(":c"), u64(channel) } })
-                             && db.commit();
-        if (!removed) {
-            db.rollback();
+        auto t = transaction(db, "removing a gone channel's albums");
+        if (!t || !rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("channel_id = :c"), { { QStringLiteral(":c"), u64(channel) } })
+            || !t.commit()) {
             qWarning() << "MediaAlbums: a gone channel's albums were not removed";
             continue;
         }

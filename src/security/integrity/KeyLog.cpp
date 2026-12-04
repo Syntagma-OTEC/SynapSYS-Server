@@ -49,7 +49,7 @@ namespace {
         return a.size() == b.size() && sodium_memcmp(a.constData(), b.constData(), size_t(a.size())) == 0;
     }
 
-    QVariant u64(uint64_t v) { return QVariant::fromValue<qulonglong>(v); }
+    using sql::u64;
 
     /** @brief The hashes of a proof, base64 each. */
     QJsonArray proofJson(const QList<QByteArray>& proof) {
@@ -69,7 +69,7 @@ QJsonObject KeyLog::Head::toJson() const {
 }
 
 KeyLog::KeyLog(UserDatabase& database, const network::ServerIdentity& identity)
-    : db_(database), identity_(identity) {}
+    : SqlStore(database.pool(), "keylog:"), identity_(identity) {}
 
 KeyLog::~KeyLog() {
     stop();
@@ -93,10 +93,7 @@ bool KeyLog::readNodes(QSqlDatabase& db, const QList<keylog::NodeRef>& refs, QHa
         q.bindValue(QStringLiteral(":l%1").arg(i), refs[i].level);
         q.bindValue(QStringLiteral(":i%1").arg(i), u64(refs[i].index));
     }
-    if (!q.exec()) {
-        qWarning() << "keylog: nodes could not be read:" << q.lastError().text();
-        return false;
-    }
+    if (!exec(q, "reading nodes")) return false;
 
     // A node without its seal is not one the server made: as if it were not there.
     while (q.next()) {
@@ -204,10 +201,7 @@ bool KeyLog::Append::add(QSqlDatabase& db, keylog::Kind kind, uint64_t userId, c
     leaf.bindValue(":user", u64(userId));
     leaf.bindValue(":payload", leafBytes);
     leaf.bindValue(":at", u64(static_cast<uint64_t>(timestampMs)));
-    if (!leaf.exec()) {
-        qWarning() << "keylog: a leaf could not be written:" << leaf.lastError().text();
-        return false;
-    }
+    if (!log_.exec(leaf, "writing a leaf")) return false;
 
     // Each perfect subtree the leaf completes, itself first.
     QSqlQuery node(db);
@@ -216,10 +210,7 @@ bool KeyLog::Append::add(QSqlDatabase& db, keylog::Kind kind, uint64_t userId, c
         node.bindValue(":level", ref.level);
         node.bindValue(":idx", u64(ref.index));
         node.bindValue(":hash", hash);
-        if (!node.exec()) {
-            qWarning() << "keylog: a subtree could not be written:" << node.lastError().text();
-            return false;
-        }
+        if (!log_.exec(node, "writing a subtree")) return false;
     }
     return true;
 }
@@ -290,7 +281,7 @@ bool KeyLog::currentFrontier(keylog::Frontier* out) {
     }
 
     // Read again: the connection first, then the lock, in the writers' order.
-    auto guard = db_.acquire();
+    auto guard = acquire();
     std::lock_guard<std::mutex> lock(writerMutex_);
     if (reload_) {
         if (!loadFrontier(guard.db(), &frontier_, false)) return false;
@@ -330,8 +321,8 @@ bool KeyLog::signHead() {
 }
 
 void KeyLog::storeHead(const Head& head) {
-    auto guard = db_.acquire();
-    QSqlDatabase& db = guard.db();
+    auto t = transaction("keeping a head");
+    QSqlDatabase& db = t.db();
 
     QSqlQuery q(db);
     q.prepare(QStringLiteral("INSERT INTO keylog_heads (`size`, `root`, `timestamp`, `signature`) VALUES (:size, :root, :at, :sig) "
@@ -341,7 +332,7 @@ void KeyLog::storeHead(const Head& head) {
     q.bindValue(":root", head.root);
     q.bindValue(":at", u64(static_cast<uint64_t>(head.timestampMs)));
     q.bindValue(":sig", head.signature);
-    bool kept = db.transaction() && q.exec()
+    bool kept = t && q.exec()
              && rowseal::reseal(db, kHeads, QStringLiteral("`size` = :seal_size"), { { QStringLiteral(":seal_size"), u64(head.size) } });
 
     // Only the newest are kept: a client asks for the latest, and proves any older head it holds by its size.
@@ -355,10 +346,8 @@ void KeyLog::storeHead(const Head& head) {
         }
     }
 
-    if (!kept || !db.commit()) {
+    if (!kept || !t.commit())
         qWarning() << "keylog: the head at size" << head.size << "could not be kept:" << q.lastError().text();
-        db.rollback();
-    }
 }
 
 bool KeyLog::pinDurably(const Head& head) {
@@ -583,7 +572,8 @@ bool KeyLog::reconcile(QSqlDatabase& db, QString* why) {
 
     // In one transaction: all of it, or none and the next start tries again.
     Append append(*this);
-    if (!db.transaction()) {
+    auto t = transaction(db, "bringing the log up to the keys on file");
+    if (!t) {
         *why = QStringLiteral("a transaction could not be started");
         return false;
     }
@@ -601,8 +591,7 @@ bool KeyLog::reconcile(QSqlDatabase& db, QString* why) {
             ok = append.addDeviceList(db, userId, list.version, list.devices, list.signature);
         }
     }
-    if (!ok || !append.sealed(db) || !db.commit()) {
-        db.rollback();
+    if (!ok || !append.sealed(db) || !t.commit()) {
         *why = QStringLiteral("the key log could not be brought up to the keys on file");
         return false;
     }
@@ -616,7 +605,7 @@ bool KeyLog::reconcile(QSqlDatabase& db, QString* why) {
 bool KeyLog::start(bool freshSchema, QString* why) {
     freshSchema_ = freshSchema;
     try {
-        auto guard = db_.acquire();
+        auto guard = acquire();
         QSqlDatabase& db = guard.db();
 
         {
@@ -728,7 +717,7 @@ void KeyLog::stop() {
 
 std::optional<KeyLog::LeafRow> KeyLog::findLeaf(keylog::Kind kind, uint64_t userId,
                                                 const std::function<QByteArray(qint64)>& bytesAt) {
-    auto guard = db_.acquire();
+    auto guard = acquire();
     QSqlDatabase& db = guard.db();
 
     // The newest leaves of this account and kind; the one that holds exactly what is handed out.
@@ -781,7 +770,7 @@ QJsonObject KeyLog::proofFor(const LeafRow& leaf, const Head& head) {
     // The proof's subtrees and the leaf's own, in one read.
     QHash<QPair<int, quint64>, QByteArray> nodes;
     {
-        auto guard = db_.acquire();
+        auto guard = acquire();
         if (!readNodes(guard.db(), keylog::inclusionRefs(leaf.index, head.size), &nodes)) return {};
     }
 
@@ -851,7 +840,7 @@ std::optional<QList<QByteArray>> KeyLog::consistency(uint64_t from, uint64_t to)
     const Head head = latestHead();
     if (from == 0 || from >= to || to > head.size) return std::nullopt;
     try {
-        auto guard = db_.acquire();
+        auto guard = acquire();
         return proofWith(guard.db(), [&](const keylog::NodeSource& source) { return keylog::consistencyProof(from, to, source); });
     } catch (const std::exception& e) {
         qWarning() << "keylog: a consistency proof could not be made:" << e.what();

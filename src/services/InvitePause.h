@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QJsonObject>
@@ -17,7 +18,7 @@
 namespace synapsys::services {
 
     /** @brief Whether invites register accounts now (one row); paused invites stay unused and can still be made. */
-    class InvitePause {
+    class InvitePause : SqlStore {
     public:
         /** @brief What is set. */
         struct State {
@@ -53,7 +54,6 @@ namespace synapsys::services {
     private:
         bool write(const State& s);
 
-        UserDatabase& db_;
         mutable std::mutex mutex_;
         State state_;
     };

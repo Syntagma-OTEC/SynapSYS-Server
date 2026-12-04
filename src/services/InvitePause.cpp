@@ -4,12 +4,8 @@
 #include "src/utils/Clock.h"
 
 #include <QDateTime>
-#include <QDebug>
-#include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
-
-#include <stdexcept>
 
 using synapsys::services::InvitePause;
 namespace rowseal = synapsys::services::rowseal;
@@ -18,11 +14,10 @@ namespace {
     using synapsys::utils::nowMs;
 }
 
-InvitePause::InvitePause(UserDatabase& db) : db_(db) {
-    auto guard = db_.acquire();
+InvitePause::InvitePause(UserDatabase& db) : SqlStore(db.pool(), "invite pause:") {
+    auto guard = acquire();
     QSqlQuery q(guard.db());
-    if (!q.exec(QStringLiteral("SELECT %1 FROM invite_pause WHERE id = 1").arg(rowseal::selectList(QStringLiteral("invite_pause")))))
-        throw std::runtime_error("InvitePause: cannot read the pause: " + q.lastError().text().toStdString());
+    selectAll(q, QStringLiteral("invite_pause"), QStringLiteral("WHERE id = 1"));
 
     // A row without the server's seal counts as no pause at all.
     if (q.next() && rowseal::verify(QStringLiteral("invite_pause"), q.record())) {
@@ -43,32 +38,19 @@ bool InvitePause::paused() const {
 }
 
 bool InvitePause::write(const State& s) {
-    auto guard = db_.acquire();
-    QSqlDatabase& db = guard.db();
-    if (!db.transaction()) {
-        qWarning() << "invite pause not saved:" << db.lastError().text();
-        return false;
-    }
+    auto t = transaction("saving");
+    if (!t) return false;
 
-    QSqlQuery q(db);
+    QSqlQuery q(t.db());
     q.prepare(QStringLiteral("INSERT INTO invite_pause (id, until_ms, indefinite, paused_by) VALUES (1, :until, :indefinite, :by) "
                              "ON DUPLICATE KEY UPDATE until_ms = VALUES(until_ms), indefinite = VALUES(indefinite), "
                              "paused_by = VALUES(paused_by)"));
     q.bindValue(":until", s.untilMs);
     q.bindValue(":indefinite", s.indefinite ? 1 : 0);
     q.bindValue(":by", QVariant::fromValue<quint64>(s.by));
-    if (!q.exec()) {
-        qWarning() << "invite pause not saved:" << q.lastError().text();
-        db.rollback();
-        return false;
-    }
 
     // Every sealed column is written, so the row is sealed whole.
-    if (!rowseal::reseal(db, QStringLiteral("invite_pause"), QStringLiteral("id = 1")) || !db.commit()) {
-        db.rollback();
-        return false;
-    }
-    return true;
+    return t.exec(q) && rowseal::reseal(t.db(), QStringLiteral("invite_pause"), QStringLiteral("id = 1")) && t.commit();
 }
 
 QString InvitePause::pause(qint64 untilMs, bool indefinite, uint64_t by) {
@@ -96,8 +78,7 @@ bool InvitePause::resume(std::optional<qint64> onlyIfUntil) {
     if (onlyIfUntil && (state_.indefinite || state_.untilMs != *onlyIfUntil)) return false;
     if (!state_.indefinite && state_.untilMs == 0) return false;
 
-    // Kept as it was if the row cannot be written: a pause that stays is
-    // safer than one that lifts here and returns at the next start.
+    // Kept as it was if the row cannot be written: safer than a pause that lifts here and returns at the next start.
     const State cleared{};
     if (!write(cleared)) return false;
 

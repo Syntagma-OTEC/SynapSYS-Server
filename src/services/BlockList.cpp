@@ -3,31 +3,22 @@
 #include "src/security/integrity/RowSeal.h"
 
 #include <QDateTime>
-#include <QDebug>
 #include <QJsonObject>
-#include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
-
-#include <stdexcept>
 
 using synapsys::services::BlockList;
 using synapsys::services::BlockSet;
 namespace rowseal = synapsys::services::rowseal;
 
-namespace {
-    QVariant u64(uint64_t v) { return QVariant::fromValue<quint64>(v); }
-}
+using synapsys::services::sql::u64;
 
-BlockList::BlockList(UserDatabase& db) : db_(db) {
-    auto guard = db_.acquire();
+BlockList::BlockList(UserDatabase& db) : SqlStore(db.pool(), "blocks:") {
+    auto guard = acquire();
     QSqlQuery q(guard.db());
-    if (!q.exec(QStringLiteral("SELECT %1 FROM user_blocks").arg(rowseal::selectList(QStringLiteral("user_blocks")))))
-        throw std::runtime_error("BlockList: cannot read the blocks: " + q.lastError().text().toStdString());
+    selectAll(q, QStringLiteral("user_blocks"));
 
-    // Rows past the cap, which only a hand-edited table holds, are left out
-    // here and stay unused until some of the others are removed. A row without
-    // the server's seal was not written by it and is left out too.
+    // Left out: rows past the cap (only a hand-edited table has them) and rows without the server's seal.
     while (q.next()) {
         if (!rowseal::verify(QStringLiteral("user_blocks"), q.record())) continue;
         set_.add(q.value("blocker_id").toULongLong(), q.value("blocked_id").toULongLong(), q.value("created_ms").toLongLong());
@@ -40,8 +31,7 @@ QString BlockList::block(uint64_t by, uint64_t who, qint64& atMs) {
 
     std::lock_guard<std::mutex> order(writeMutex_);
 
-    // Only writes change the set, and they take turns here: what is read
-    // without the shared lock stays as read until this one is done.
+    // Writes take turns here, so what is read without the shared lock stays as read until this one is done.
     {
         std::shared_lock<std::shared_mutex> read(mutex_);
         if (set_.blocks(by, who)) {
@@ -53,32 +43,23 @@ QString BlockList::block(uint64_t by, uint64_t who, qint64& atMs) {
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        if (!db.transaction()) {
-            qWarning() << "Could not save a block:" << db.lastError().text();
-            return QStringLiteral("SERVER_ERROR");
-        }
+        auto t = transaction("saving a block");
+        if (!t) return QStringLiteral("SERVER_ERROR");
 
-        // A row already there is one the set does not hold, so one that failed
-        // its seal: written over whole, every sealed column, so the seal covers only what the server said.
-        QSqlQuery q(db);
+        // A row already there failed its seal: written over whole, so the seal covers only what the server said.
+        QSqlQuery q(t.db());
         q.prepare(QStringLiteral("INSERT INTO user_blocks (blocker_id, blocked_id, created_ms) VALUES (:by, :who, :at) "
                                  "ON DUPLICATE KEY UPDATE created_ms = VALUES(created_ms)"));
         q.bindValue(":by", u64(by));
         q.bindValue(":who", u64(who));
         q.bindValue(":at", now);
-        const bool saved = q.exec();
-        if (!saved) qWarning() << "Could not save a block:" << q.lastError().text();
 
         // Sealed by its key in the same transaction, so the row is never seen without its seal.
-        if (!saved
-            || !rowseal::reseal(db, QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
+        if (!t.exec(q)
+            || !rowseal::reseal(t.db(), QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
                                 { { QStringLiteral(":by"), u64(by) }, { QStringLiteral(":who"), u64(who) } })
-            || !db.commit()) {
-            db.rollback();
+            || !t.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     std::unique_lock<std::shared_mutex> write(mutex_);
@@ -96,19 +77,13 @@ QString BlockList::unblock(uint64_t by, uint64_t who) {
     }
 
     {
-        auto guard = db_.acquire();
-        QSqlDatabase& db = guard.db();
-        const bool removed = db.transaction()
-                             && rowseal::deleteRows(db, QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
-                                                    { { QStringLiteral(":by"), u64(by) }, { QStringLiteral(":who"), u64(who) } })
-                             && db.commit();
-        if (!removed) {
-            // Kept in memory too: a block that stays is safer than one that
-            // lifts here and comes back at the next start.
-            db.rollback();
-            qWarning() << "Could not remove a block";
+        // Kept in memory too on a failure: a block that stays is safer than one that comes back at the next start.
+        auto t = transaction("removing a block");
+        if (!t
+            || !rowseal::deleteRows(t.db(), QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
+                                    { { QStringLiteral(":by"), u64(by) }, { QStringLiteral(":who"), u64(who) } })
+            || !t.commit())
             return QStringLiteral("SERVER_ERROR");
-        }
     }
 
     std::unique_lock<std::shared_mutex> write(mutex_);

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "src/services/BlockSet.h"
+#include "src/store/sql/SqlStore.h"
 #include "src/store/sql/UserDatabase.h"
 
 #include <QJsonArray>
@@ -29,7 +30,7 @@ namespace synapsys::services {
      * guards the set and a second mutex keeps writes in order while the
      * database is written; memory changes only once the row has.
      */
-    class BlockList {
+    class BlockList : SqlStore {
     public:
         /** @brief Which of two people blocked the other. */
         enum class Between { None, First, Second };
@@ -64,7 +65,6 @@ namespace synapsys::services {
         void forgetBlocksBy(uint64_t userId);
 
     private:
-        UserDatabase& db_;
         std::mutex writeMutex_;
         mutable std::shared_mutex mutex_;
         BlockSet set_;

@@ -5,6 +5,7 @@
 #include "src/voice/LiveKit.h"
 #include "src/services/RateLimiter.h"
 #include "src/voice/VoiceRooms.h"
+#include "src/store/sql/SqlStore.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -31,7 +32,7 @@ namespace synapsys::controller {
      * lobby, a talk mode no longer allowed ends, and LiveKit is told what the
      * rest may now send.
      */
-    class CallService {
+    class CallService : services::SqlStore {
     public:
         /** @brief How often the sweep looks for changes, in milliseconds. */
         static constexpr qint64 kSweepMs = 2000;
@@ -247,7 +248,6 @@ namespace synapsys::controller {
         void sweep();
 
         model::ServerContext& ctx_;
-        services::UserDatabase& db_;
         std::mutex moderationWrites_;    ///< One moderation write at a time, so memory follows the database's order.
         std::unique_ptr<services::LiveKit> liveKit_;
         std::unique_ptr<services::CallRegistry> registry_;
