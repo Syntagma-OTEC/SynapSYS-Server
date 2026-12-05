@@ -54,8 +54,8 @@ using Sig = std::function<QString(const QByteArray&, const QByteArray&, const QB
 
 const std::map<QString, Value> kValues = {
     { "userIdIn@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::userIdIn(v)); } },
-    { "unsignedIn@DeviceRules", [](const QJsonValue& v) { return O(json::unsignedInCastFirst(v)); } },
-    { "unsignedIn1000@DeviceRules", [](const QJsonValue& v) { return O(json::unsignedInCastFirst(v, 1000)); } },
+    { "unsignedIn@DeviceRules", [](const QJsonValue& v) { return O(devices::unsignedIn(v)); } },
+    { "unsignedIn1000@DeviceRules", [](const QJsonValue& v) { return O(devices::unsignedIn(v, 1000)); } },
     { "unsignedIn@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::unsignedIn(v)); } },
     { "unsignedIn1000@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::unsignedIn(v, 1000)); } },
     { "wholeNumber@PlexusWire", [](const QJsonValue& v) { return O(plexus::wholeNumber(v, -5, 100)); } },

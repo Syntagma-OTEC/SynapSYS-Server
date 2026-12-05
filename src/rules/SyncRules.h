@@ -156,7 +156,7 @@ namespace synapsys::controller::sync {
         if (!v.isObject()) return bad();
         const QJsonObject o = v.toObject();
 
-        const auto skv = devices::unsignedInCastFirst(o.value("skv"), kMaxSkVersion);
+        const auto skv = devices::unsignedIn(o.value("skv"), kMaxSkVersion);
         if (!skv || *skv == 0) return bad();
         e.skv = *skv;
 
@@ -167,7 +167,7 @@ namespace synapsys::controller::sync {
         if (o.contains("once") && !o.value("once").isBool()) return bad();
         e.once = o.value("once").toBool(false);
 
-        const auto kind = devices::unsignedInCastFirst(o.value("kind"), 255);
+        const auto kind = devices::unsignedIn(o.value("kind"), 255);
         if (!kind || !isKind(static_cast<int>(*kind))) return bad();
         e.kind = static_cast<Kind>(*kind);
         if (e.kind == Kind::Snapshot && e.once) return bad();

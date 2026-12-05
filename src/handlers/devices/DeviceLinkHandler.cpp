@@ -311,7 +311,7 @@ void DeviceLinkHandler::handleMessage(ClientRequest& r) {
 
     int ack = 0;
     if (r.body.contains("ack")) {
-        const auto n = devices::unsignedInCastFirst(r.body.value("ack"), kWindow);
+        const auto n = devices::unsignedIn(r.body.value("ack"), kWindow);
         if (!n || *n == 0) {
             Relay::send(Relay::instance().endBySocket(r.socket, text(ErrorCode::InvalidFormat)));
             r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::InvalidFormat)}});

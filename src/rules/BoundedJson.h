@@ -100,16 +100,6 @@ namespace synapsys::json {
         return digitsIn(v, max);
     }
 
-    /** @brief unsignedIn() as the device rules read it: the number is cast before it is checked. */
-    inline std::optional<quint32> unsignedInCastFirst(const QJsonValue& v, quint32 max = std::numeric_limits<quint32>::max()) {
-        if (v.isDouble()) {
-            const double d = v.toDouble();
-            if (d < 0 || d > max || d != static_cast<double>(static_cast<quint64>(d))) return std::nullopt;
-            return static_cast<quint32>(d);
-        }
-        return digitsIn(v, max);
-    }
-
     /** @brief Base64 that decodes to exactly @p bytes bytes, or nothing. */
     inline std::optional<QByteArray> exactBase64(const QJsonValue& v, int bytes) {
         if (!v.isString()) return std::nullopt;

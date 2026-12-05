@@ -572,7 +572,7 @@ void SyncHandler::handleRead(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query], budgetKey)) return;
 
     const auto after = r.body.contains("after") ? sync::seqIn(r.body.value("after")) : std::optional<qint64>(0);
-    const auto max = r.body.contains("max") ? devices::unsignedInCastFirst(r.body.value("max"), sync::kMaxReadEntries)
+    const auto max = r.body.contains("max") ? devices::unsignedIn(r.body.value("max"), sync::kMaxReadEntries)
                                             : std::optional<quint32>(sync::kMaxReadEntries);
     if (!after || !max || *max == 0) return r.fail(ErrorCode::InvalidFormat);
 
@@ -715,7 +715,7 @@ void SyncHandler::handlePeerMessage(ClientRequest& r) {
 
     int ack = 0;
     if (r.body.contains("ack")) {
-        const auto n = devices::unsignedInCastFirst(r.body.value("ack"), sync::kPeerWindow);
+        const auto n = devices::unsignedIn(r.body.value("ack"), sync::kPeerWindow);
         if (!n || *n == 0) return malformed();
         ack = static_cast<int>(*n);
     }
