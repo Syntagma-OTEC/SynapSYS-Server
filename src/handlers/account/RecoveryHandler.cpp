@@ -13,10 +13,10 @@
 namespace synapsys::controller {
 
 namespace {
-    // Every recovery request costs the budget, not only failures: these run before any login, each guess an Argon2.
-    bool withinRecoveryBudget(ClientRequest& r) {
+    // Requests and code recoveries cost the budget as they come in (each guess an Argon2); a verify only checks it.
+    bool withinRecoveryBudget(ClientRequest& r, bool spend) {
         RateLimiter& limiter = r.ctx.services.limiters[app::Limit::Recovery];
-        if (limiter.isAllowed(r.peerIp)) return true;
+        if (spend ? limiter.take(r.peerIp) : limiter.isAllowed(r.peerIp)) return true;
         r.fail(ErrorCode::TooManyAttempts, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(r.peerIp)}});
         return false;
     }
@@ -61,8 +61,7 @@ namespace {
 }
 
 void RecoveryHandler::handleRecoveryRequest(ClientRequest& r) {
-    if (!withinRecoveryBudget(r)) return;
-    ctx.services.limiters[app::Limit::Recovery].recordFailure(r.peerIp);
+    if (!withinRecoveryBudget(r, true)) return;
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
@@ -95,7 +94,7 @@ void RecoveryHandler::handleRecoveryRequest(ClientRequest& r) {
 }
 
 void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
-    if (!withinRecoveryBudget(r)) return;
+    if (!withinRecoveryBudget(r, false)) return;
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
@@ -172,10 +171,8 @@ void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
 }
 
 void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
-    // Counted as it comes in, as a recovery request is: each one makes the
-    // server hash, or wait for a slot to, whatever comes of it.
-    if (!withinRecoveryBudget(r)) return;
-    ctx.services.limiters[app::Limit::Recovery].recordFailure(r.peerIp);
+    // Counted as it comes in, as a recovery request is: each makes the server hash, or wait for a slot to, whatever comes of it.
+    if (!withinRecoveryBudget(r, true)) return;
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 

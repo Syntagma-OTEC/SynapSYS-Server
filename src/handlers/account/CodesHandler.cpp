@@ -40,12 +40,10 @@ void CodesHandler::handleOpen(ClientRequest& r) {
     // Counted as it comes in, from the recovery budget per address and per account: a password buys no more code guesses than recovery.
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Recovery];
     const QString accountKey = QStringLiteral("codeopen:") + QString::number(r.userId);
-    if (!limiter.isAllowed(r.peerIp) || !limiter.isAllowed(accountKey)) {
+    if (!limiter.takeAll({ r.peerIp, accountKey })) {
         const int wait = std::max(limiter.secondsUntilUnlocked(r.peerIp), limiter.secondsUntilUnlocked(accountKey));
         return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", wait}});
     }
-    limiter.recordFailure(r.peerIp);
-    limiter.recordFailure(accountKey);
 
     // The code itself stays on the device; this is its verifier.
     const QString verifier = r.body.value("verifier").toString().trimmed().toLower();

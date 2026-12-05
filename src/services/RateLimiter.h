@@ -20,6 +20,7 @@
 #include <QRandomGenerator>
 #include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -82,10 +83,15 @@ namespace synapsys::services {
 
         /** @brief Spends one request, checked and counted under one lock. @return false when none is left. */
         bool take(const QString& key) {
-            if (refilling_) return trySpend(key, 1.0);
+            return refilling_ ? trySpend(key, 1.0) : takeAll({ key });
+        }
+
+        /** @brief Spends one from every key (distinct) under one lock: all of them, or none when one has none left. */
+        bool takeAll(std::initializer_list<QString> keys) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!allowedLocked(key)) return false;
-            countLocked(key);
+            for (const QString& key : keys)
+                if (!allowedLocked(key)) return false;
+            for (const QString& key : keys) countLocked(key);
             return true;
         }
 

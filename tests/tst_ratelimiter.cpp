@@ -38,6 +38,7 @@ private slots:
     void aBudgetSpendsAnAmountOrNothing();
     void keysAreClearedByAPart();
     void racingTakesGetTheLastOneOnce();
+    void takeAllSpendsEveryKeyOrNone();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -279,27 +280,49 @@ void TestRateLimiter::keysAreClearedByAPart() {
 }
 
 void TestRateLimiter::racingTakesGetTheLastOneOnce() {
-    // A budget's last token and a counter's last attempt each go to exactly one of the threads that race for it.
+    // A budget's last token, a counter's last attempt and a pair's go to exactly one of the threads that race for it.
     constexpr int kThreads = 16, kRounds = 200;
     RateLimiter budget = RateLimiter::refilling(1, 3600);
     RateLimiter counter(1, 3600, 3600);
+    RateLimiter pair(1, 3600, 3600);
 
-    for (RateLimiter* limiter : { &budget, &counter }) {
+    for (RateLimiter* limiter : { &budget, &counter, &pair }) {
         for (int round = 0; round < kRounds; ++round) {
             const QString key = QString::number(round);
+            const QString other = key + QStringLiteral("/other");
             std::atomic<bool> go{ false };
             std::atomic<int> won{ 0 };
             std::vector<std::thread> threads;
             for (int t = 0; t < kThreads; ++t)
                 threads.emplace_back([&] {
                     while (!go.load()) std::this_thread::yield();
-                    if (limiter->take(key)) ++won;
+                    if (limiter == &pair ? limiter->takeAll({ key, other }) : limiter->take(key)) ++won;
                 });
             go = true;
             for (std::thread& t : threads) t.join();
             QCOMPARE(won.load(), 1);
         }
     }
+}
+
+void TestRateLimiter::takeAllSpendsEveryKeyOrNone() {
+    RateLimiter counter(2, 3600, 3600);
+    const QString address = QStringLiteral("10.0.0.1"), account = QStringLiteral("codeopen:7");
+
+    // A locked key refuses the pair and counts nothing on the other.
+    counter.recordFailure(account);
+    counter.recordFailure(account);
+    QVERIFY(!counter.takeAll({ address, account }));
+    QVERIFY(counter.take(address));
+    QVERIFY(counter.take(address));
+    QVERIFY(!counter.isAllowed(address));
+
+    // A pass counts on both.
+    const QString a = QStringLiteral("a"), b = QStringLiteral("b");
+    QVERIFY(counter.takeAll({ a, b }));
+    QVERIFY(counter.takeAll({ a, b }));
+    QVERIFY(!counter.isAllowed(a));
+    QVERIFY(!counter.isAllowed(b));
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)
