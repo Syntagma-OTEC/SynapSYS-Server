@@ -41,8 +41,7 @@ namespace {
         return id.toStdString() + ':' + std::to_string(index);
     }
 
-    // Expired records linger until the next sweepExpired(), a few minutes at
-    // most; a lookup must not hand one out in the meantime.
+    // Expired records wait minutes for sweepExpired(); a lookup must not hand one out meanwhile.
     bsoncxx::document::value notExpired() {
         return make_document(kvp("$or", make_array(
             make_document(kvp("expiresAt", make_document(kvp("$exists", false)))),
@@ -64,8 +63,7 @@ namespace {
         return !pins || !pins->isArray() || pins->items().empty();
     }
 
-    // Records and uses are sealed; chunks are not (the clients seal their bytes).
-    // A record or use that fails its seal is treated as not there.
+    // Records and uses are sealed, chunks are not (clients seal their bytes); one failing its seal is not there.
 
     /** @brief The ids of the records @p filter matches that carry their seal. */
     QVector<QString> checkedIds(mongocxx::collection& files, bsoncxx::document::view filter) {
@@ -102,8 +100,7 @@ AttachmentDatabase::AttachmentDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file\n");
 
-    // The driver instance is MessageDatabase's, which is always constructed
-    // first: there may only be one per process.
+    // The driver instance is MessageDatabase's, always constructed first: only one may exist per process.
     dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "");
     if (dbName_.empty())
         throw std::runtime_error("AttachmentDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
@@ -116,10 +113,8 @@ void AttachmentDatabase::ensureIndexes() {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
-    // Records are sealed, so they expire through sweepExpired(), which tells
-    // the anchor: a TTL index would delete them behind its back. An older
-    // server's TTL index on them goes first, or the plain one would clash
-    // with it. Chunks are not sealed and keep theirs.
+    // Sealed records expire through sweepExpired(), which tells the anchor; a TTL index would delete them behind
+    // its back. A TTL index left on them goes first, or the plain one would clash. Chunks keep their TTL index.
     auto files = db[kFiles];
     std::string oldTtl;
     for (const auto& index : files.list_indexes()) {
@@ -163,9 +158,7 @@ bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray
 }
 
 void AttachmentDatabase::discard(const QString& id) {
-    // The pool is inside the try: acquire() throws when MongoDB is out of
-    // reach, and this runs from a destructor and from runnables that would
-    // take the server down with it.
+    // acquire() stays inside the try: it throws when MongoDB is out of reach, and a throw from this destructor or runnable would end the server.
     try {
         auto entry = pool_->acquire();
         auto db = (*entry)[dbName_];
@@ -224,7 +217,7 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
             return false;
         }
 
-        // From an orphan's day to the file's own lifetime; a hub file's parked chunks no longer count apart (hubBytes()).
+        // From an orphan's day to the file's lifetime; a hub file's chunks stop counting apart (hubBytes()).
         if (record.expiresAt.isValid() && !record.hub.isEmpty())
             db[kChunks].update_many(chunks.view(),
                 make_document(kvp("$set", make_document(kvp("expiresAt", asDate(record.expiresAt)))),
@@ -357,10 +350,8 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
     auto db = (*entry)[dbName_];
 
     try {
-        // Only what no message has claimed: the filter is the check, so two
-        // sends racing for one blob cannot both match it. Each record is
-        // checked and written on the version it was read with, so the check
-        // still holds when it is written.
+        // The filter is the check, so two sends racing for one blob cannot both match it. Each record is
+        // written on the version it was checked with.
         auto files = db[kFiles];
         const auto result = docseal::updateMany(files,
             make_document(kvp("_id", make_document(kvp("$in", stringArray(ids)))), kvp("owner", asB64(owner)),
@@ -398,11 +389,8 @@ qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
     auto coll = (*entry)[dbName_][kFiles];
 
     try {
-        // Summed by MongoDB, unchecked: an account's files have no limit in
-        // number (sent ones live as long as their messages), so reading and
-        // checking each of them on every upload would grow without bound. The
-        // sum only decides a storage quota, and whoever could change a record's
-        // size outside the server could as well delete records.
+        // Summed unchecked: an account's files are unbounded in number, so checking each on every upload would
+        // not scale. It only decides a quota, and whoever could forge a size could as well delete records.
         mongocxx::pipeline stages;
         stages.match(make_document(kvp("$and", make_array(make_document(kvp("owner", asB64(owner))), unpinned()))));
         stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
@@ -429,8 +417,7 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     auto msgs = idArray(messageIds);
     auto filter = make_document(kvp("messageId", make_document(kvp("$in", msgs))));
 
-    // Only checked records go with the messages: a message id written into
-    // a record outside the server deletes nothing.
+    // Only checked records go: a message id written into a record outside the server deletes nothing.
     auto files = db[kFiles];
     // Records first, as in remove(): refused, their chunks stay with them.
     const QVector<QString> ids = checkedIds(files, filter.view());
@@ -574,8 +561,7 @@ void AttachmentDatabase::grantTo(const QVector<QString>& ids, uint64_t userId) {
     auto db = (*entry)[dbName_];
 
     try {
-        // Once per person, however often they are answered with it: an
-        // existing grant is left as it is, a missing one inserted sealed.
+        // Once per person: an existing grant is left as it is, a missing one inserted sealed.
         auto uses = db[kUses];
         for (const QString& id : ids) {
             const auto grant = make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId)), kvp("m", asB64(0)));
@@ -723,8 +709,7 @@ int AttachmentDatabase::sweepExpired() {
         auto entry = pool_->acquire();
         auto files = (*entry)[dbName_][kFiles];
 
-        // Their chunks carry the same expiresAt under their own TTL index, so
-        // MongoDB deletes them by itself; only the sealed records go here.
+        // Their chunks carry the same expiresAt under their own TTL index; only the sealed records go here.
         const auto expired = make_document(kvp("expiresAt", make_document(kvp("$lte", asDate(QDateTime::currentDateTimeUtc())))));
         const auto gone = docseal::deleteMany(files, expired.view());
         if (!gone.ok) qWarning() << "Deleting expired attachments failed or was refused; tried again at the next sweep";
@@ -877,8 +862,7 @@ void AttachmentDatabase::unpinForAccount(const QStringList& ids, uint64_t userId
             if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) continue;
             if (!keptByNone(after)) continue;
 
-            // Nobody keeps it now: as if it had never been kept. Every device it was for has it,
-            // or its time is over: it goes. Otherwise it waits for them until then.
+            // Nobody keeps it: it goes if every device has it or its time is over, else it waits until then.
             const docseal::Value* devices = after.get("devices");
             const docseal::Value* fetched = after.get("fetched");
             bool everyone = devices && fetched && devices->isArray() && fetched->isArray() && !devices->items().empty();
@@ -1028,8 +1012,7 @@ AttachmentDatabase::RemoteUsage AttachmentDatabase::remoteUsage(uint64_t linkId,
         auto entry = pool_->acquire();
         auto chunks = (*entry)[dbName_][kChunks];
 
-        // Counted from the chunks, finished files and unfinished alike: a peer that never sends the message still counts.
-        // Unchecked, as bytesStoredForOwner(): they only decide bounds.
+        // From the chunks, finished or not: a peer that never sends the message still counts. Unchecked: only bounds.
         const auto sumOf = [&](bsoncxx::document::view_or_value match) -> qint64 {
             mongocxx::pipeline stages;
             stages.match(std::move(match));
@@ -1111,8 +1094,7 @@ int AttachmentDatabase::purgeRemote(uint64_t linkId, uint64_t remoteUser, uint64
 
         const int removed = removeUnkept(db, filter.view());
 
-        // Chunks of files never finished, which have no record; for one recipient they cannot be told apart, so they
-        // are left to their day's expiry then.
+        // Unfinished files have no record, so for one recipient their chunks are left to their day's expiry.
         if (recipient == 0) {
             bsoncxx::builder::basic::document loose;
             loose.append(kvp("fromLink", asB64(linkId)));

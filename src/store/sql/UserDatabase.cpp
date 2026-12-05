@@ -33,7 +33,7 @@ using synapsys::services::UserDatabase;
 namespace codeset = synapsys::auth::codeset;
 
 namespace {
-    /** @brief Whether @p hash is a kept secret: a keyed verifier, or an Argon2 hash from before protocol 53. */
+    /** @brief Whether @p hash is a kept secret: a keyed verifier, or an old-format Argon2 hash. */
     bool keepsSecret(const QString& hash) {
         return synapsys::auth::isKeyedVerifier(hash) || synapsys::auth::isLegacyHash(hash);
     }
@@ -85,29 +85,21 @@ namespace {
 
     /**
      * @brief Locks one account's row before a write to some of its columns, noting whether its seal held.
-     *
-     * Only a row that held is sealed again after (Hold::reseal()): a column
-     * changed behind the server's back is never sealed in with the write.
+     * Only a row that held is sealed again (Hold::reseal()): a column changed behind the server's back is never sealed in.
      */
     bool holdUser(rowseal::Hold &hold, QSqlDatabase &db, quint64 userId) {
         return hold.read(db, QStringLiteral("users"), QStringLiteral("user_id = :hold_user"),
                          { { QStringLiteral(":hold_user"), QVariant::fromValue<quint64>(userId) } });
     }
 
-    /**
-     * @brief After an upsert held by @p hold on the same condition: a row that
-     *        was not there is sealed, one that was is sealed only if it held.
-     */
+    /** @brief After an upsert held by @p hold on the same condition: a new row is sealed, an old one only if it held. */
     bool resealUpsert(QSqlDatabase &db, const rowseal::Hold &hold, const QString &table, const QString &where,
                       const QVariantMap &binds) {
         if (hold.held() == 0 && !hold.sawBroken()) return rowseal::reseal(db, table, where, binds);
         return hold.reseal(db);
     }
 
-    /**
-     * @brief Runs @p update, a prepared write to some columns of one account's row, in a transaction with its seal.
-     * @return How many rows it changed, or -1 if it failed and was rolled back.
-     */
+    /** @brief Runs @p update, a write to one account's row, in a transaction with its seal. @return Rows changed; -1 if rolled back. */
     int writeUserRow(QSqlDatabase &db, QSqlQuery &update, quint64 userId, const char *operation) {
         if (!beginTransaction(db, operation)) return -1;
 
@@ -140,9 +132,7 @@ namespace {
 
     /**
      * @brief The account's picture if it is the one its sealed hash names, else none.
-     *
-     * Pictures are kept out of the seal; their hash columns are in it, so a
-     * picture swapped in the database is caught here, read with userColumns().
+     * Pictures are outside the seal but their hashes are in it, so a picture swapped in the database is caught here.
      */
     QString intactPicture(const QSqlQuery &query) {
         const QString picture = query.value("profile_picture").toString();
@@ -219,7 +209,7 @@ User UserDatabase::userFromRow(const QSqlQuery& query, int parts) const {
 }
 
 bool UserDatabase::activeUserRow(QSqlQuery& query, qint64 userId, const std::string& username, const QString& extra) {
-    // By id, or by name through its index only: matching the account id too gave a guesser a second name.
+    // By id, or by name through its index only: matching the account id too would give a guesser a second name.
     if (userId != 0)
         return userRow(query, QStringLiteral("user_id = :user_id AND is_active = 1"), { { QStringLiteral(":user_id"), userId } }, extra);
     return userRow(query, QStringLiteral("username_index = :idx AND is_active = 1"),
@@ -249,10 +239,8 @@ bool UserDatabase::initializeDatabase() {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    // GET_LOCK is scoped to one connection, so the lock, the version read and
-    // every migration must run on this one. Do not call acquire() again below.
-    // Its name is the schema's own: servers on other schemas of the same
-    // MariaDB do not wait for each other's migrations and seals.
+    // GET_LOCK is per connection: the lock, the version read and every migration run on this one; no acquire() below.
+    // Named after the schema, so servers on other schemas of the same MariaDB do not wait for each other.
     QSqlQuery lock(db);
     if (!lock.exec(QStringLiteral("SELECT GET_LOCK(%1, 30)").arg(kSchemaLock))
         || !lock.next()
@@ -262,8 +250,7 @@ bool UserDatabase::initializeDatabase() {
         return false;
         }
 
-    // Before any migration writes: under another key it would seal new values
-    // beside old ones nothing opens.
+    // Before any migration writes: under another key it would seal new values beside old ones nothing opens.
     if (!opensUnderThisKey(db)) {
         sealedUnderAnotherKey_ = true;
         QSqlQuery unlock(db);
@@ -357,8 +344,7 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
     const int currentVersion = readVersion.value(0).toInt();
     freshSchema_ = currentVersion == 0;
 
-    // Below the baseline, a database misses changes the baseline folded in,
-    // and nothing here brings it up to date.
+    // Below the baseline a database misses changes the baseline folded in, and nothing here brings it up to date.
     if (currentVersion > 0 && currentVersion < kBaselineVersion) {
         std::cerr << "migrations: this database is at schema version " << currentVersion
                   << ", older than this server can open (" << kBaselineVersion
@@ -381,9 +367,7 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
             if (query.exec(statement))
                 continue;
 
-            // DDL commits implicitly, so a partial migration cannot be rolled
-            // back. The version is deliberately not recorded, so a corrected
-            // migration re-runs from its first statement.
+            // DDL commits implicitly, so a partial migration cannot roll back; the version is not recorded, so a fixed one re-runs whole.
             std::cerr << "migrations: migration " << migration.version << " ("
                     << migration.name << ") failed: "
                     << qSqlError(query).toStdString() << '\n'
@@ -430,7 +414,6 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
 // ---------------------------------------------------------------------------
 
 bool UserDatabase::insertUser(const User &user) {
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, static_cast<uint64_t>(user.userId()) };
 
     auto guard = acquire();
@@ -574,7 +557,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
 }
 
 std::vector<User> UserDatabase::getUsers() {
-    // Ordered by id, as the roster has always had them.
+    // Ordered by id, as the roster expects.
     const QHash<uint64_t, User> all = members();
     std::vector<uint64_t> ids;
     ids.reserve(static_cast<size_t>(all.size()));
@@ -598,8 +581,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(const QSet<uint64_t>& userIds)
 }
 
 QHash<uint64_t, User> UserDatabase::members() {
-    // A few tries at a read nothing changed under; past that the database
-    // answers directly, which is never wrong, only slower.
+    // A few tries at a read nothing changed under; then the database answers directly: never wrong, only slower.
     for (int attempt = 0; attempt < 3; ++attempt) {
         uint64_t generation = 0;
         bool loaded = false;
@@ -674,8 +656,7 @@ bool UserDatabase::lookAlikeTaken(const QString& key, uint64_t exceptUserId, boo
         return it != index.constEnd() && (it->size() > 1 || !it->contains(exceptUserId));
     };
 
-    // Brought up to date first; answered from the index while it matches
-    // what is known, and by going through every account when it could not be.
+    // Brought up to date first; answered from the index while it matches, else by going through every account.
     const QHash<uint64_t, User> all = members();
     {
         std::lock_guard<std::mutex> lock(membersMutex_);
@@ -695,9 +676,8 @@ bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint6
     const QString key = utils::lookAlikeKey(displayName);
     if (key.isEmpty()) return false;
 
-    // Every account, banned ones too: a name worn by nobody now may be back
-    // tomorrow. Nor another member's display name: two people shown alike
-    // are as confusing as a display name passing for a username.
+    // Every account, banned ones too: a name worn by nobody now may be back tomorrow. And other members' display
+    // names: two people shown alike confuse as much as a display name passing for a username.
     return lookAlikeTaken(key, exceptUserId, true, true);
 }
 
@@ -738,8 +718,7 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The sealed columns, which hold the hash, not the image: the LONGTEXT is
-    // what the hash exists to avoid reading.
+    // The sealed columns hold the hash, not the image: the LONGTEXT is what the hash exists to avoid reading.
     query.prepare(QStringLiteral(R"SQL(
         SELECT %1
         FROM users
@@ -753,8 +732,7 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
             query.bindValue(QStringLiteral(":id%1").arg(index++), QVariant::fromValue<quint64>(id));
     }
 
-    // A failed read throws rather than coming back empty: kept, an empty
-    // answer would read as every account gone.
+    // A failed read throws: an empty answer, kept, would read as every account gone.
     if (!query.exec())
         throw std::runtime_error("reading accounts failed: " + query.lastError().text().toStdString());
 
@@ -783,12 +761,8 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
 
     auto guard = acquire();
 
-    // One indexed lookup per hash, the first row only. A hash names one
-    // image however many accounts hold it, and every account that kept the
-    // default picture holds the same one: an IN list over the column read
-    // that image once per such account.
-    // Banners live in the same store: one hash names one image, whichever
-    // column it sits in, so the client fetches both the same way.
+    // One indexed lookup per hash, first row only: a hash names one image however many accounts hold it (every
+    // default picture is the same), and an IN list would read it once per account. Banners share the store and the fetch.
     QSqlQuery avatar(guard.db());
     avatar.prepare(QStringLiteral("SELECT profile_picture FROM users WHERE profile_picture_hash = :h LIMIT 1"));
     QSqlQuery banner(guard.db());
@@ -817,7 +791,6 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
 }
 
 bool UserDatabase::deactivateUser(const qint64 &userId) {
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
 
     auto guard = acquire();
@@ -836,30 +809,24 @@ bool UserDatabase::deactivateUser(const qint64 &userId) {
 }
 
 bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
 
-    // What the log's details say of it goes first, on a connection of its
-    // own and in chunks (see forgetNamedInAuditDetails()): a failure leaves
-    // the account in place, to be deleted again.
+    // The log's details go first, on their own connection in chunks (forgetNamedInAuditDetails()): a failure
+    // leaves the account in place, to be deleted again.
     if (forgetInAudit && !forgetNamedInAuditDetails(static_cast<uint64_t>(userId))) return false;
 
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
     if (!beginTransaction(db, "deleteUser")) return false;
 
-    // In the same transaction as the row: an account gone but still named
-    // as an actor or a target in the log would be the one outcome its holder
-    // asked not to have.
+    // In the row's transaction: gone but still named as actor or target in the log is what its holder asked not to have.
     if (forgetInAudit && !forgetInAuditLog(db, static_cast<uint64_t>(userId))) {
         db.rollback();
         return false;
     }
 
-    // Its name is held from everyone for a while, by its skeleton alone: no
-    // longer anybody's to take back, and nothing in it names the account.
-    // The skeleton comes from the row only if the row is sealed: one written
-    // into the database would hold back a name the account never had.
+    // Its name is held from everyone for a while, by its skeleton alone, which names nobody. Only from a sealed row:
+    // a skeleton written into the database would hold back a name the account never had.
     QSqlQuery account(db);
     account.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id FOR UPDATE").arg(userColumns()));
     account.bindValue(":user_id", userId);
@@ -896,9 +863,8 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
         }
     }
 
-    // ON DELETE CASCADE takes the prekeys, both mailboxes and every sealed
-    // row that names the account with it; deleteRows tells the anchor of
-    // each of those first, in this transaction.
+    // ON DELETE CASCADE takes the prekeys, both mailboxes and every sealed row naming the account; deleteRows
+    // tells the anchor of each of those first, in this transaction.
     int deleted = 0;
     if (!rowseal::deleteRows(db, QStringLiteral("users"), QStringLiteral("user_id = :user_id"),
                              { { QStringLiteral(":user_id"), userId } }, &deleted)
@@ -977,9 +943,8 @@ void UserDatabase::sweepExpired() {
 bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUserId) {
     auto guard = acquire();
 
-    // Held now, or given up lately by somebody else: a name people know is
-    // not free to the next taker the moment its holder lets it go. The
-    // account that gave it up may take it back.
+    // Held now, or given up lately by somebody else: a known name is not free to the next taker the moment its
+    // holder lets it go. The account that gave it up may take it back.
     const QString skeleton = skeletonIndex(username);
 
     // A held name counts whatever its row's seal says: refusing a name is the safe side.
@@ -1022,7 +987,6 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     const std::string &newPassword,
     const std::string &newProfilePic,
     const ProfileExtras &extras) {
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, userId };
 
     auto guard = acquire();
@@ -1031,9 +995,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     if (!beginTransaction(db, "updateUser"))
         return UpdateResult::Failed;
 
-    // Same connection and transaction as the UPDATE below, so the row stays
-    // locked in between. The pictures are compared by their hashes and never
-    // read: they are megabytes, and this holds the row.
+    // Same connection and transaction as the UPDATE below, so the row stays locked. Pictures are compared by hash,
+    // never read: they are megabytes, and this holds the row.
     QSqlQuery select(db);
     select.prepare(QStringLiteral(R"SQL(
         SELECT %1
@@ -1051,8 +1014,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         return UpdateResult::NotFound;
     }
 
-    // Compared as plain text: the stored values are sealed, and a seal never
-    // comes out the same twice.
+    // Compared as plain text: the stored values are sealed, and a seal never comes out the same twice.
     const quint64 rowId = static_cast<quint64>(userId);
     const QString existingUsername = openColumn(select, "username");
 
@@ -1073,9 +1035,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
 
     const bool passwordChange = !qNewPassword.isEmpty();
 
-    // The current password was checked against this hash before the row was
-    // locked; changed since (another session's new password), it no longer
-    // speaks for the account.
+    // The current password was checked against this hash before the row was locked; changed since (another
+    // session's new password), it no longer speaks for the account.
     if (passwordChange && (checkedHash.empty() || existingPassword.toStdString() != checkedHash)) {
         qWarning() << "updateUser: current password not checked against the stored one for userId:" << userId;
         db.rollback();
@@ -1102,8 +1063,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         fields << "must_change_password = 0";
     }
 
-    // Written here, not by a trigger, so the one function both sides of
-    // the wire agree on is the only thing producing this value.
+    // Written here, not by a trigger, so only the function both sides of the wire agree on makes this value.
     const QString newAvatarHash = User::avatarHashOf(qNewProfilePic);
     if (extras.clearAvatar) {
         if (!existingAvatarHash.isEmpty()) {
@@ -1161,8 +1121,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     }
 
     if (fields.isEmpty()) {
-        // Distinct from Updated on purpose: callers reading both as success
-        // is how a missing authorisation check became a privilege escalation.
+        // Distinct from Updated: reading both as success let a missing authorisation check escalate privilege.
         db.rollback();
         return UpdateResult::NoChange;
     }
@@ -1202,8 +1161,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         return UpdateResult::Failed;
     }
 
-    // A name given up stays this account's to take back, and nobody else's,
-    // for kReleasedUsernameDays; one taken back is no longer held for it.
+    // A name given up stays this account's alone to take back for kReleasedUsernameDays; one taken back is released.
     if (!qNewUsername.isEmpty() && qNewUsername != existingUsername
         && !reserveReleasedUsername(db, skeletonIndex(existingUsername), skeletonIndex(qNewUsername), userId)) {
         db.rollback();
@@ -1218,8 +1176,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
 QString UserDatabase::loginSaltFor(const QString& username) {
     const QString index = cipher_->usernameIndex(username);
 
-    // Keyed through the index, so nobody without the key can tell this
-    // from a salt an account chose.
+    // Keyed through the index, so without the key this cannot be told from a salt an account chose.
     static const QByteArray tag("SynapSYS-decoy-salt", 20);   // with its terminating zero
     unsigned char decoy[synapsys::auth::kLoginSaltBytes];
     crypto_generichash_state state;
@@ -1272,13 +1229,9 @@ namespace {
     };
 
     /**
-     * @brief The account's set of codes and who wrote it, its row locked to the commit.
-     *
-     * Every write of the codes, their wraps or the keyring wrap locks this
-     * row first, so they are taken one after another for one account; so
-     * does a device list that removes devices.
-     *
-     * @return nothing for no active account, a row without its seal, or a read error.
+     * @brief The account's codes and who wrote them, its row locked to the commit; nothing for no active account,
+     * no seal, or a read error. Every write of the codes, their wraps or the keyring wrap locks this row first, so
+     * they run one after another per account; so does a device list that removes devices.
      */
     std::optional<CodeRow> lockedCodeRow(QSqlDatabase& db, quint64 userId) {
         QSqlQuery query(db);
@@ -1319,9 +1272,8 @@ namespace {
     };
 
     /**
-     * @brief Reads the account's device list, unlocked: read after the account's row is locked, it is
-     *        the one a removing publish (which locks that row first) committed, or will wait for.
-     * @return Nothing on a read error.
+     * @brief Reads the device list unlocked: after the account row is locked, it is the one a removing publish
+     * (which locks that row first) committed, or will wait for. @return Nothing on a read error.
      */
     std::optional<ListRow> listRowOf(QSqlDatabase& db, quint64 userId) {
         QSqlQuery query(db);
@@ -1468,10 +1420,8 @@ namespace {
     }
 
     /**
-     * @brief A new admit token for the account, of which only the hash is kept, for kAdmitLifetimeMs.
-     *
-     * The account's expired tokens go first, and the oldest past
-     * kMaxAdmitTokens, so what one account keeps here stays small.
+     * @brief A new admit token, only its hash kept, for kAdmitLifetimeMs. Expired tokens go first, and the oldest
+     * past kMaxAdmitTokens, so what one account keeps here stays small.
      */
     bool issueAdmitToken(QSqlDatabase& db, quint64 userId, QByteArray* token) {
         const QVariant user = QVariant::fromValue(userId);
@@ -1520,13 +1470,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Spends the admit token whose hash is @p hash, if one on file is unexpired and sealed.
-     *
-     * Every held token is compared, in constant time, the match or not.
-     *
-     * @return 1 spent, 0 no such token, -1 a read or write error.
-     */
+    /** @brief Spends the unexpired, sealed admit token hashed @p hash, comparing all in constant time. @return 1 spent, 0 none, -1 error. */
     int spendAdmitToken(QSqlDatabase& db, quint64 userId, const QByteArray& hash) {
         const QVariant user = QVariant::fromValue(userId);
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1558,14 +1502,7 @@ namespace {
         return deleted == 1 ? 1 : 0;
     }
 
-    /**
-     * @brief What the code in @p slot opens: its wrap, the keyring wrap, and a new admit token.
-     *
-     * Nothing (opened false) unless both wraps are on file; the token is
-     * made only then.
-     *
-     * @return false on a read or write error.
-     */
+    /** @brief What the code in @p slot opens (its wrap, the keyring wrap, a new admit token) if both wraps are on file. @return false on error. */
     bool openSlot(QSqlDatabase& db, quint64 userId, const QStringList& entries, int slot, UserDatabase::CodeOpening* out) {
         *out = UserDatabase::CodeOpening();
 
@@ -1640,14 +1577,9 @@ namespace {
     }
 
     /**
-     * @brief Whether a new set may be written with what came with it, on the account's locked row.
-     *
-     * Who writes first (codeset::writerRefusal()), on the row locked here,
-     * after which a list that removes the author is either committed and
-     * read below, or waits for this write and then clears what it wrote.
-     * An account with a device list gives wraps when @p requireWraps; a
-     * keyring wrap never goes back to an older version, nor past the
-     * device list version + 1.
+     * @brief Whether a new set may be written, on the account's locked row. Who writes first: codeset::writerRefusal();
+     * a list removing the author is then either committed and read below, or waits and clears what this wrote. Wraps are
+     * required when @p requireWraps and a list exists; the keyring wrap never goes back, nor past the list version + 1.
      */
     UserDatabase::CodesWrite checkNewSet(QSqlDatabase& db, quint64 userId, codeset::Writer writer,
                                          const UserDatabase::CodesAuthor& author, const QVector<UserDatabase::CodeWrap>* wraps,
@@ -1705,8 +1637,7 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         return BackupReset::Failed;
     }
 
-    // An unknown account answers like a wrong code, and so does a row
-    // without its seal: its codes are not ones the server wrote.
+    // An unknown account answers like a wrong code, and so does a row without its seal: not codes the server wrote.
     if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) {
         db.rollback();
         return BackupReset::InvalidCode;
@@ -1716,8 +1647,7 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
     const QStringList entries = codeEntriesOf(query.value("backup_codes").toString());
     query.finish();
 
-    // Every entry compared, the match or not: the time taken says nothing
-    // of where in the set, or whether, the code was. A spent one matches nothing.
+    // Every entry compared, match or not, so the time says nothing of whether or where the code was; a spent one matches nothing.
     const int slot = codeset::slotOf(entries, entry);
     if (slot < 0) {
         db.rollback();
@@ -1731,8 +1661,7 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         return BackupReset::Failed;
     }
 
-    // The code is spent by the reset (it clears every code), in this very
-    // transaction: if anything fails, the code is still there to try again.
+    // The reset spends the code (it clears every code) in this transaction: on any failure it is still there to try again.
     if (!resetCredentialRow(db, id, newHash, saltHex)) {
         db.rollback();
         return BackupReset::Failed;
@@ -1790,8 +1719,7 @@ UserDatabase::CodesWrite UserDatabase::replaceBackupCodes(uint64_t userId, const
             return CodesWrite::Failed;
         }
 
-        // 0 means the user id matched nothing active: fresh codes are never the
-        // same JSON as the stored ones.
+        // 0: the user id matched nothing active; fresh codes never equal the stored JSON.
         if (update.numRowsAffected() != 1) {
             qWarning() << "replaceBackupCodes: no active user with id" << userId;
             db.rollback();
@@ -2126,12 +2054,7 @@ namespace {
         return shape.match(text).hasMatch();
     }
 
-    /**
-     * @brief The slot as it is sealed: "kind|own|used|hash".
-     *
-     * The same length for every slot of one kind of hash, used or not, so
-     * what the column holds says nothing by its size.
-     */
+    /** @brief The slot as sealed, "kind|own|used|hash": one length for every slot of one hash kind, so its size says nothing. */
     QString slotText(char kind, bool own, qint64 usedMs, const QString& hash) {
         return QStringLiteral("%1|%2|%3|%4")
             .arg(QChar::fromLatin1(kind))
@@ -2163,9 +2086,8 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     // A row without its seal is unread: neither its code nor its mark is the server's.
     if (!rowseal::verify(QStringLiteral("users"), query.record())) return slot;
 
-    // A value that does not open, or does not parse, reads as no code: the
-    // client then sets one up again, rather than the account keeping one
-    // nobody can check.
+    // A value that does not open or parse reads as no code: the client sets one up again, rather than the account
+    // keeping one nobody can check.
     const bool sealed = !query.value("apoptosis").isNull();
     const QString text = sealed ? openColumn(query, "apoptosis") : QString();
     const QStringList parts = text.split(QLatin1Char('|'));
@@ -2182,11 +2104,10 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     slot.wipeMark = query.value("wipe_mark").toString();
     query.finish();
 
-    // Accounts from before the column are given their mark the first time it is asked for.
+    // An account without a mark is given one the first time it is asked for.
     if (!isWipeMark(slot.wipeMark)) {
         const QString mark = newWipeMark();
-        // On a failure the code read above is still returned, unconfirmed:
-        // a login that matched it is then refused as busy, not as wrong.
+        // On a failure the code is still returned, unconfirmed: a login that matched it is refused as busy, not wrong.
         if (!beginTransaction(db, "apoptosisOf")) {
             slot.wipeMark.clear();
             return slot;
@@ -2308,12 +2229,9 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     if (userId == 0 || !isWipeMark(profile.wipeMark) || !keepsSecret(profile.extraHash))
         return false;
 
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, userId };
 
-    // What the log's details say of it, before the transaction and apart from
-    // it; see forgetNamedInAuditDetails(). Done again by a retry if the
-    // rest fails.
+    // The log's details first, apart from the transaction (forgetNamedInAuditDetails()); a retry does it again.
     if (!forgetNamedInAuditDetails(userId)) return false;
 
     auto guard = acquire();
@@ -2338,8 +2256,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         return false;
     };
 
-    // The code that was typed must still be the account's: one set meanwhile
-    // from another session stays, and only the data goes.
+    // The typed code must still be the account's: one set meanwhile from another session stays, and only the data goes.
     bool replaceSlot = false;
     {
         QSqlQuery current(db);
@@ -2414,7 +2331,6 @@ QString UserDatabase::getRecoveryKey(
 }
 
 bool UserDatabase::reactivateUser(qint64 userId) {
-    // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
 
     auto guard = acquire();
@@ -2503,9 +2419,8 @@ bool UserDatabase::upsertSignedPrekey(
     query.bindValue(":new_sig", sigHex);
     query.bindValue(":new_created_at", createdAtMs);
 
-    // Read committed: the hold below finds no row on a first upload, and under
-    // repeatable read its locking read of nothing would lock the gap, so two
-    // first uploads at once would deadlock on their inserts.
+    // Read committed: the hold below finds no row on a first upload, and under repeatable read its locking read would
+    // lock the gap, so two first uploads at once would deadlock on their inserts.
     QSqlQuery isolation(db);
     if (!isolation.exec(QStringLiteral("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))) {
         qWarning() << "upsertSignedPrekey failed:" << isolation.lastError().text();
@@ -2678,8 +2593,7 @@ UserDatabase::DmBundles UserDatabase::fetchDmBundles(uint64_t targetUserId, cons
     if (!beginTransaction(db, "fetchDmBundles"))
         return result;
 
-    // Read here rather than via getDmIdentityKeys(), which would take a
-    // second connection and break the atomicity of the bundle.
+    // Read here, not via getDmIdentityKeys(): a second connection would break the bundle's atomicity.
     QSqlQuery idQuery(db);
     idQuery.prepare(QStringLiteral(R"SQL(
         SELECT %1
@@ -2807,12 +2721,7 @@ UserDatabase::DmBundles UserDatabase::fetchDmBundles(uint64_t targetUserId, cons
 // ---------------------------------------------------------------------------
 
 namespace {
-    /**
-     * @brief "(:prefix0, :prefix1, ...)" for an IN over @p values, each bound into @p binds.
-     *
-     * The values are device ids, checked before they reach here; bound
-     * anyway, never written into the statement.
-     */
+    /** @brief "(:prefix0, :prefix1, ...)" for an IN over @p values (checked device ids), bound into @p binds, never written in. */
     QString inList(const QString &prefix, const QStringList &values, QVariantMap *binds) {
         QStringList names;
         for (qsizetype i = 0; i < values.size(); ++i) {
@@ -2915,9 +2824,8 @@ UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint
 
     const QVariant user = QVariant::fromValue<quint64>(userId);
 
-    // A list that removes devices takes the account's row first, as the writers of the codes do:
-    // a set a removed device writes at the same moment is either here to be cleared, or written
-    // after this, when that device is no longer on the list and is refused.
+    // A list that removes devices takes the account row first, as the codes writers do: a set a removed device
+    // writes at the same moment is either here to be cleared, or written after this and refused.
     std::optional<CodeRow> codes;
     if (!removed.isEmpty()) {
         codes = lockedCodeRow(db, userId);
@@ -2927,8 +2835,7 @@ UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint
         }
     }
 
-    // What is on file, locked to the commit: two publishes at once are taken
-    // one after the other, and the second finds the version moved on.
+    // What is on file, locked to the commit: of two publishes at once, the second finds the version moved on.
     QSqlQuery current(db);
     current.prepare(QStringLiteral("SELECT %1 FROM dm_device_lists WHERE user_id = :user_id FOR UPDATE")
                         .arg(rowseal::selectList(QStringLiteral("dm_device_lists"))));
@@ -2955,8 +2862,7 @@ UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint
     }
     current.finish();
 
-    // A publish a backup code admitted spends its token with the list it
-    // writes: a list that is not stored leaves the token to be used again.
+    // An admitted publish spends its token with the list it writes: a list not stored leaves the token usable.
     if (admitHash) {
         const int spent = spendAdmitToken(db, userId, *admitHash);
         if (spent <= 0) {
@@ -3020,8 +2926,7 @@ UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint
         }
     }
 
-    // Whatever a removed device had here goes with it: its prekeys, what waits
-    // for it, and its ways back in without the password.
+    // Whatever a removed device had here goes: its prekeys, what waits for it, its ways back in without the password.
     if (!removed.isEmpty()) {
         QVariantMap gone{ { QStringLiteral(":user_id"), user } };
         const QString set = inList(QStringLiteral("gone"), removed, &gone);
@@ -3129,10 +3034,9 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         while (pins.next()) pinned << pins.value(0).toString();
     }
 
-    // Everything made under the old keys, for any of its devices, its sync log among it, and
-    // the codes' wraps of the old code key with its keyring wrap and any admit token. The list
-    // first, then the admit tokens and what follows the list, in storeDeviceList()'s order, so
-    // an admitted publish at the same moment waits on this rather than locking it the other way.
+    // Everything made under the old keys for any device, sync log included, the old code key's wraps, the keyring
+    // wrap and any admit token. The list first, then the admit tokens and what follows the list, in storeDeviceList()'s
+    // order, so an admitted publish at the same moment waits on this rather than locking it the other way.
     const QVariantMap byUser{ { QStringLiteral(":user_id"), user } };
     const bool cleared =
            rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
@@ -3394,8 +3298,7 @@ quint64 UserDatabase::queueDmControl(
     const QString &fromDeviceId,
     const QString &kind,
     const QJsonObject &payload) {
-    // What is held is a request, an answer or a small edit; anything larger
-    // is not one, and is not stored to be replayed at the recipient later.
+    // A request, an answer or a small edit; anything larger is none of them, and is not stored to replay later.
     const QString payloadJson = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
     if (payloadJson.size() > kMaxDmControlPayloadBytes) return 0;
 
@@ -3405,11 +3308,8 @@ quint64 UserDatabase::queueDmControl(
     if (!beginTransaction(db, "queueDmControl"))
         return 0;
 
-    // A new request from the same device replaces the one before it: the
-    // recipient device answers the latest, and the table does not grow by one
-    // row per click. An ending likewise: there is one conversation to end;
-    // but not one told to the account's own devices, each about another
-    // conversation.
+    // A new request or ending from the same device replaces the one before: the recipient answers the latest, and the
+    // table does not grow per click. Not one told to the account's own devices: each is about another conversation.
     const bool ownEnding = kind == QLatin1String("END") && toUserId == fromUserId;
     if (kind == QLatin1String("REQUEST") || (kind == QLatin1String("END") && !ownEnding)) {
         QSqlQuery supersede(db);
@@ -3432,8 +3332,7 @@ quint64 UserDatabase::queueDmControl(
         }
     }
 
-    // Edits are the one kind a single sender can pile up: bounded per sender
-    // too, so one partner cannot crowd out everyone else's requests.
+    // Edits alone pile up from one sender: bounded per sender too, so one partner cannot crowd out everyone's requests.
     if (kind == QLatin1String("EDIT")) {
         QSqlQuery mine(db);
         mine.prepare(R"SQL(
@@ -3454,8 +3353,7 @@ quint64 UserDatabase::queueDmControl(
         }
     }
 
-    // Bounded per recipient device, like the message mailbox, in rows and in
-    // bytes: everything held is read in one go at its next login.
+    // Bounded per recipient device in rows and bytes, like the message mailbox: a login reads it all in one go.
     QSqlQuery count(db);
     count.prepare(R"SQL(
         SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
@@ -3729,9 +3627,8 @@ int UserDatabase::replaceFormerDefaultAvatars(uint64_t ownerId, const QString& o
         // Whose they are, so the roster reads them again; the owner's becomes the crown, the rest none.
         const QString ownerHash = User::avatarHashOf(ownerPicture);
         for (const QString& hash : std::as_const(former)) {
-            // One hash at a time in a transaction: the accounts that hold it
-            // are read, and held, before the writes clear the very hash that
-            // finds them; only rows whose seal held are sealed again.
+            // One hash at a time in a transaction: its accounts are read and held before the writes clear the very hash
+            // that finds them; only rows whose seal held are sealed again.
             QSqlDatabase& db = guard.db();
             if (!beginTransaction(db, "replaceFormerDefaultAvatars")) continue;
 
@@ -3833,8 +3730,7 @@ std::vector<Expression> UserDatabase::expressions() {
     std::vector<Expression> out;
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    // created_by is not sealed (the database clears it when its account
-    // goes), so it is read beside the sealed columns.
+    // created_by is not sealed (the database clears it when its account goes): read beside the sealed columns.
     query.prepare(QStringLiteral("SELECT %1, created_by FROM expressions ORDER BY expression_id")
                       .arg(rowseal::selectList(QStringLiteral("expressions"))));
     if (!query.exec()) {
@@ -4026,11 +3922,7 @@ namespace {
     using synapsys::auth::kResumeChainBytes;
     using synapsys::auth::kResumeSecretBytes;
 
-    /**
-     * What the database keeps of a resume token's secret: a digest under its
-     * own domain, so the column is worth nothing as anything else. The secret
-     * is random and as long as a key, so no salt and no slow hash are needed.
-     */
+    /** @brief A resume secret's stored digest, under its own domain; random and as long as a key, it needs no salt or slow hash. */
     QByteArray resumeDigest(const QByteArray& secret) {
         static const QByteArray domain("SynapSYS-resume-v1", 19);   // with its terminating zero
 
@@ -4046,26 +3938,26 @@ namespace {
         return QByteArray(reinterpret_cast<const char*>(digest), sizeof(digest)).toHex();
     }
 
-    /** Random bytes, as many as asked for. */
+    /** @brief Random bytes, as many as asked for. */
     QByteArray randomBytes(int count) {
         QByteArray bytes(count, Qt::Uninitialized);
         randombytes_buf(bytes.data(), static_cast<size_t>(bytes.size()));
         return bytes;
     }
 
-    /** Whether a stored digest is the presented one, in time that does not depend on where they differ. */
+    /** @brief Whether a stored digest is the presented one, in time that does not depend on where they differ. */
     bool sameDigest(const QByteArray& stored, const QByteArray& presented) {
         return stored.size() == presented.size()
             && sodium_memcmp(stored.constData(), presented.constData(), static_cast<size_t>(presented.size())) == 0;
     }
 
-    /** Seals one chain again after a write to it, in the write's transaction. */
+    /** @brief Seals one chain again after a write to it, in the write's transaction. */
     bool resealResumeChain(QSqlDatabase& db, const QString& chain) {
         return rowseal::reseal(db, QStringLiteral("resume_chains"), QStringLiteral("chain_id = :seal_chain"),
                                { { QStringLiteral(":seal_chain"), chain } });
     }
 
-    /** Ends one chain on a connection that is in a transaction, telling the anchor first. */
+    /** @brief Ends one chain on a connection that is in a transaction, telling the anchor first. */
     bool deleteResumeChain(QSqlDatabase& db, const QString& chain) {
         if (rowseal::deleteRows(db, QStringLiteral("resume_chains"), QStringLiteral("chain_id = :chain"),
                                 { { QStringLiteral(":chain"), chain } }))
@@ -4075,11 +3967,7 @@ namespace {
         return false;
     }
 
-    /**
-     * Ends the chains @p where matches in a short transaction of its own, for
-     * a connection that is in none: the anchor's locking read and the delete
-     * together, and the locks gone again at once.
-     */
+    /** @brief Ends the chains @p where matches in a short transaction of its own (the connection is in none); locks go at once. */
     bool deleteResumeChainsAlone(QSqlDatabase& db, const QString& where, const QVariantMap& binds, const char* operation) {
         if (!beginTransaction(db, operation)) return false;
         if (!rowseal::deleteRows(db, QStringLiteral("resume_chains"), where, binds)) {
@@ -4098,11 +3986,9 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
 
-    // Each step in a short transaction of its own, never one around them all.
-    // A locking read of the account's chains would hold a gap of the index
-    // until commit, and many logins at once would then deadlock on each
-    // other's inserts. The cap is kept the next time if two logins of one
-    // account cross here.
+    // Each step in a short transaction of its own: a locking read of the account's chains would hold an index gap
+    // until commit, and many logins at once would deadlock on each other's inserts. If two logins of one account
+    // cross here, the cap is kept the next time.
 
     // The account's chains past their time go first.
     deleteResumeChainsAlone(db, QStringLiteral("user_id = :user_id AND (used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY "
@@ -4133,8 +4019,7 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
     for (const QString& old : surplus)
         deleteResumeChainsAlone(db, QStringLiteral("chain_id = :chain"), { { QStringLiteral(":chain"), old } }, "Ending a surplus resume chain");
 
-    // Tried twice: an insert can still lose a deadlock to another account's
-    // housekeeping, and a login is not worth failing over that.
+    // Tried twice: an insert can still lose a deadlock to another account's housekeeping, not worth a failed login.
     for (int attempt = 0; attempt < 2; ++attempt) {
         const QString chainId = QString::fromLatin1(randomBytes(kResumeChainBytes).toHex());
         QByteArray secret = randomBytes(kResumeSecretBytes);
@@ -4149,8 +4034,7 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
         insert.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
         insert.bindValue(":digest", QString::fromLatin1(resumeDigest(secret)));
 
-        // The new row and its seal in a transaction of their own: it locks
-        // only the row it adds, so none of the deadlocks above come back.
+        // The row and its seal in their own transaction, which locks only that row: none of the deadlocks above return.
         const bool started = beginTransaction(db, "startResumeChain");
         if (started && insert.exec()) {
             if (!resealResumeChain(db, chainId) || !commitTransaction(db, "startResumeChain")) {
@@ -4189,8 +4073,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     QSqlDatabase& db = guard.db();
     if (!beginTransaction(db, "resume")) return result;
 
-    // Locked to the end of the transaction: two uses of one chain at once
-    // are taken one after the other, and the second sees what the first did.
+    // Locked to the end of the transaction: two uses of one chain run one after the other, the second seeing the first.
     QSqlQuery query(db);
     query.prepare(QStringLiteral(R"SQL(
         SELECT %1,
@@ -4209,8 +4092,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
         db.rollback();
         return result;
     }
-    // A chain without its seal is one the server never handed out: refused,
-    // and left in place for whoever looks into it.
+    // A chain without its seal was never handed out: refused, and left in place for whoever looks into it.
     if (!query.next() || !rowseal::verify(QStringLiteral("resume_chains"), query.record())) {
         db.rollback();
         result.outcome = Resumption::Outcome::Refused;
@@ -4227,10 +4109,8 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     const bool isNext    = !next.isEmpty() && sameDigest(next, presented);
     const bool isCurrent = sameDigest(current, presented);
 
-    // The chain's id with a secret it does not hold. Nobody has the id
-    // without having had one of its tokens, so this is an old token used
-    // again: by the device, or by someone holding a copy, and which one
-    // cannot be told. The chain ends, for both.
+    // The chain's id with a secret it no longer holds: only a holder of one of its tokens has the id, so an old token
+    // is used again, by the device or by a copy, and which cannot be told. The chain ends, for both.
     if (!isNext && !isCurrent) {
         if (deleteResumeChain(db, chain) && commitTransaction(db, "resume")) {
             result.outcome = Resumption::Outcome::Replayed;
@@ -4259,16 +4139,14 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     QByteArray fresh = randomBytes(kResumeSecretBytes);
     QSqlQuery update(db);
     if (isNext) {
-        // The device has the last one handed out: it becomes the chain's
-        // own, and the one before it is good for nothing from now on.
+        // The device has the last one handed out: it becomes the chain's own, and the one before it is void.
         update.prepare(R"SQL(
             UPDATE resume_chains
             SET current_hash = next_hash, next_hash = :fresh, used_at = UTC_TIMESTAMP()
             WHERE chain_id = :chain
         )SQL");
     } else {
-        // The device never got the last one handed out, or never kept it:
-        // that one is replaced, and good for nothing from now on.
+        // The device never got or kept the last one handed out: it is replaced, and void.
         update.prepare(R"SQL(
             UPDATE resume_chains
             SET next_hash = :fresh, used_at = UTC_TIMESTAMP()
@@ -4311,8 +4189,7 @@ bool UserDatabase::resumeChainStands(const QString& chain, uint64_t userId) {
     query.bindValue(":chain", chain);
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // An error, or a row without its seal, reads as ended: a login that
-    // cannot be confirmed does not stand.
+    // An error, or a row without its seal, reads as ended: a login that cannot be confirmed does not stand.
     return query.exec() && query.next() && rowseal::verify(QStringLiteral("resume_chains"), query.record());
 }
 
@@ -4359,9 +4236,8 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     if (!beginTransaction(db, "queueDmMessageMailbox"))
         return MailboxResult::Failed;
 
-    // Counted and inserted as one, so two senders arriving together cannot
-    // both squeeze past the cap; and bounded per sender within the whole, so
-    // one device away cannot have its mailbox filled by one other person.
+    // Counted and inserted as one, so two senders together cannot both squeeze past the cap; bounded per sender
+    // within it, so one person cannot fill an offline device's mailbox.
     QSqlQuery count(db);
     count.prepare(R"SQL(
         SELECT COUNT(*), COALESCE(SUM(from_user_id = :from), 0)
@@ -4779,9 +4655,8 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
     if (more) *more = false;
     const int limit = std::clamp(q.limit, 1, 100);
 
-    // Only fixed text goes into the statement; every value the reader chose
-    // is bound. The limit is a number clamped above, one past it to tell
-    // whether there is more.
+    // Only fixed text goes into the statement; every value the reader chose is bound. The limit is a clamped number,
+    // one past it to tell whether there is more.
     QString sql = QStringLiteral("SELECT %1 FROM audit_log WHERE 1 = 1").arg(rowseal::selectList(QStringLiteral("audit_log")));
     if (q.before != 0) sql += QStringLiteral(" AND entry_id < :before");
     if (q.actorId != 0) sql += QStringLiteral(" AND actor_id = :actor_id");
@@ -4847,16 +4722,13 @@ int UserDatabase::pruneAuditLog(uint64_t beforeId) {
 bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     if (userId == 0) return true;
 
-    // One random alias for all of this account's entries: they still read
-    // as one actor, a moderator's record stays one record, and nothing in
-    // them leads back to who it was.
+    // One random alias for all of this account's entries: they still read as one actor, a moderator's record stays
+    // one, and nothing leads back to who it was.
     quint64 alias = 0;
     while (alias == 0) randombytes_buf(&alias, sizeof(alias));
 
-    // The entries it wrote or is the target of, held first: once written
-    // they read as anybody's, and only those whose seal held are sealed
-    // again. Two holds, each along its own index; an entry in both is
-    // simply sealed twice.
+    // Its entries as writer or target, held first: once written they read as anybody's, and only those whose seal
+    // held are sealed again. Two holds along their own indexes; an entry in both is sealed twice.
     rowseal::Hold acted;
     rowseal::Hold targeted;
     if (!acted.read(db, QStringLiteral("audit_log"), QStringLiteral("actor_id = :seal_user"),
@@ -4890,15 +4762,12 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
 bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
     if (userId == 0) return true;
 
-    // Their own connection and transactions, not the caller's: the details
-    // are an unindexed text column, so these read every entry. Taken in
-    // chunks of entries by id, each in READ COMMITTED and committed alone,
-    // they lock only the rows they pass and only for a moment, and nobody
-    // writing an audit entry waits on a scan of the whole log.
+    // Own connection and transactions: the details are an unindexed text column, so this reads every entry. In
+    // chunks by id, each READ COMMITTED and committed alone, it locks only the rows it passes, for a moment, and
+    // no audit write waits on a scan of the whole log.
     constexpr int kChunk = 2000;
     const QString id = QString::number(userId);
-    // An entry that names the account holds its id as text: the rest are
-    // passed over without being parsed.
+    // An entry naming the account holds its id as text: the rest are passed over unparsed.
     const QString pattern = QStringLiteral("%") + id + QStringLiteral("%");
 
     auto guard = acquire();
@@ -4934,9 +4803,8 @@ bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
               AND action LIKE 'overwrite.%' AND JSON_VALUE(details, '$.member.id') = :user_id
         )SQL");
 
-        // Entries of any kind that name them by id alone: a member as plain text
-        // (a reflex's saved value, as older entries wrote it), or a value among
-        // a step's arguments (a reflex paused over what it did to them).
+        // Entries of any kind naming them by id alone: as plain text (a reflex's saved value, as older entries wrote it),
+        // or among a step's arguments (a reflex paused over what it did to them).
         QSqlQuery memberId(db);
         memberId.prepare(R"SQL(
             UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
@@ -4958,11 +4826,9 @@ bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
             q->bindValue(":user_id", id);
         }
 
-        // The entries the three will write, held first: once written they no
-        // longer match, and only those whose seal held are sealed again. The
-        // conditions are those of the three above, on the entries as they are
-        // now; the first two never meet in one entry, and the third looks at
-        // a part the others leave alone.
+        // The entries the three will write, held first: once written they no longer match, and only those whose seal held
+        // are sealed again. Same conditions as the three, on the entries as they are now; the first two never meet in one
+        // entry, and the third looks at a part the others leave alone.
         rowseal::Hold hold;
         const QString named = QStringLiteral(
             "entry_id > :seal_last AND entry_id <= :seal_upper AND details LIKE :seal_pattern "

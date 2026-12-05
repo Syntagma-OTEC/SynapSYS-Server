@@ -1,25 +1,11 @@
 /**
  * @file AttachmentDatabase.h
- * @brief Stores attachment blobs in MongoDB, in chunks.
+ * @brief Stores attachment blobs in MongoDB, in chunks: blobs are client-encrypted, the server sees only bytes.
  * @author SashexSRB
  *
- * Every blob arrives encrypted under a key the server never sees, so nothing
- * here can tell an image from noise, and nothing tries to. What is stored is
- * who uploaded it, who may fetch it, how long it lives, and the bytes.
- *
- * Two collections, the same split GridFS makes: one document per attachment
- * and one per chunk, so fetching chunk n reads one document and no chunk is
- * near the 16 MB document limit. Chunks are written as they arrive and the
- * attachment's own document last, so a file is fetchable only once whole. Both carry an expiry that a TTL index acts on:
- * a channel upload that never gets sent, or a DM file its recipient never
- * collects, disappears on its own. Sending a channel message clears the expiry
- * of the files it names; they live until that message is deleted.
- *
- * A reflex's pictures and videos are shown by many messages, so they belong to
- * the reflex instead: held while it, or one of its kept versions, names them,
- * and kept after that while a message still shows them. A third collection,
- * of uses, says which messages show them and in which channels, which is also
- * who may fetch them.
+ * Chunks are written first and the record last, so a file is fetchable only once whole. Unsent uploads and
+ * uncollected DM files expire; a sent channel file lives until its message goes. A reflex's blobs live while
+ * the reflex or a kept version names them, then while a message (a row in the uses collection) shows them.
  */
 
 #pragma once
@@ -55,9 +41,8 @@ namespace synapsys::services {
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
         QList<uint64_t> syncPins; ///< For a DM file, the accounts whose sync log keeps it: not deleted, and not expiring, while any does.
 
-        // files that cross a Plexus link. A file for a person on a linked server is uploaded here (toLinkId,
-        // toRemoteUser; recipient 0; devices the sender's others) and pushed with its message; one pushed here from a
-        // linked server is parked for its recipient under a derived id (fromLinkId, fromRemoteUser; owner 0).
+        // Plexus link files: one for a linked server is uploaded here (to*, recipient 0) and pushed with its message;
+        // one pushed here is parked for its recipient under a derived id (from*, owner 0).
         uint64_t toLinkId = 0;        ///< The link it goes over; 0 for a file that stays here.
         uint64_t toRemoteUser = 0;    ///< The person there it is for.
         QStringList pushedFor;        ///< The sends (base64 sendIds) it was pushed with and no delivery was heard of yet.
@@ -65,10 +50,8 @@ namespace synapsys::services {
         uint64_t fromLinkId = 0;      ///< The link it came over; 0 for a file uploaded here.
         uint64_t fromRemoteUser = 0;  ///< The person there who sent it.
 
-        // files of Plexus Hubs (scope "hub"). On a hub's host: uploaded there by a member of its own (owner,
-        // hubFp this server) or parked from a linked server under its derived id (fromLinkId, owner 0), and bound to the
-        // post that names it (hubPost). On a member's home server for a hub hosted elsewhere: an upload waiting for the
-        // act that names it (toLinkId = the link to the host), queued with that act and deleted here then.
+        // Hub files. On the host: a local member's upload or one parked from a link (owner 0), bound to its post.
+        // On a member's home server: an upload waiting for its act (toLinkId = link to the host), deleted once queued.
         QString hub;                  ///< The hub it is for; empty for any other file.
         QString hubFp;                ///< On the host: the author's server (64 lower-case hex digits).
         uint64_t hubUser = 0;         ///< On the host: the author's account there.
@@ -90,34 +73,15 @@ namespace synapsys::services {
     /** @brief The attachment and chunk collections. */
     class AttachmentDatabase {
     public:
-        /**
-         * @brief Connects with the message database's settings and ensures the indexes.
-         * @throws std::runtime_error if the .env cannot be read.
-         */
+        /** @brief Connects with the message database's settings and ensures the indexes. @throws std::runtime_error without a .env. */
         AttachmentDatabase();
 
-        /**
-         * @brief Stores one chunk of an upload still arriving.
-         *
-         * Invisible to a fetch until finish() writes the record. The expiry
-         * is for a chunk nobody comes back for, one of an upload the server
-         * stopped in the middle of.
-         *
-         * @param id The attachment.
-         * @param index Which chunk, from 0.
-         * @param data Its bytes.
-         * @param orphanedAt When it goes if the upload is never finished.
-         * @return false if the write failed.
-         */
+        /** @brief Stores one chunk of an upload, unfetchable until finish(); @p orphanedAt: when it goes if never finished. */
         bool putChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt);
 
         /**
-         * @brief Writes the record of an upload whose chunks are all stored, which makes it fetchable.
-         *
-         * The chunks take the record's expiry, so they live exactly as long as it does.
-         *
-         * @param record What was uploaded; its id must be unused.
-         * @return false if the write failed; the chunks are deleted if so.
+         * @brief Writes the record of a whole upload, making it fetchable; the chunks take its expiry.
+         * @p record: its id must be unused. @return false if the write failed; the chunks are deleted then.
          */
         bool finish(const AttachmentRecord& record);
 
@@ -127,81 +91,39 @@ namespace synapsys::services {
         /** @brief Looks an attachment up. @return The record, or nothing if there is none or it has expired. */
         std::optional<AttachmentRecord> find(const QString& id);
 
-        /**
-         * @brief One chunk of an attachment.
-         * @param id The attachment.
-         * @param index Which chunk, from 0.
-         * @return Its bytes, empty if there is no such chunk.
-         */
+        /** @brief One chunk of an attachment, from 0. @return Its bytes, empty if there is no such chunk. */
         QByteArray chunk(const QString& id, int index);
 
         /** @return Chunks [@p from, @p to) of an attachment joined; empty when one is missing. */
         QByteArray chunks(const QString& id, int from, int to);
 
-        /**
-         * @brief Whether every id names one of this user's unsent channel uploads.
-         * @param ids The attachments a message is about to name.
-         * @param owner The message's author.
-         * @return true if all of them do.
-         */
+        /** @brief Whether every id names one of @p owner's unsent channel uploads. */
         bool areUnsentChannelUploads(const QVector<QString>& ids, uint64_t owner);
 
         /**
          * @brief Ties channel uploads to the message that names them, so they no longer expire.
-         *
-         * Each is claimed only if no message has it yet, and all of them or
-         * none count: two messages sent at once naming one blob cannot both
-         * take it.
-         *
-         * @param ids The attachments.
-         * @param owner Their uploader, who is the message's author.
-         * @param messageId The message.
+         * Each is claimed only if no message has it yet: two messages sent at once cannot both take one blob.
          * @return false if any id was not this owner's unsent channel upload.
          */
         bool bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
-        /**
-         * @brief Moves what is bound to @p from over to @p to: a scheduled post's files to the message it becomes.
-         * @return false if the write failed.
-         */
+        /** @brief Moves what is bound to @p from over to @p to: a scheduled post's files to the message it becomes. */
         bool rebindMessage(uint64_t from, uint64_t to);
 
-        /**
-         * @brief Whether every id is one a reflex may show: already its own, or one of the saver's unsent channel uploads.
-         * @param ids The blobs its definition names.
-         * @param saver Who is saving it.
-         * @param reflexId The reflex.
-         * @return true if all of them are.
-         */
+        /** @brief Whether every id is one a reflex may show: already its own, or one of the saver's unsent channel uploads. */
         bool areShowableByReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId);
 
         /**
          * @brief Gives the saver's unsent uploads among @p ids to the reflex, held, so they no longer expire.
-         *
-         * Those it already has stay as they are. The filter is the check, as
-         * in bindToMessage(): an upload a message took meanwhile is not taken.
-         *
-         * @param ids The blobs its definition names.
-         * @param saver Who saved it.
-         * @param reflexId The reflex.
+         * The filter is the check, as in bindToMessage(): an upload a message took meanwhile is not taken.
          * @return false if any id is now neither the reflex's nor taken by it.
          */
         bool takeForReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId);
 
-        /**
-         * @brief Says which of a reflex's blobs it still holds, and deletes those it does not that no message shows.
-         * @param reflexId The reflex.
-         * @param held What its definition and its kept versions name; empty once it is deleted.
-         */
+        /** @brief Sets which blobs a reflex holds and deletes the rest no message shows; @p held: empty once it is deleted. */
         void setHeldByReflex(uint64_t reflexId, const QSet<QString>& held);
 
-        /**
-         * @brief Writes down that a message shows a reflex's blobs, which keeps them and lets its readers fetch them.
-         * @param ids The blobs.
-         * @param channelId Where it is.
-         * @param messageId The message.
-         * @return false if the write failed.
-         */
+        /** @brief Notes that a message shows a reflex's blobs, which keeps them and lets its readers fetch them. */
         bool noteShown(const QVector<QString>& ids, uint64_t channelId, uint64_t messageId);
 
         /** @brief Lets one person fetch a reflex's blobs it answered them with, in words only they see; keeps nothing. */
@@ -213,27 +135,13 @@ namespace synapsys::services {
         /** @brief The channels a reflex's blob has been shown in. @return Them, each once. */
         QVector<uint64_t> channelsShowing(const QString& id);
 
-        /**
-         * @brief How many bytes of blobs one account has stored, sent or waiting.
-         *
-         * Not those a sync log keeps: they count against the cap of each log that keeps them.
-         *
-         * @param owner The uploader.
-         * @return The sum of their sizes.
-         */
+        /** @brief Bytes one account has stored, sent or waiting; not those a sync log keeps (they count against its cap). */
         qint64 bytesStoredForOwner(uint64_t owner);
 
-        /**
-         * @brief Deletes the files that belong to these messages, and lets go of the reflex blobs they showed.
-         * @param messageIds The messages being deleted.
-         * @return How many attachments went.
-         */
+        /** @brief Deletes the files of these messages and lets go of the reflex blobs they showed. @return How many went. */
         int removeForMessages(const QVector<uint64_t>& messageIds);
 
-        /**
-         * @brief Gives one of the owner's unsent channel uploads to a media album, as its cover, so it no longer expires.
-         * @return false if it was not this owner's unsent channel upload.
-         */
+        /** @brief Gives one of the owner's unsent channel uploads to a media album as its cover, so it no longer expires. */
         bool bindToAlbum(const QString& id, uint64_t owner, uint64_t albumId);
 
         /** @brief Deletes the covers of these albums. */
@@ -245,105 +153,55 @@ namespace synapsys::services {
         /** @brief The files message (or docs page) @p messageId holds, by id; records that fail their seal left out. */
         QVector<QString> filesOfMessage(uint64_t messageId);
 
-        /**
-         * @brief Deletes the owner's files among @p ids that belong to message @p messageId: what an edit of theirs let go of.
-         * @return How many went.
-         */
+        /** @brief Deletes the owner's files among @p ids on message @p messageId: what an edit let go of. @return How many went. */
         int removeOwnedOfMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
         /** @brief Deletes one attachment and its chunks. */
         void remove(const QString& id);
 
         /**
-         * @brief Deals with the files of a deleted account.
-         *
-         * Direct-message files it sent or was to receive go, since the other
-         * end of each is a mailbox that went with the account, and so do
-         * uploads it never sent; but a DM file another account's sync log
-         * keeps stays, and only this account's hold on it goes. Files on channel messages stay with their
-         * messages; with @p anonymize they no longer name who uploaded them.
-         *
-         * @param userId The deleted account.
-         * @param anonymize Whether kept channel files are reassigned.
-         * @param anonymousId The uploader they are given.
-         * @return How many files went.
+         * @brief Deals with a deleted account's files: its DM files (sent or to receive) and unsent uploads go, except a
+         * DM file another account's sync log keeps, which loses only this hold. Channel files stay with their messages;
+         * with @p anonymize they are reassigned to @p anonymousId. @return How many went.
          */
         int purgeOwner(uint64_t userId, bool anonymize, uint64_t anonymousId);
 
         /**
-         * @brief Deletes the records past their expiresAt, telling the anchor; every few minutes.
-         *
-         * Records are sealed, so no TTL index deletes them; their chunks keep
-         * one, with the same time. Lookups skip expired records meanwhile.
-         *
-         * @return How many went.
+         * @brief Deletes records past their expiresAt, telling the anchor; every few minutes. @return How many went.
+         * Records are sealed, so no TTL index may delete them; their chunks keep one with the same time.
          */
         int sweepExpired();
 
         /** @brief How many uploads of this user's are waiting, unsent or uncollected. @return The count. */
         int pendingCountForOwner(uint64_t owner);
 
-        /**
-         * @brief How many DM files are parked for one recipient.
-         * @param recipient The account they are for.
-         * @param sender Only those from this account; 0 for everyone's.
-         * @return The count.
-         */
+        /** @brief How many DM files are parked for one recipient; @p sender: 0 for everyone's. */
         int parkedCountForRecipient(uint64_t recipient, uint64_t sender = 0);
 
-        /**
-         * @brief Keeps a DM file for an account's sync log: past the deletion after every device has it, and past its expiry.
-         *
-         * Whether the account may keep it (a file it sent or received) is the
-         * caller's to check first.
-         *
-         * @param id The file.
-         * @param userId The account.
-         */
+        /** @brief Keeps a DM file for an account's sync log, past its fetch and expiry; the caller checks the account may keep it. */
         PinResult pinForAccount(const QString& id, uint64_t userId);
 
         /**
-         * @brief Lets go of DM files an account's sync log kept.
-         *
-         * A file nobody keeps any more goes at once if every device it was for
-         * has it, or if its lifetime from its upload is over; otherwise it
-         * expires at the end of that lifetime again.
-         *
-         * @param ids The files.
-         * @param userId The account.
-         * @param lifetimeSecs How long a DM file waits for its devices, from its upload.
+         * @brief Lets go of DM files an account's sync log kept. One nobody keeps goes at once if every device has it
+         * or its @p lifetimeSecs from upload is over; otherwise it expires at the end of that lifetime.
          */
         void unpinForAccount(const QStringList& ids, uint64_t userId, qint64 lifetimeSecs);
 
         /**
-         * @brief A page of the DM files some sync log keeps, by id, those whose record carries its seal.
-         *
-         * For the sync log's sweep, which checks each against the accounts' pins in SQL.
-         *
-         * @param afterId Only ids past this one; empty for the first page.
-         * @param limit Most records looked at.
-         * @param last Set to the last id looked at when there may be more; empty once the end is reached.
-         * @return The records, with their syncPins.
+         * @brief A page of sealed DM files some sync log keeps, by id, for the sync sweep's check against SQL pins.
+         * @p afterId: empty for the first page. @p last: the last id looked at, empty once the end is reached.
          */
         QVector<AttachmentRecord> syncPinnedFiles(const QString& afterId, int limit, QString* last);
 
         /** @brief Deletes one attachment and its chunks, unless a sync log keeps it. @return true if it went. */
         bool removeUnlessPinned(const QString& id);
 
-        /**
-         * @brief Notes that one of a DM file's devices has it, and deletes the file once every one has, unless a sync log keeps it.
-         * @param id The file.
-         * @param device The device, "<userId>:<deviceId>"; must be one of the file's.
-         * @return true if the file is gone now.
-         */
+        /** @brief Notes a device ("<userId>:<deviceId>") has a DM file; it goes once all have, unless a sync log keeps it. */
         bool releaseByDevice(const QString& id, const QString& device);
 
         // --- Files across Plexus links ---------------------------------------------------------
 
-        /**
-         * @brief Stores one chunk of a file pushed from a linked server, under its parked id; storing it again is no error.
-         * @param linkId The link it came over, and @p remoteUser the sender there: what purgeRemote() finds it by.
-         */
+        /** @brief Stores one chunk of a file pushed from a linked server under its parked id; storing it again is no error. purgeRemote() finds it by @p linkId and @p remoteUser. */
         bool putRemoteChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt, uint64_t linkId,
                             uint64_t remoteUser, uint64_t recipient);
 
@@ -371,33 +229,21 @@ namespace synapsys::services {
         int storedChunkCount(const QString& id);
 
 
-        /**
-         * @brief Deletes what was pushed over @p linkId: parked files and chunks of unfinished ones; with @p remoteUser
-         *        only that person's, with @p recipient only those for that member. A file a sync log keeps stays.
-         * @return How many files went.
-         */
+        /** @brief Deletes files parked from @p linkId and its unfinished chunks; narrowed to @p remoteUser (the sender there) or @p recipient when set; with a recipient, unfinished chunks wait for their expiry; a file a sync log keeps stays. @return How many went. */
         int purgeRemote(uint64_t linkId, uint64_t remoteUser = 0, uint64_t recipient = 0);
 
-        /**
-         * @brief Notes that the sender's uploads @p ids were pushed with send @p sendId: they now live for their devices,
-         *        as a DM file does (kDmFileLifetimeSecs), and until a delivery of a send that carried them is heard of.
-         * @return false if any of them could not be written.
-         */
+        /** @brief Notes uploads @p ids were pushed with @p sendId: they live as a DM file does, and until a delivery is heard of. */
         bool markPushed(const QStringList& ids, uint64_t owner, const QString& sendId);
 
         /**
-         * @brief A send of @p owner's over @p linkId was answered (delivered, refused or expired): it is no longer one the
-         *        files wait for. A file goes once a send carrying it was delivered, no other send carrying it is still
-         *        waiting, and every device of the sender has it; otherwise it is kept for a Retry until it expires.
+         * @brief A send over @p linkId was answered. A file goes once a send carrying it was delivered, none is still
+         * waiting, and every sender device has it; otherwise it is kept for a Retry until it expires.
          */
         void pushAnswered(uint64_t linkId, uint64_t owner, const QString& sendId, bool delivered);
 
         // --- Files of Plexus Hubs --------------------------------------------------------------
 
-        /**
-         * @brief Bytes the records of hosted @p hub's files hold (bound or waiting). An unchecked sum, as bytesStoredForOwner():
-         *        it only decides a bound. @return -1 when the store did not answer.
-         */
+        /** @brief Bytes of hosted @p hub's file records; unchecked, it only decides a bound. @return -1 when the store did not answer. */
         qint64 hubRecordBytes(const QString& hub);
 
         /** @brief Bytes of chunks parked for hosted @p hub whose file is not whole yet (a scan: for a periodic recount). -1 on failure. */
@@ -410,16 +256,14 @@ namespace synapsys::services {
         qint64 storedBytes(const QString& id);
 
         /**
-         * @brief Stores one chunk of a file parked on a hub's host from a linked server; storing it again is no error. Not tied
-         *        to the link (a hub's files stay with its posts whatever becomes of the link): it counts against the hub's
-         *        files until the file is whole. @p size is the whole file's, as the first chunk said (kept on each chunk).
+         * @brief Stores one chunk of a file parked on a hub's host; storing it again is no error. Not tied to the link:
+         * hub files stay with their posts. @p size: the whole file's, as the first chunk said.
          */
         bool putHubChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt, const QString& hub, qint64 size);
 
         /**
-         * @brief Binds the hub's files @p ids to post @p postId in @p channel: they no longer expire, and go with the post.
-         *        A file bound to another post already is not taken.
-         * @return false when any of them could not be bound (those bound by this call are left bound: unbindHubFiles()).
+         * @brief Binds hub files to a post: they no longer expire and go with it; one on another post is not taken.
+         * @return false when any could not be bound (those bound stay bound: unbindHubFiles()).
          */
         bool bindHubFiles(const QStringList& ids, const QString& hub, const QString& postId, const QString& channel);
 
@@ -444,10 +288,7 @@ namespace synapsys::services {
         /** @return @p owner's uploads waiting here for an act in @p hub hosted over @p linkId (not expired, checked). */
         QVector<AttachmentRecord> hubUploadsOf(uint64_t owner, const QString& hub, uint64_t linkId);
 
-        /**
-         * @brief The hosted hub's files on posts, in id order after @p after (empty: from the first), at most @p limit: a move's
-         *        copy. @param ok Set to whether the store answered.
-         */
+        /** @brief A page of the hosted hub's files on posts, in id order after @p after (empty: from the first), for a move; @p ok: whether the store answered. */
         QVector<AttachmentRecord> hubBoundFiles(const QString& hub, const QString& after, int limit, bool* ok);
 
         /** @return BLAKE2b-256 of @p id's blob read chunk by chunk (one in memory at a time), lower hex; empty if a chunk is missing. */
@@ -457,13 +298,10 @@ namespace synapsys::services {
         bool renameHubFp(const QString& oldFp, const QString& newFp);
 
     private:
-        /** @brief Creates the chunks' TTL index and the lookup indexes, and drops the records' old TTL index; harmless when done. */
+        /** @brief Creates the chunks' TTL index and the lookup indexes, and drops any TTL index on records; idempotent. */
         void ensureIndexes();
 
-        /**
-         * @brief Deletes those of the blobs that no reflex holds and no message shows any more.
-         * @param ids Reflex blobs that may have been let go.
-         */
+        /** @brief Deletes those of @p ids that no reflex holds and no message shows any more. */
         void collectUnheld(const QVector<QString>& ids);
 
         std::unique_ptr<mongocxx::pool> pool_;

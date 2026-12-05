@@ -88,10 +88,8 @@ namespace {
     }
 
     /**
-     * @brief Locks the account's state row, making it on the account's first write; every write starts here.
-     *
-     * Every write of one account waits here for the one before, so its
-     * sequence numbers are handed out and committed in order.
+     * @brief Locks the account's state row, making it on the first write; every write starts here.
+     * Each write waits here for the one before, so sequence numbers are handed out and committed in order.
      */
     bool lockState(QSqlDatabase& db, uint64_t userId, State* st) {
         const QVariantMap byUser{ { QStringLiteral(":user_id"), u64(userId) } };
@@ -197,10 +195,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Writes one entry and seals its row.
-     * @param duplicate Set when a once entry with its tag is on file after all (the unique key said so).
-     */
+    /** @brief Writes one entry and seals its row; @p duplicate: set when the unique key finds a once entry with its tag. */
     bool insertEntry(QSqlDatabase& db, uint64_t userId, qint64 seq, const EntryIn& e, const QString& deviceId,
                      const QString& compactionId, bool* duplicate) {
         *duplicate = false;
@@ -539,7 +534,7 @@ CommitResult SyncStore::commit(uint64_t userId, const QString& deviceId, const C
     State st;
     if (!lockState(db, userId, &st) || !settleLease(db, userId, nowMs, &st)) return out;
 
-    // The pages this compaction uploaded and has not committed.
+    // This compaction's uncommitted pages.
     QVector<qint64> pending;
     {
         QVariantMap binds = byUser;
@@ -569,7 +564,7 @@ CommitResult SyncStore::commit(uint64_t userId, const QString& deviceId, const C
     upto.insert(QStringLiteral(":upto"), u64(static_cast<quint64>(commit.uptoSeq)));
     if (!rowseal::deleteRows(db, kLog, QStringLiteral("user_id = :user_id AND seq <= :upto"), upto, &out.deleted)) return out;
 
-    // The pages count from now on under fresh numbers past the log's end, so a cursor past their upload numbers still finds them.
+    // Pages get fresh numbers past the log's end, so a cursor past their upload numbers still finds them.
     const qint64 shift = pageShift(commit.pageSeqs, st.nextSeq);
     for (qsizetype from = 0; from < commit.pageSeqs.size(); from += kBatch) {
         const QVector<qint64> batch = commit.pageSeqs.mid(from, kBatch);

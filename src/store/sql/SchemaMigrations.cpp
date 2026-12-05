@@ -3,22 +3,15 @@
 namespace synapsys::services {
 
     const std::vector<Migration> &schemaMigrations() {
-        // APPEND ONLY. Editing a migration that has already run leaves
-        // deployed schemas diverged, because they will not run it again.
-        // Every statement must also be idempotent: DDL commits implicitly, so
-        // a corrected migration re-runs from its first statement.
+        // APPEND ONLY: deployed databases never re-run an edited migration. Statements must be idempotent:
+        // DDL commits implicitly, so a corrected migration re-runs from its first statement.
         static const std::vector<Migration> migrations = {
             {
                 kBaselineVersion,
                 "baseline schema",
                 {
-                    // Accounts. Usernames, display names, bios, statuses and
-                    // recovery salts are sealed by FieldCipher, each bound to
-                    // its column and row; username_index and username_skeleton
-                    // are its keyed hashes of the name and of what the name
-                    // looks like. presence is the one the account chose:
-                    // 0 online, 1 idle, 2 do not disturb, 3 invisible; see
-                    // Presence.h.
+                    // Accounts. Names, bios, statuses and recovery salts are sealed by FieldCipher, bound to column and row;
+                    // username_index and username_skeleton are its keyed hashes. presence: 0 online, 1 idle, 2 do not disturb, 3 invisible.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS users (
                             user_id               BIGINT UNSIGNED NOT NULL,
@@ -56,8 +49,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // Public DM keys: the signed prekey, the current one and the
-                    // one before, and a stock of one-time prekeys.
+                    // Public DM keys: the signed prekey, current and previous, and a stock of one-time prekeys.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_signed_prekeys (
                             user_id             BIGINT UNSIGNED NOT NULL,
@@ -149,10 +141,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Roles, who holds them, and the per-channel overwrites. A
-                    // divider is a row among the roles that only heads the ones
-                    // below it on member cards; see Role.h. Nobody holds one,
-                    // and it carries no colour, flags or permissions.
+                    // Roles, holders and per-channel overwrites. A divider role only heads the ones below it on member cards
+                    // (Role.h): nobody holds it, and it has no colour, flags or permissions.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS roles (
                             role_id      BIGINT UNSIGNED NOT NULL,
@@ -197,12 +187,9 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // The built-in roles. @everyone and Owner must exist: the
-                    // owner is given role 2. The Owner's own bits do not
-                    // matter; RoleService grants the owner every permission.
-                    // Administrator: the administrator bit. Moderator: kick,
-                    // ban, time out, manage messages, view, send, attach, and
-                    // manage each kind of content (bits 24, 26, 28, 30, 32, 34).
+                    // Built-in roles. @everyone and Owner must exist; the owner gets role 2 and RoleService grants it every bit.
+                    // Administrator: the administrator bit. Moderator: kick, ban, time out, manage messages, view, send, attach,
+                    // and manage each kind of content (bits 24, 26, 28, 30, 32, 34).
                     R"SQL(
                         INSERT IGNORE INTO roles (role_id, name, color, position, permissions, hoist) VALUES
                             (1, '@everyone',     0,        0,       458752,      0),
@@ -244,10 +231,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Pictures everyone on the server may use, not anybody's
-                    // personal data: kept as they are, fetched by hash like avatars.
-                    // Names are unique per kind without regard to case, as
-                    // :name: is typed.
+                    // Server-wide pictures, not personal data: fetched by hash like avatars. Names are unique per kind
+                    // ignoring case, as :name: is typed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS expressions (
                             expression_id BIGINT UNSIGNED  NOT NULL,
@@ -268,11 +253,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // A device's chain of resume tokens: what logs it back in
-                    // without its password. Only digests of the secrets, never
-                    // the secrets. The next one is kept apart until the device
-                    // uses it, so an answer lost on the way costs nothing.
-                    // Times are UTC.
+                    // A device's chain of resume tokens, which logs it back in without its password; only digests of the secrets.
+                    // The next one is kept apart until used, so a lost answer costs nothing. Times are UTC.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS resume_chains (
                             chain_id      CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -290,8 +272,7 @@ namespace synapsys::services {
                           COLLATE=ascii_bin
                     )SQL",
 
-                    // What a category or channel says about one member, as
-                    // permission_overwrites does about a role. Goes with the account.
+                    // What a category or channel says about one member, as permission_overwrites does for a role. Goes with the account.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS member_overwrites (
                             target_id    BIGINT UNSIGNED NOT NULL,
@@ -307,11 +288,8 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // The channels holding a set of their own; every other
-                    // channel follows its category's. pending_fold marks a
-                    // channel whose category's set RoleService still has to
-                    // fold into its own at the next start, where it knows
-                    // which category that is; it then clears the mark.
+                    // Channels holding their own permission set; others follow their category's. pending_fold: RoleService folds
+                    // the category's set into this one at the next start, then clears it.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS channel_own_permissions (
                             channel_id    BIGINT UNSIGNED NOT NULL,
@@ -322,9 +300,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Who may not write until when. Goes with the account; a
-                    // row whose time has passed means nothing and is removed
-                    // when it is next looked at or at the next start.
+                    // Who may not write until when. Goes with the account; expired rows are removed when next read or at start.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS member_timeouts (
                             user_id   BIGINT UNSIGNED NOT NULL,
@@ -337,10 +313,8 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // A channel's slow mode and lock. Channels live in MongoDB,
-                    // so a deleted channel's row is removed by RoleService,
-                    // as channel_own_permissions' is. lock_until_ms 0 is a
-                    // lock that lasts until it is lifted.
+                    // A channel's slow mode and lock (lock_until_ms 0: until lifted). Channels live in MongoDB, so RoleService
+                    // removes a deleted channel's row, as for channel_own_permissions.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS channel_moderation (
                             channel_id     BIGINT UNSIGNED NOT NULL,
@@ -379,13 +353,9 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // A username given up by a rename or an account deletion,
-                    // by its look-alike skeleton (keyed, as on users), kept
-                    // from everyone else for a while so nobody takes over a
-                    // name people know. released_by is the account that may
-                    // take it back; 0 for a deleted one. No foreign key: the
-                    // reservation outlives the account it came from. Rows past
-                    // their time mean nothing and are swept hourly.
+                    // Usernames given up by a rename or deletion, by keyed skeleton, held back a while so nobody takes over a
+                    // known name. released_by may take it back (0: a deleted account). No foreign key: it outlives the account.
+                    // Expired rows are swept hourly.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS released_usernames (
                             username_skeleton  CHAR(64)        NOT NULL,
@@ -398,9 +368,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Who blocked whom, and when. Goes with either account.
-                    // The second key answers "who blocked this one" when an
-                    // account is deleted; the server keeps all of it in memory.
+                    // Who blocked whom. Goes with either account; the second key finds who blocked an account being deleted.
+                    // The server keeps all of it in memory.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS user_blocks (
                             blocker_id  BIGINT UNSIGNED NOT NULL,
@@ -419,21 +388,17 @@ namespace synapsys::services {
                 }
             },
 
-            // Numbered past the 27 the schema had before its baseline was
-            // folded to 1, so a database recorded at either version takes it.
+            // Numbered past the old 27, which the baseline folded into version 1, so a database recorded at 27 or at 1 takes it.
             {
                 28,
                 "apoptosis codes",
                 {
-                    // The account's Apoptosis Code, sealed by FieldCipher like
-                    // a name: its kind, whether its holder chose it, when it
-                    // was used, and its Argon2 hash. Empty until one is set.
+                    // The account's Apoptosis Code, sealed by FieldCipher: kind, whether chosen, when used, Argon2 hash. Empty until set.
                     R"SQL(
                         ALTER TABLE users
                         ADD COLUMN IF NOT EXISTS apoptosis TEXT DEFAULT NULL
                     )SQL",
-                    // Random, and new each time the account's data is erased:
-                    // a device that last saw another one erases its own copy.
+                    // Random, new at each erase of the account's data: a device that last saw another one erases its own copy.
                     R"SQL(
                         ALTER TABLE users
                         ADD COLUMN IF NOT EXISTS wipe_mark CHAR(32) CHARACTER SET ascii DEFAULT NULL
@@ -450,17 +415,14 @@ namespace synapsys::services {
                 29,
                 "calls",
                 {
-                    // @everyone gains what Role.h's kEveryoneDefault now
-                    // starts with: Connect, Speak and Use voice activity
-                    // (bits 35 to 37). OR-ing them in is safe to repeat.
+                    // @everyone gains Connect, Speak and Use voice activity (bits 35 to 37), as in kEveryoneDefault. Safe to repeat.
                     R"SQL(
                         UPDATE roles
                         SET permissions = permissions | 240518168576
                         WHERE role_id = 1
                     )SQL",
-                    // Who is muted or deafened in every call by a moderator,
-                    // and by whom. Goes with the account; a row with neither
-                    // is removed rather than kept.
+                    // Accounts muted or deafened in every call by a moderator, and by whom. Goes with the account;
+                    // a row with neither is removed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS call_moderation (
                             user_id     BIGINT UNSIGNED NOT NULL,
@@ -482,9 +444,7 @@ namespace synapsys::services {
                 30,
                 "voice rooms",
                 {
-                    // A voice channel's settings, where they differ from the
-                    // defaults. Channels live in MongoDB, so a deleted
-                    // channel's row is removed by CallService's sweep.
+                    // A voice channel's non-default settings. Channels live in MongoDB, so CallService's sweep removes a deleted one's row.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS voice_settings (
                             channel_id     BIGINT UNSIGNED NOT NULL,
@@ -497,8 +457,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // A voice channel's permanent rooms; temporary ones are
-                    // never stored. Removed with the channel, as above.
+                    // A voice channel's permanent rooms (temporary ones are never stored). Removed with the channel.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS voice_rooms (
                             room_id        BIGINT UNSIGNED NOT NULL,
@@ -535,8 +494,7 @@ namespace synapsys::services {
                 31,
                 "streaming settings",
                 {
-                    // A streaming channel's highest picture (0: 720p30,
-                    // 1: 1080p30, 2: 1080p60) and most people live at once.
+                    // A streaming channel's top quality (0: 720p30, 1: 1080p30, 2: 1080p60) and most people live at once.
                     R"SQL(
                         ALTER TABLE voice_settings
                             ADD COLUMN IF NOT EXISTS video_cap   INT NOT NULL DEFAULT 2,
@@ -549,9 +507,8 @@ namespace synapsys::services {
                 32,
                 "voice rooms closed when their roles are gone",
                 {
-                    // A room kept to roles that were all deleted stays shut to
-                    // everyone but managers; the cascade on voice_room_roles
-                    // leaves no trace of it, so the room says so itself.
+                    // A room kept to roles that were all deleted stays shut to all but managers; the cascade on
+                    // voice_room_roles leaves no trace, so the room says so itself.
                     R"SQL(
                         ALTER TABLE voice_rooms
                             ADD COLUMN IF NOT EXISTS roles_gone TINYINT(1) NOT NULL DEFAULT 0
@@ -563,14 +520,12 @@ namespace synapsys::services {
                 33,
                 "roles channels",
                 {
-                    // Members may pick the role in a Roles channel. Only ever
-                    // set for a role that allows everyday things alone.
+                    // Members may pick the role in a Roles channel; only set for a role that allows everyday things alone.
                     R"SQL(
                         ALTER TABLE roles
                             ADD COLUMN IF NOT EXISTS self_assignable TINYINT(1) NOT NULL DEFAULT 0
                     )SQL",
-                    // A Roles channel's page: what it says above its groups.
-                    // Removed with the channel; its groups and roles with it.
+                    // A Roles channel's page text. Removed with the channel, and its groups and roles with it.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS role_menus (
                             channel_id   BIGINT UNSIGNED NOT NULL,
@@ -595,8 +550,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // The roles in each group. A role sits in one group of a
-                    // channel at most, and goes from every page when deleted.
+                    // The roles in each group: in one group per channel at most; removed from every page when deleted.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS role_menu_roles (
                             channel_id  BIGINT UNSIGNED NOT NULL,
@@ -620,8 +574,7 @@ namespace synapsys::services {
                 34,
                 "roles channel titles",
                 {
-                    // A Roles channel's heading, for a server with more than
-                    // one; empty for the app's own.
+                    // A Roles channel's heading, for a server with more than one; empty for the app's own.
                     R"SQL(
                         ALTER TABLE role_menus
                             ADD COLUMN IF NOT EXISTS title VARCHAR(64) NOT NULL DEFAULT ''
@@ -633,8 +586,7 @@ namespace synapsys::services {
                 35,
                 "stage rooms",
                 {
-                    // A voice room may be a stage: speakers and an audience
-                    // that listens. Its people limit is then the audience's.
+                    // A voice room may be a stage: speakers and a listening audience; its people limit is then the audience's.
                     R"SQL(
                         ALTER TABLE voice_rooms
                             ADD COLUMN IF NOT EXISTS stage        TINYINT(1) NOT NULL DEFAULT 0,
@@ -662,9 +614,7 @@ namespace synapsys::services {
                 36,
                 "media albums",
                 {
-                    // A media channel's albums: a name sealed under the
-                    // channel's key, who made it, and the item that is its
-                    // cover (0 for its first ones). Removed with the channel.
+                    // Media albums: name sealed under the channel's key, creator, cover item (0: its first ones). Removed with the channel.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS media_albums (
                             album_id    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -679,8 +629,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_bin
                     )SQL",
-                    // What each holds, in order, and what kind each item is:
-                    // 0 picture, 1 video, 2 sound, 3 link. Go with the album.
+                    // Each album's items in order, by kind: 0 picture, 1 video, 2 sound, 3 link. Go with the album.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS media_album_items (
                             album_id  BIGINT UNSIGNED NOT NULL,
@@ -702,8 +651,7 @@ namespace synapsys::services {
                 37,
                 "media album covers of their own",
                 {
-                    // A picture uploaded as an album's cover: its token sealed
-                    // under the channel's key, and its file, the album's own.
+                    // An album's uploaded cover: its token sealed under the channel's key, and its file, owned by the album.
                     R"SQL(
                         ALTER TABLE media_albums
                         ADD COLUMN IF NOT EXISTS cover_picture VARCHAR(2048) NOT NULL DEFAULT '',
@@ -716,8 +664,7 @@ namespace synapsys::services {
                 38,
                 "media albums hold sounds only",
                 {
-                    // An album is a list of tracks: what else albums held
-                    // leaves them. The items themselves stay in their gallery.
+                    // An album is a list of tracks: other items leave albums and stay in their gallery.
                     R"SQL(
                         DELETE FROM media_album_items WHERE kind <> 2
                     )SQL",
@@ -728,9 +675,8 @@ namespace synapsys::services {
                 39,
                 "manage public threads",
                 {
-                    // Moderating threads leaves Manage Messages (bit 20) for
-                    // Manage public threads (bit 47): whoever could do it keeps
-                    // it, on roles and in overwrites alike. OR-ing is safe to repeat.
+                    // Thread moderation moves from Manage Messages (bit 20) to Manage public threads (bit 47): holders keep it,
+                    // on roles and in overwrites. Safe to repeat.
                     R"SQL(
                         UPDATE roles
                         SET permissions = permissions | 140737488355328
@@ -753,9 +699,7 @@ namespace synapsys::services {
                 40,
                 "manage private threads",
                 {
-                    // Private threads were planned to be seen by whoever
-                    // manages channels (bit 2): those roles get Manage private
-                    // threads (bit 48). Overwrites never held Manage Channels.
+                    // Roles with Manage Channels (bit 2) get Manage private threads (bit 48); overwrites never held Manage Channels.
                     R"SQL(
                         UPDATE roles
                         SET permissions = permissions | 281474976710656
@@ -790,8 +734,7 @@ namespace synapsys::services {
                 42,
                 "row seals",
                 {
-                    // A keyed seal on every row the server trusts (RowSeal.h). Empty
-                    // here; the first start after this fills every one, once.
+                    // A keyed seal on every trusted row (RowSeal.h), empty here; the next start fills every one, once.
                     R"SQL(ALTER TABLE users ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
                     R"SQL(ALTER TABLE dm_signed_prekeys ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
                     R"SQL(ALTER TABLE dm_sessions ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
@@ -828,8 +771,7 @@ namespace synapsys::services {
                 43,
                 "linked devices",
                 {
-                    // The account's device list, as its identity key signed it: one
-                    // row per account, the ids a sorted JSON array. Sealed.
+                    // The account's device list as its identity key signed it: one row, ids as a sorted JSON array. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_device_lists (
                             user_id    BIGINT UNSIGNED NOT NULL,
@@ -846,8 +788,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // One row per device in the list, kept with it: when each was
-                    // last active, and whose mailbox is whose. Sealed but last_seen.
+                    // One row per listed device: when last active and whose mailbox is whose. Sealed except last_seen.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_devices (
                             user_id   BIGINT UNSIGNED NOT NULL,
@@ -862,9 +803,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Prekeys per device. Those on file were made for one device per
-                    // account and signed without its id: they go, and each device
-                    // uploads its own once it has named itself.
+                    // Prekeys per device. Those on file were signed for one device per account without its id: they go,
+                    // and each device uploads its own once named.
                     R"SQL(DELETE FROM dm_signed_prekeys)SQL",
                     R"SQL(
                         ALTER TABLE dm_signed_prekeys
@@ -880,8 +820,7 @@ namespace synapsys::services {
                         ADD PRIMARY KEY (user_id, device_id, key_id)
                     )SQL",
 
-                    // Mailboxes per device. What waits now was sealed for one device
-                    // per account in the protocol before; nothing can open it.
+                    // Mailboxes per device. Rows waiting were sealed for a single device per account; nothing can open them.
                     R"SQL(DELETE FROM dm_message_mailbox)SQL",
                     R"SQL(
                         ALTER TABLE dm_message_mailbox
@@ -900,8 +839,7 @@ namespace synapsys::services {
                         ADD INDEX IF NOT EXISTS idx_control_mailbox_device (to_user_id, to_device_id, id)
                     )SQL",
 
-                    // The device a chain of resume tokens logs back in on, once
-                    // its connection has named it: a removed device's chains go with it.
+                    // The device a resume chain logs in on, once its connection named it: a removed device's chains go with it.
                     R"SQL(
                         ALTER TABLE resume_chains
                         ADD COLUMN IF NOT EXISTS device_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL
@@ -913,12 +851,9 @@ namespace synapsys::services {
                 44,
                 "sync log",
                 {
-                    // The account's sealed log, which its devices write and read back
-                    // in order. sealed is opaque to the server; sealed_hash is the
-                    // server's own hash of it, sealed in its place. once_tag is the
-                    // tag of an entry that may be on file only once, NULL otherwise,
-                    // so the unique key holds only for those. pending marks a
-                    // compaction's page until its commit. Sealed but sealed.
+                    // The account's sync log, written and read back in order by its devices. sealed is opaque; sealed_hash is the
+                    // server's hash of it, sealed in its place. once_tag is set only for entries allowed once, so the unique key holds
+                    // only for those. pending marks a compaction's page until its commit. Sealed except the sealed column.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS sync_log (
                             user_id       BIGINT UNSIGNED  NOT NULL,
@@ -946,9 +881,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The DM attachments the log keeps for the account, past the
-                    // deletion after every device fetched them and past their expiry.
-                    // seq is the entry that pinned each, which orders them by age. Sealed.
+                    // DM attachments the log keeps for the account past fetch and expiry; seq is the entry that pinned each,
+                    // ordering them by age. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS sync_log_pins (
                             user_id       BIGINT UNSIGNED NOT NULL,
@@ -965,8 +899,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // One row per account with a log: the next sequence number, the
-                    // history switch, the bytes counted against the cap, and the
+                    // One row per account with a log: next seq, history switch, bytes counted against the cap, and the
                     // compaction lease (until in ms; bytes are its pages so far). Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS sync_log_state (
@@ -993,11 +926,9 @@ namespace synapsys::services {
                 45,
                 "recovery on any device",
                 {
-                    // Each backup code's wrap of the account's code key, made on a
-                    // device under a key only that code gives: opaque to the server.
-                    // slot is the code's place in users.backup_codes; set_id the
-                    // hash of the set it belongs to (rules/CodeSet.h setIdOf()), so
-                    // wraps of an earlier set never pass for the current one. Sealed.
+                    // Each backup code's wrap of the account's code key, made on a device under a key only that code gives; opaque.
+                    // slot: the code's place in users.backup_codes; set_id: its set's hash (rules/CodeSet.h setIdOf()), so wraps
+                    // of an earlier set never pass for the current one. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_code_wraps (
                             user_id BIGINT UNSIGNED  NOT NULL,
@@ -1014,8 +945,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The keyring, every sync key of the account, wrapped under the
-                    // code key; version is the keys' version. Opaque. Sealed.
+                    // The keyring, every sync key of the account wrapped under the code key; version is the keys'. Opaque. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_keyring_wrap (
                             user_id BIGINT UNSIGNED NOT NULL,
@@ -1030,8 +960,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The hashes of the admit tokens a code handed out, each good for
-                    // one device list publish until expires_at (ms). Sealed.
+                    // Hashes of the admit tokens a code handed out, each good for one device list publish until expires_at (ms). Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_admit_tokens (
                             user_id    BIGINT UNSIGNED NOT NULL,
@@ -1047,9 +976,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The device that wrote the current set of backup codes (its id),
-                    // NULL when unknown: a list that removes it clears the set, whose
-                    // codes it may hold. In the users row's seal.
+                    // The device that wrote the current backup codes (NULL if unknown): a list that removes it clears the set,
+                    // whose codes it may hold. In the users row's seal.
                     R"SQL(
                         ALTER TABLE users
                         ADD COLUMN IF NOT EXISTS codes_writer CHAR(32) CHARACTER SET ascii DEFAULT NULL
@@ -1061,12 +989,9 @@ namespace synapsys::services {
                 46,
                 "key log",
                 {
-                    // Every DM identity key and device list the server stored, one
-                    // leaf each, never removed (security/integrity/KeyLog.h): its index in the
-                    // log, its hash, its kind (1 identity, 2 device list), the account,
-                    // its bytes (public keys and lists only) and its time in ms. No
-                    // foreign key: a leaf outlives its account. Filled at the first
-                    // start from what is on file. Sealed.
+                    // Every DM identity key and device list stored, one leaf each, never removed (security/integrity/KeyLog.h): index,
+                    // hash, kind (1 identity, 2 device list), account, bytes (public only) and time in ms. No foreign key: a leaf
+                    // outlives its account. Filled at the first start from what is on file. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS keylog_leaves (
                             idx        BIGINT UNSIGNED  NOT NULL,
@@ -1083,9 +1008,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The hash of every perfect subtree of the log: level L, index k
-                    // covers the leaves [k * 2^L, (k + 1) * 2^L). A proof reads
-                    // O(log n) of them. Sealed.
+                    // Every perfect subtree's hash: level L, index k covers leaves [k * 2^L, (k + 1) * 2^L). Proofs read O(log n). Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS keylog_nodes (
                             `level` TINYINT UNSIGNED NOT NULL,
@@ -1098,8 +1021,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The heads the server signed: the log's size, its root, when, and
-                    // the server identity's signature. Sealed.
+                    // Heads the server signed: size, root, time and the server identity's signature. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS keylog_heads (
                             `size`      BIGINT UNSIGNED NOT NULL,
@@ -1119,15 +1041,10 @@ namespace synapsys::services {
                 47,
                 "plexus links",
                 {
-                    // The servers this one is linked with (plexus/link/PlexusLinks.h):
-                    // the alias its operator gave it, the address as typed, its
-                    // identity fingerprint (raw, 32 bytes) and, once seen, its key.
-                    // state is the last one recorded (up, connecting, unreachable,
-                    // waiting, keyChanged, paused, blocked) since state_since (ms);
-                    // pending_fingerprint the key it presented instead, until the
-                    // operator approves it. tx_epoch names this side's queue towards
-                    // it, tx_next_seq the number its next item gets; rx_epoch and
-                    // rx_last_seq what was taken from it. Sealed.
+                    // Linked servers (plexus/link/PlexusLinks.h): alias, address as typed, identity fingerprint (raw, 32 bytes) and
+                    // key once seen. state (up, connecting, unreachable, waiting, keyChanged, paused, blocked) since state_since (ms);
+                    // pending_fingerprint: a key presented instead, until approved. tx_epoch, tx_next_seq: this side's queue towards it;
+                    // rx_epoch, rx_last_seq: what was taken from it. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_links (
                             link_id             BIGINT UNSIGNED   NOT NULL,
@@ -1157,10 +1074,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Each link's queue: items in order of seq, opaque bodies of a
-                    // kind, until the other side has taken them or they expire (ms).
-                    // The body is sealed by its hash in body_hash, which a read checks
-                    // it against, so a seal never reads megabytes back. Sealed.
+                    // Each link's queue: opaque bodies in seq order until taken or expired (ms). body_hash seals the body and a read
+                    // checks it, so a seal never reads megabytes back. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_queue (
                             link_id    BIGINT UNSIGNED NOT NULL,
@@ -1180,8 +1095,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Servers cut off and refused, linked or not, by fingerprint, with
-                    // the alias they had when blocked, if any, and since when (ms). Sealed.
+                    // Servers blocked by fingerprint, linked or not, with their alias if any and since when (ms). Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_blocked_servers (
                             fingerprint    BINARY(32)      NOT NULL,
@@ -1199,11 +1113,8 @@ namespace synapsys::services {
                 48,
                 "cross-server direct messages",
                 {
-                    // Conversations of this server's members with people on linked
-                    // servers (plexus/dm/PlexusDm.h): the member, the link, the other
-                    // person's id on that server; state requested or accepted, and
-                    // whether the member asked (wrote first). A link removed, or its
-                    // key replaced, takes its rows with it. Sealed.
+                    // Members' conversations with people on linked servers (plexus/dm/PlexusDm.h): state requested or accepted, and
+                    // whether the member wrote first. Removing the link or replacing its key takes the rows. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_remote_sessions (
                             local_user_id      BIGINT UNSIGNED  NOT NULL,
@@ -1224,10 +1135,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The ids of the items from each link that delivered something,
-                    // so an item sent twice (its acknowledgement lost) is delivered
-                    // once; written in the transaction of what it delivered, and
-                    // kept eight days (longer than any queue keeps an item). Sealed.
+                    // Ids of delivered items per link, so an item resent after a lost ack is delivered once. Written in the
+                    // delivering transaction; kept eight days, longer than any queue keeps an item. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_dm_seen (
                             link_id  BIGINT UNSIGNED NOT NULL,
@@ -1243,11 +1152,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // The sends this server queued for a linked server and has not had
-                    // an answer for (delivered or refused): only those turn into a
-                    // status for their sender. Kept past an expiry, so a late receipt
-                    // still clears it, and pruned a day after the queue's time to live.
-                    // Sealed.
+                    // Sends queued for a linked server with no answer yet: only those become a status for their sender. Kept past
+                    // expiry so a late receipt still clears it; pruned a day after the queue's time to live. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_dm_sent (
                             link_id      BIGINT UNSIGNED NOT NULL,
@@ -1267,9 +1173,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Each linked server's key log head as this server verified it
-                    // (role current), and, once two of its heads contradict each
-                    // other, both of them as evidence (fork_held, fork_heard). Sealed.
+                    // Each linked server's key log head as verified (role current) and, once two heads contradict, both as
+                    // evidence (fork_held, fork_heard). Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_peer_heads (
                             link_id    BIGINT UNSIGNED NOT NULL,
@@ -1293,11 +1198,8 @@ namespace synapsys::services {
                         ADD COLUMN IF NOT EXISTS plexus_requests VARCHAR(8) CHARACTER SET ascii NOT NULL DEFAULT 'linked'
                     )SQL",
 
-                    // The mailboxes take what came over a link: no local sender
-                    // (from_user_id NULL), the link and the person there instead; a
-                    // copy of one's own message to someone there names that link.
-                    // Rows already held keep their local sender. The link's rows go
-                    // with it. send_id is the send a remote message or copy was.
+                    // Mailboxes take link messages: from_user_id NULL, the link and remote person instead; a copy of one's own
+                    // message there names the link. Rows held keep their sender; the link's rows go with it. send_id: its send.
                     R"SQL(
                         ALTER TABLE dm_message_mailbox
                         MODIFY COLUMN from_user_id BIGINT UNSIGNED NULL,
@@ -1335,11 +1237,8 @@ namespace synapsys::services {
                 49,
                 "files, profiles, blocks and forgetting across links",
                 {
-                    // What a linked server said of itself: the largest file it takes
-                    // (its hello's maxAttachmentMb, kept across restarts), its name and
-                    // its icon as this server rebuilt it. The icon (base64 of a PNG) is
-                    // left out of the row's seal and sealed by peer_icon_hash, the hash
-                    // members ask for it by.
+                    // What a linked server said of itself: largest file (hello's maxAttachmentMb, kept across restarts), name, and
+                    // icon as rebuilt here. The icon (base64 PNG) is outside the row seal, sealed by peer_icon_hash, which members ask by.
                     R"SQL(
                         ALTER TABLE plexus_links
                         ADD COLUMN IF NOT EXISTS peer_max_file_mb INT UNSIGNED NOT NULL DEFAULT 0,
@@ -1348,17 +1247,14 @@ namespace synapsys::services {
                         ADD COLUMN IF NOT EXISTS peer_icon        MEDIUMBLOB   NULL
                     )SQL",
 
-                    // The member an item was queued for (a send, a file, a request), so
-                    // a deleted, erased or banned account's items leave the queue.
+                    // The member an item was queued for, so a deleted, erased or banned account's items leave the queue.
                     R"SQL(
                         ALTER TABLE plexus_queue
                         ADD COLUMN IF NOT EXISTS owner_user_id BIGINT UNSIGNED NULL,
                         ADD INDEX IF NOT EXISTS idx_plexus_queue_owner (link_id, owner_user_id)
                     )SQL",
 
-                    // People on linked servers a member blocked: what they send the
-                    // member is taken and dropped. Counted with the member's local
-                    // blocks against one cap. Sealed.
+                    // People on linked servers a member blocked: what they send is dropped. One cap with local blocks. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_member_blocks (
                             local_user_id  BIGINT UNSIGNED NOT NULL,
@@ -1377,9 +1273,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // People on other servers the operator blocked, by their server's
-                    // fingerprint (so a block outlives removing and adding the link),
-                    // with the name and alias they had when blocked. Sealed.
+                    // People on other servers the operator blocked, by server fingerprint (so a block outlives re-adding the link),
+                    // with their name and alias. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_blocked_users (
                             fingerprint    BINARY(32)      NOT NULL,
@@ -1394,10 +1289,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Profiles of people on linked servers that members talk with: the
-                    // name there, the display name as this server cleaned it, and the
-                    // avatar as this server rebuilt it (base64, left out of the seal
-                    // and sealed by avatar_hash). Gone with the last conversation. Sealed.
+                    // Profiles of remote people members talk with: name, display name as cleaned here, avatar as rebuilt here
+                    // (base64, outside the seal, sealed by avatar_hash). Gone with the last conversation. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_remote_profiles (
                             link_id        BIGINT UNSIGNED NOT NULL,
@@ -1417,8 +1310,7 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Which profile of each member went to each linked server (its
-                    // hash), so an unchanged one is not sent again. Sealed.
+                    // The hash of the profile each member last sent each linked server, so an unchanged one is not resent. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_profile_sent (
                             link_id  BIGINT UNSIGNED NOT NULL,
@@ -1442,12 +1334,9 @@ namespace synapsys::services {
                 50,
                 "plexus hubs taken part in",
                 {
-                    // Hubs hosted on a linked server that this server takes part in, or is
-                    // invited to (plexus/hubs/PlexusHubs.h): the hub's id there, its name,
-                    // description, counts and channels as the host last told them, and
-                    // whether this server's members may join. Nothing of its posts. A link
-                    // removed takes its rows with it. card_keys: under which own and host
-                    // keys the members' cards were issued, so a key change re-issues them. Sealed.
+                    // Hubs on linked servers this server joins or is invited to (plexus/hubs/PlexusHubs.h): id there, name, description,
+                    // counts and channels as the host last said, and whether members may join; no posts. Goes with the link.
+                    // card_keys: the keys the members' cards were issued under, so a key change re-issues them. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_hubs (
                             link_id     BIGINT UNSIGNED  NOT NULL,
@@ -1471,10 +1360,8 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Which of this server's members joined (or are joining) each of those
-                    // hubs, with the signing key their card names (so an act signed with
-                    // another key is refused here, never struck at the host). A hub dropped,
-                    // or an account deleted, takes its rows. Sealed.
+                    // Members who joined (or are joining) each such hub, with the signing key their card names, so an act signed
+                    // with another key is refused here, never struck at the host. Goes with the hub or the account. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS plexus_hub_members (
                             link_id  BIGINT UNSIGNED NOT NULL,
@@ -1512,7 +1399,7 @@ namespace synapsys::services {
                 52,
                 "banner, bio and status of people on linked servers",
                 {
-                    // profile/v1: what a person there shares with their profile; the banner fetched by its hash, as the avatar is.
+                    // What a remote person shares with their profile; the banner is fetched by its hash, as the avatar is.
                     R"SQL(
                         ALTER TABLE plexus_remote_profiles
                         ADD COLUMN IF NOT EXISTS bio           VARCHAR(190) NULL,
@@ -1533,9 +1420,7 @@ namespace synapsys::services {
                 }
             },
 
-            // Template for the next one. ADD COLUMN IF NOT EXISTS is what
-            // makes a re-run after a partial failure safe.
-            //
+            // Template for the next one; ADD COLUMN IF NOT EXISTS makes a re-run after a partial failure safe.
             // {
             //     2,
             //     "short description",

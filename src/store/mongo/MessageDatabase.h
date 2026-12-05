@@ -1,5 +1,6 @@
 /**
  * @file MessageDatabase.h
+ * @brief The Mongo message store: messages, channels, threads and what channels hold.
  * @author SashexSRB
  */
 
@@ -39,64 +40,41 @@ using synapsys::model::Message;
 
 namespace synapsys::services {
 
-    /**
-     * @brief Thrown at start when what MongoDB holds is sealed under a key this server does not have.
-     *
-     * The key file is not the one the data was sealed with: lost, destroyed
-     * by Second Apoptosis, or swapped for another.
-     */
+    /** @brief Thrown at start when the stored data is sealed under another key: lost, destroyed by Second Apoptosis, or swapped. */
     class SealedUnderAnotherKey : public std::runtime_error {
     public:
         SealedUnderAnotherKey() : std::runtime_error("the stored text is sealed under another server key") {}
     };
-    /**
-     * @brief Manages chat messages, channels, and categories in MongoDB.
-     *
-     * Supports insertion and retrieval of messages, creating/updating/deleting channels
-     * and categories, and returning structured JSON representations of channels.
-     */
+    /** @brief Messages, channels, categories and channel content in MongoDB. */
     class MessageDatabase {
     public:
-        /** @brief Constructs a MsgDatabase object and initializes the MongoDB client. */
+        /** @brief Opens the MongoDB client. */
         MessageDatabase();
 
         /** @brief Stops indexing, if it is still going, and releases MongoDB resources. */
         ~MessageDatabase();
 
         /**
-         * @brief Builds the search index from every stored channel message, on a thread of its own.
-         *
-         * Searches are answered once it is done; changes made meanwhile are
-         * kept and applied then. Called once, after the channels are tidied.
+         * @brief Builds the search index from every channel message on a thread of its own. Searches are answered
+         *        once it is done; changes made meanwhile are applied then. Call once, after the channels are tidied.
          */
         void startIndexing();
 
         /** @brief The search index, kept in step with every change made here. */
         SearchIndex& searchIndex() { return *search_; }
 
-        /** @brief Makes the first category and channel, on the server's first run only. */
         /** @brief Seals every document at the first start, and checks the seals belong to this database; throws if not. */
         void startDocumentSeals();
 
         /** @brief Gives the integrity anchor its way to read the collections back. */
         void registerWithAnchor();
+        /** @brief Makes the first category and channel, on the server's first run only. */
         void initializeDefaultStructure();
 
-        /**
-         * @brief Stores a message under an id the caller has already chosen.
-         * @param message The message to store.
-         * @param msgId The id to store it under.
-         * @param inThread Whether the channel is a thread, whose count goes up; false saves a write for any other channel.
-         */
+        /** @brief Stores a message under an id the caller chose. @p inThread: false saves the thread count write for a plain channel. */
         bool insertMessageWithId(const Message& message, uint64_t msgId, bool inThread = true);
 
-        /**
-         * @brief Edits a message's content.
-         * @param messageId  Snowflake ID of the message.
-         * @param newContent New content (already NCCrypt-encrypted by the client).
-         * @param authorUserId ID of the message author
-         * @return true if updated, false if not found or ownership check failed.
-         */
+        /** @brief Edits a message's content, already NCCrypt-encrypted by the client. @return false if not found or not the author's. */
         bool editMessage(
             const QString& messageId,
             const QString& newContent,
@@ -104,12 +82,8 @@ namespace synapsys::services {
         );
 
         /**
-         * @brief Deletes a message, hard or soft depending on mode.
-         * @param messageId Snowflake ID of the message.
-         * @param authorUserId ID of the message author.
-         * @param hardDelete If true, removes document. If false, sets deleted=true, wipes content.
-         * @param inThread Whether the channel is a thread, whose count goes down; false saves a write for any other channel.
-         * @return true on success.
+         * @brief Deletes a message: @p hardDelete removes the document, else it is marked deleted and its content wiped.
+         *        @p inThread: as insertMessageWithId().
          */
         bool deleteMessage(
             const QString& messageId,
@@ -125,22 +99,10 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Deals with everything a deleted account wrote.
-         *
-         * With @p removeMessages, its messages go: as tombstones in soft
-         * mode, entirely in hard mode or with @p removeMetadata. With only
-         * @p removeMetadata they stay but lose their author, reassigned to
-         * @p anonymousId, and tombstones it left earlier go entirely. With
-         * neither, nothing changes.
-         *
-         * @param userId The deleted account.
-         * @param removeMessages Whether its messages go.
-         * @param removeMetadata Whether nothing may be left that names it.
-         * @param hardDelete The server's delete mode.
-         * @param anonymousId The author id kept messages are given.
-         * @param keep Messages that stay whatever the mode, given to @p anonymousId: forum posts and
-         *             media items others replied under, whose replies would otherwise go with them.
-         * @return What was removed.
+         * @brief Deals with what a deleted account wrote. @p removeMessages: they go, as tombstones in soft mode, entirely in
+         *        hard mode or with @p removeMetadata (nothing left that names it). Only @p removeMetadata: they stay, given to
+         *        @p anonymousId, and its old tombstones go. @p keep: forum posts and media items others replied under, which
+         *        stay whatever the mode, given to @p anonymousId, so the replies do not go with them. Neither flag: no change.
          */
         AuthorPurge purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
                                 bool hardDelete, uint64_t anonymousId, const std::vector<uint64_t>& keep = {});
@@ -152,23 +114,12 @@ namespace synapsys::services {
             NotFound,  ///< No such message, a withdrawn one, or a notice.
         };
 
-        /**
-         * @brief Pins or unpins a message.
-         * @param messageId The message.
-         * @param pin true to pin, false to unpin.
-         * @param by Who pins it.
-         * @param channelId Set to the channel it is in, when it exists.
-         * @return What happened.
-         */
+        /** @brief Pins or unpins a message, as @p by. @p channelId: set to its channel when it exists. */
         PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
 
         /**
-         * @brief A page of the pinned messages of a channel, newest pin first.
-         * @param channelIdStr The channel.
-         * @param limit The most to return.
-         * @param beforeAt With @p beforeId, the last one of the page before; invalid for the first page.
-         * @param beforeId See @p beforeAt.
-         * @param more Set to whether there are more after this page.
+         * @brief A page of a channel's pins, newest pin first. @p beforeAt, @p beforeId: the last of the page before; invalid
+         *        for the first page. @p more: set to whether more follow.
          */
         std::vector<Message> pinnedMessages(const QString& channelIdStr, int limit, const QDateTime& beforeAt = {},
                                             const QString& beforeId = {}, bool* more = nullptr);
@@ -180,22 +131,13 @@ namespace synapsys::services {
         enum class ReactionResult { Done, Unchanged, NotFound, Full, OwnFull };
 
         /**
-         * @brief Adds or takes back one person's reaction to a channel message.
-         * @param key What they react with, already checked.
-         * @param maxKinds How many different reactions a message may have.
-         * @param maxOwn How many different ones one person may put on it.
-         * @param channelId Receives the message's channel when it is found.
-         * @return Full when it would be one kind too many; OwnFull when they
-         *         already have @p maxOwn other ones on it.
+         * @brief Adds or takes back one person's reaction (@p key already checked); @p channelId gets the message's channel.
+         * @return Full past @p maxKinds kinds on the message; OwnFull when they already have @p maxOwn others on it.
          */
         ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId, bool on,
                                    int maxKinds, int maxOwn, QString* channelId);
 
-        /**
-         * @brief Takes one reaction off a channel message, whoever put it there.
-         * @param channelId Receives the message's channel when it is found.
-         * @return Done, Unchanged when nobody had it on, NotFound.
-         */
+        /** @brief Takes one reaction off a channel message, whoever put it there. @return Unchanged when nobody had it on. */
         ReactionResult clearReaction(const QString& messageId, const QString& key, QString* channelId);
 
         /** @brief Takes every reaction with @p key off every message: its emoji is gone. */
@@ -207,35 +149,17 @@ namespace synapsys::services {
         /** @brief Removes the notices about a message, such as that it was pinned. @return The ids of the notices removed. */
         std::vector<QString> removeNoticesAbout(const QString& messageId);
 
-        /**
-         * @brief Moves several messages into one channel.
-         * @param items Message id and current channel id, per message.
-         * @param targetChannelId Where they should end up.
-         * @return The ids that were actually moved.
-         */
+        /** @brief Moves messages, given as (id, current channel), into @p targetChannelId. @return The ids actually moved. */
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
-        /**
-         * @brief Fetches messages for a channel with pagination.
-         * @param channelIdStr Channel to fetch from.
-         * @param before       Snowflake ID cursor: fetch messages older than this. Empty = latest.
-         * @param limit        Max messages to return (capped at 100 server-side).
-         * @return Vector of Message objects in ascending timestamp order.
-         */
+        /** @brief A page of a channel's messages, oldest first. @p before: empty for the latest. @p limit: capped at 100. */
         std::vector<Message> fetchMessagesByChannel(
             const QString& channelIdStr,
             const QString& before = {},
             int limit = 50
         );
 
-        /**
-         * @brief Fetches the messages in a channel that came after a given one.
-         * @param channelIdStr Channel to fetch from.
-         * @param after Snowflake id cursor: only messages newer than this.
-         * @param limit Most messages to return.
-         * @param more Set to whether there were more than @p limit.
-         * @return The messages, oldest first.
-         */
+        /** @brief A channel's messages newer than @p after, oldest first, at most @p limit; @p more set if there were more. */
         std::vector<Message> fetchMessagesAfter(
             const QString& channelIdStr,
             const QString& after,
@@ -244,13 +168,8 @@ namespace synapsys::services {
         );
 
         /**
-         * @brief The id of the newest message in a channel.
-         *
-         * From memory once the channel has been asked about: kept up as
-         * messages are written, and read again after any leave it.
-         *
-         * @param channelIdStr The channel.
-         * @return The id, empty if the channel has no messages.
+         * @brief The id of a channel's newest message, empty for none. From memory once asked: kept up as messages
+         *        are written, read again after any leave it.
          */
         QString newestMessageId(const QString& channelIdStr);
 
@@ -265,17 +184,9 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Threads the channel list shows any of some accounts, the most recently active first.
-         *
-         * The ones active lately and the ones any of them follows, in one
-         * read; Thread::shownTo() then picks each account's own. What one
-         * account is shown is the same as threadsShownTo() gives it.
-         *
-         * @param userIds The accounts.
-         * @param apartFrom Channels whose threads are kept in their own place, not in the tree.
-         * @param onlyIn The channels any of them sees: threads anywhere else are not read, so
-         *        channels hidden from all of them cannot crowd out the rest.
-         * @param viewers Whom the private ones are for; see ThreadViewers.
+         * @brief Threads the channel list shows any of @p userIds, lately active or followed, newest activity first, in one
+         *        read; Thread::shownTo() picks each one's own, as threadsShownTo() would. @p apartFrom: channels whose threads
+         *        live elsewhere. @p onlyIn: channels any of them sees; no other is read, so hidden ones cannot crowd the rest.
          */
         std::vector<model::Thread> threadsShownToAny(const std::vector<uint64_t>& userIds,
                                                      const std::vector<uint64_t>& apartFrom,
@@ -288,102 +199,46 @@ namespace synapsys::services {
         /** @brief Creates a new category. @return ID of the newly created category. */
         uint64_t createCategory(const std::string& name);
 
-        /**
-         * @brief Creates a new channel under a given category.
-         * @param categoryId Parent category ID.
-         * @param name Name of the new channel.
-         * @param type Its kind, kept for good.
-         * @return ID of the newly created channel.
-         */
+        /** @brief Creates a channel in @p categoryId; its @p type is kept for good. @return Its id. */
         uint64_t createChannel(uint64_t categoryId, const std::string& name,
                                model::ChannelType type = model::ChannelType::Text);
 
-        /** @brief Retruns the channel key generated by the createChannel function. @return channel key */
+        /** @brief The channel key createChannel() generated. */
         uint32_t getChannelKey(uint64_t channelId);
 
         /** @brief Forgets the keys kept for channels or threads that were deleted, so asking for one fails again. */
         void forgetChannelKeys(const std::vector<uint64_t>& ids);
 
-        /**
-         * @brief Updates the name of a channel or category.
-         * @param id ID of the item to update.
-         * @param newName New name for the item.
-         * @param isCategory True if updating a category, false if updating a channel.
-         * @retval true Success.
-         * @retval false Failure.
-         */
+        /** @brief Renames a channel or category. */
         bool updateItemName(uint64_t id, const std::string& newName, bool isCategory);
 
-        /**
-         * @brief Deletes a channel, or a category with every channel in it.
-         *
-         * @param id ID of the item to delete.
-         * @param isCategory True if deleting a category, false if deleting a channel.
-         * @param removedChannels Set to the channels that went, for their messages to follow.
-         * @retval true Success;
-         * @retval false Failure;
-         */
+        /** @brief Deletes a channel, or a category with its channels; @p removedChannels: those that went, for their messages to follow. */
         bool deleteItem(uint64_t id, bool isCategory, std::vector<uint64_t>* removedChannels = nullptr);
 
         /**
-         * @brief Deletes every message in these channels, tombstones included.
-         *
-         * For channels that no longer exist: nobody can read them, and a
-         * message kept where no one can reach it is only data held for nothing.
-         *
-         * @param channelIds The channels.
-         * @return The ids of the messages that went, for their files to follow.
+         * @brief Deletes every message, tombstones too, in channels that no longer exist: nobody can read them, so keeping
+         *        them only holds data for nothing. @return Their ids, for their files to follow.
          */
         std::vector<uint64_t> deleteMessagesInChannels(const std::vector<uint64_t>& channelIds);
 
-        /**
-         * @brief Whether anyone but @p author has a message standing in any of these channels or threads.
-         *
-         * A reflex's posts and pin notices do not count: they are nobody's
-         * writing. Deleted ones (tombstones) do not either.
-         * @param channelIds The channels or threads.
-         * @param author The account whose own do not count.
-         * @return true if someone else wrote there.
-         */
+        /** @brief Whether anyone but @p author has a standing message in these channels; reflex posts, pin notices, tombstones do not count. */
         bool othersWroteIn(const std::vector<uint64_t>& channelIds, uint64_t author);
 
         /** @brief An account's forum posts and media items, standing ones only. @return Each one's id and channel. */
         std::vector<std::pair<uint64_t, uint64_t>> containersBy(uint64_t userId);
 
-        /**
-         * @brief Everyone with a message standing in a channel or thread.
-         * @param channelId The channel or thread.
-         * @return Their account ids, each once.
-         */
+        /** @return Everyone with a standing message in a channel or thread, each once. */
         std::vector<uint64_t> authorsIn(uint64_t channelId);
 
-        /**
-         * @brief Channels that messages name but that no longer exist.
-         *
-         * What servers from before deleteMessagesInChannels() left behind
-         * whenever a channel or category was deleted.
-         *
-         * @param existing Every channel there is.
-         * @return The missing channels messages still point at.
-         */
+        /** @return Channels messages still name that are not in @p existing (every channel there is). */
         std::vector<uint64_t> orphanedChannels(const QSet<uint64_t>& existing);
 
-        /**
-         * @brief The categories with their channels, both in the order they are shown.
-         *
-         * In the order their positions give, and by age where positions tie or
-         * are missing, as on a database from before there were any.
-         *
-         * @return QJsonArray representing channels and categories.
-         */
+        /** @brief The categories with their channels as JSON, in position order, by age where positions tie or are missing. */
         QJsonArray getChannelStructure();
 
         /**
-         * @brief Whether anything was ever written in any channel.
-         *
-         * Messages and notices, threads, docs pages, list items, events,
-         * availability polls, rules and cards. A server for which this is
-         * false loses nothing when its channels go.
+         * @brief Whether anything was ever written in any channel: messages, notices, threads, docs pages, list items,
+         *        events, availability polls, rules or cards. If not, the channels can go without losing anything.
          */
         bool holdsChannelContent();
 
@@ -401,19 +256,10 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Puts the categories and channels in a new order, moving channels between categories.
-         *
-         * What the layout names comes first, in its order. A category it
-         * leaves out follows the ones it names, and a channel it leaves out
-         * stays in its category, after the ones named there, both in the order
-         * they had: those are the ones the sender could not see, or ones made
-         * since it last looked.
-         *
-         * @param layout The categories in order, each with its channels.
-         * @param error Set to a short reason when refused.
-         * @param moves Filled with the channels that changed category, if given.
-         * @param reordered Set to whether anything else changed place, if given.
-         * @return false, with nothing written, if an id is unknown or named twice.
+         * @brief Puts categories and channels in the layout's order, moving channels between categories. Left-out categories
+         *        follow the named ones, left-out channels stay last in theirs, in their old order: the sender could not see
+         *        them, or they are new. @p moves and @p reordered are filled if given.
+         * @return false, with nothing written and @p error set, if an id is unknown or named twice.
          */
         bool applyLayout(const std::vector<LayoutCategory>& layout, QString& error,
                          std::vector<LayoutMove>* moves = nullptr, bool* reordered = nullptr);
@@ -421,11 +267,7 @@ namespace synapsys::services {
         /** @brief The name of a channel or category. @return Its name, empty if there is no such item. */
         QString itemName(uint64_t id, bool isCategory);
 
-        /**
-         * @brief Looks up who wrote a message, for authorisation checks.
-         * @param messageId The message to look up.
-         * @return The author's user id, or 0 if there is no such message.
-         */
+        /** @brief Who wrote a message, for authorisation checks. @return 0 if there is no such message. */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
         /** @return One message as kept, its sealed words too; nothing for one gone or deleted. */
@@ -434,17 +276,15 @@ namespace synapsys::services {
         /** @return What a message is: empty for one written, or its kind ("post", "forum", "media", a card's, a notice's). */
         QString getMessageKind(const QString& messageId);
 
-        /** @brief Finds which channel a message belongs to. @return The channel id, empty if there is no such message. */
+        /** @return The channel a message is in; empty if there is no such message. */
         QString getChannelIdForMessage(const QString& messageId);
 
-        /** @brief Whether a channel with this id exists. @return true if there is such a channel. */
+        /** @brief Whether a channel with this id exists. */
         bool channelExists(uint64_t channelId);
 
         /**
-         * @brief Whether a channel or thread document with this id is there at all, sealed or not.
-         *
-         * For deciding that something is gone, which deletes what was in it:
-         * one whose seal fails is not served, but it is not gone either.
+         * @brief Whether a channel or thread document is there at all, sealed or not. For deciding it is gone, which deletes
+         *        what was in it: one whose seal fails is not served, but not gone either.
          */
         bool holdsChannelDocument(uint64_t channelId);
 
@@ -463,7 +303,7 @@ namespace synapsys::services {
             std::shared_ptr<const ThreadAudience> audience; ///< For a private thread, who is in it; null for any other.
         };
 
-        /** @brief Every channel with the category it is in and its kind. @return Channel id to its place. */
+        /** @return Every channel's category and kind, by channel id. */
         QHash<uint64_t, ChannelPlace> channelPlaces();
 
         // --- Threads ---
@@ -477,13 +317,8 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Starts a thread in a channel, from one of its messages or from nothing.
-         * @param channelId The channel.
-         * @param name Its name, already checked.
-         * @param starterMessageId The message it starts from; 0 for none.
-         * @param by Who starts it, its first follower.
-         * @param made Set to the thread, when it was started.
-         * @param audience For a private thread, its roles and people, already checked; null for one anyone there sees.
+         * @brief Starts a thread in a channel (@p name already checked), from @p starterMessageId or 0 for none; @p by is
+         *        its first follower. @p audience: a private thread's roles and people, checked; null for a public one.
          */
         ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId, uint64_t by,
                                  model::Thread* made, const ThreadAudience* audience = nullptr);
@@ -494,11 +329,7 @@ namespace synapsys::services {
         /** @return The threads started from these messages, their messages not counted. */
         std::vector<model::Thread> threadsStartedFrom(const std::vector<uint64_t>& messageIds);
 
-        /**
-         * @brief A page of a channel's threads, the most recently active first.
-         * @param more Set to whether there are more after this page.
-         * @param viewers Whom the private ones are for; see ThreadViewers.
-         */
+        /** @brief A page of a channel's threads, most recently active first. @p viewers: see ThreadViewers. */
         std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more, const ThreadViewers& viewers = {});
 
         /** @return How many private threads @p userId started in @p channelId that are not archived. */
@@ -508,11 +339,9 @@ namespace synapsys::services {
         std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids);
 
         /**
-         * @return The threads the channel list shows to @p userId: active lately, or followed by them;
-         *         the model::kMaxShownThreads most recently active. Those of the channels in @p apartFrom,
-         *         forums whose posts are their threads, are found there instead. Only threads of the
-         *         channels in @p onlyIn, the ones the account sees, are read: the cap counts those alone.
-         *         Private threads they are not let into are not read either; see ThreadViewers.
+         * @return The threads the channel list shows @p userId (active lately or followed), the model::kMaxShownThreads most
+         *         recently active; forums in @p apartFrom show theirs there. Only channels in @p onlyIn, the ones it sees, are
+         *         read, so the cap counts those alone; private threads it is not let into are not read either.
          */
         std::vector<model::Thread> threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom,
                                                   const std::vector<uint64_t>& onlyIn, const ThreadViewers& viewers = {});
@@ -529,18 +358,11 @@ namespace synapsys::services {
         /** @brief Notes the forum post a thread became, and locks it as a manager's. @return false if it is gone. */
         bool setThreadMoved(uint64_t id, uint64_t forumId, uint64_t postId);
 
-        /**
-         * @brief Puts these roles and people in a private thread, in place of those it had.
-         * @param unfollow Who no longer follows it: those taken out by name.
-         * @return The thread after, if it is there and private.
-         */
+        /** @brief Replaces a private thread's roles and people; @p unfollow: those taken out by name. @return The thread, if private. */
         std::optional<model::Thread> setThreadAudience(uint64_t id, const QVector<quint64>& roles, const QVector<quint64>& members,
                                                        const QVector<quint64>& unfollow);
 
-        /**
-         * @brief Deletes a thread, freeing the message it started from; its messages are the caller's to delete.
-         * @return The thread as it was, if there was one.
-         */
+        /** @brief Deletes a thread, freeing its starter message; its messages are the caller's to delete. @return The thread as it was. */
         std::optional<model::Thread> deleteThread(uint64_t id);
 
         /** @return The thread after @p userId follows it, or stops. */
@@ -569,31 +391,19 @@ namespace synapsys::services {
             }
         };
 
-        /**
-         * @brief Makes a card: keeps its shape, then stores its message.
-         * @param message The message, of the card's kind, its id set to @p id.
-         * @param spec Its shape, already checked.
-         * @param closesAt When it closes; invalid for never.
-         */
+        /** @brief Makes a card: keeps its checked @p spec, then stores @p message, its id @p id. @p closesAt: invalid for never. */
         void createCard(const Message& message, uint64_t id, const QJsonObject& spec, const QDateTime& closesAt);
 
         /** @return The card of message @p id. */
         std::optional<CardRecord> card(uint64_t id);
 
-        /**
-         * @brief The state each card is sent with; see docs/PROTOCOL.md.
-         * @param ids Card messages; others are left out.
-         * @param viewer Whose own vote or answer goes with it; 0 for nobody's, as in a broadcast.
-         */
+        /** @brief The state each card of @p ids is sent with (docs/PROTOCOL.md). @p viewer: whose vote goes with it; 0 for a broadcast. */
         QHash<uint64_t, QJsonObject> cardStates(const std::vector<uint64_t>& ids, uint64_t viewer);
 
         /** @brief How a vote or an answer went. */
         enum class CardAnswer { Done, NotFound, Closed };
 
-        /**
-         * @brief Sets someone's vote on a poll, keeping the counts with it.
-         * @param picks The options picked, already checked; empty takes the vote back.
-         */
+        /** @brief Sets someone's vote on a poll and its counts; @p picks already checked, empty takes the vote back. */
         CardAnswer vote(uint64_t id, uint64_t userId, const QVector<int>& picks);
 
         /** @brief Sets someone's answers to a form, replacing any they gave before; already checked. */
@@ -605,10 +415,7 @@ namespace synapsys::services {
         /** @return What @p userId answered on form @p id; nothing when they have not. */
         std::optional<QJsonArray> answersBy(uint64_t id, uint64_t userId);
 
-        /**
-         * @brief A page of a form's responses, the earliest first.
-         * @return [{userId, at, answers}]; @p more set to whether a page follows.
-         */
+        /** @brief A page of a form's responses, earliest first. @return [{userId, at, answers}]; @p more set if a page follows. */
         QJsonArray responsesTo(uint64_t id, int offset, int limit, bool* more);
 
         /** @brief Removes the cards of messages that are gone, with every vote and answer on them. */
@@ -633,11 +440,7 @@ namespace synapsys::services {
         /** @return The rules; nothing until they are first saved. */
         std::optional<RulesRecord> rules();
 
-        /**
-         * @brief Saves a new version of the rules.
-         * @param reagree Whether everyone must agree to it.
-         * @return The rules as they now stand.
-         */
+        /** @brief Saves a new version of the rules; @p reagree: everyone must agree again. @return The rules after. */
         RulesRecord saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree);
 
         /** @brief Forgets the rules and every agreement: their channel is gone. */
@@ -702,10 +505,7 @@ namespace synapsys::services {
         /** @brief Forgets every one of a member's, for an account erased; @return them, to stop their timers. */
         std::vector<ReflexWait> removeReflexWaitsOf(uint64_t userId);
 
-        /**
-         * @brief One row of what reflexes keep beside themselves: a run in their history, a version, a run
-         *        waiting, a saved value or one of its entries. What it holds is JSON, sealed where it has words.
-         */
+        /** @brief A row reflexes keep: a run, version, waiting run, saved value or entry; JSON, sealed where it has words. */
         struct ReflexRow {
             ReflexRow() = default;
             ReflexRow(uint64_t id, uint64_t owner, qint64 at, QString data) : id(id), owner(owner), at(at), data(std::move(data)) {}
@@ -720,17 +520,10 @@ namespace synapsys::services {
             QString  decided;       ///< A post: who decided it and how, sealed; empty while undecided. Never written by saveReflexRow.
         };
 
-        /**
-         * @brief The collections such rows live in. PostDefs holds each definition posts were made with, once. Made holds
-         *        the channels reflexes made: its id is the channel's, its owner the reflex, its at when it was made.
-         */
+        /** @brief ReflexRow collections. PostDefs: each definition posts used, once. Made: channels reflexes made, keyed by the channel's id (owner: the reflex). */
         enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo, PostDefs, Made };
 
-        /**
-         * @return Rows of a collection, the newest first.
-         * @param owner Only an owner's; 0 for all.
-         * @param limit At most so many; 0 for all.
-         */
+        /** @return A collection's rows, newest first; @p owner and @p limit 0 for all. */
         std::vector<ReflexRow> reflexRows(ReflexRows where, uint64_t owner = 0, int limit = 0);
 
         /** @return One row; nullopt when it is not there. */
@@ -757,10 +550,7 @@ namespace synapsys::services {
         /** @return The rows of a collection still in the first shape (ReflexRow::v 0), at most @p limit. */
         std::vector<ReflexRow> reflexRowsOfOldShape(ReflexRows where, int limit);
 
-        /**
-         * @return Posts by id, as a page of history needs them: only who decided each, in one query. A post
-         *         still in the first shape (v 0) comes whole, as its decision is inside its data.
-         */
+        /** @return Posts by id with only who decided each, for a history page; a v 0 post comes whole, its decision in its data. */
         std::vector<ReflexRow> reflexPostDecisions(const std::vector<uint64_t>& ids);
 
         /** @brief Sets who decided a post, sealed; empty takes the decision off. */
@@ -771,10 +561,7 @@ namespace synapsys::services {
 
         // --- Announcements (model/Post.h) ---
 
-        /**
-         * @brief How many posts a channel has per month, and the first of each.
-         * @return [{month: "yyyy-MM", count, firstId}], the newest month first.
-         */
+        /** @return A channel's posts per month: [{month: "yyyy-MM", count, firstId}], newest first. */
         QJsonArray postArchive(uint64_t channelId);
 
         // --- Calendars (model/Events.h) ---
@@ -788,10 +575,7 @@ namespace synapsys::services {
         /** @return A calendar's events that may happen between two instants: their first before the end, and not over before the start. */
         std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit);
 
-        /**
-         * @return As eventsBetween(), but only when each happens: no title or form is opened, and events a reflex made
-         *         are left out. For what looks ahead on a calendar without showing it.
-         */
+        /** @return As eventsBetween(), times only: no title or form opened, reflex-made events left out. For looking ahead unseen. */
         std::vector<model::events::EventInfo> eventTimesBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit);
 
         /** @return One event, its words too; nothing for none. */
@@ -856,11 +640,8 @@ namespace synapsys::services {
         std::optional<model::scheduling::PollInfo> poll(uint64_t id);
 
         /**
-         * @brief Makes @p poll its channel's current one.
-         *
-         * The one it replaces, if any, is kept as an earlier poll with how many
-         * answered and its best times, and its answers go. Earlier polls past
-         * the few kept go entirely.
+         * @brief Makes @p poll its channel's current one. The one replaced stays as an earlier poll with its answer count
+         *        and best times, its answers gone; earlier polls past the few kept go entirely.
          */
         void startPoll(const model::scheduling::PollInfo& poll, uint64_t replacedId, const QVector<model::scheduling::Best>& replacedBest,
                        int replacedAnswered);
@@ -889,15 +670,7 @@ namespace synapsys::services {
 
         // --- Media (model/Media.h) ---
 
-        /**
-         * @brief A page of a media channel's gallery, newest first.
-         * @param channelId The channel.
-         * @param kind Only items of this kind ("picture", "video" or "link"); empty for all.
-         * @param before Only items older than this one; 0 for the newest.
-         * @param limit Most to return.
-         * @param more Set to whether there are older ones.
-         * @return The items, newest first.
-         */
+        /** @brief A page of a media gallery, newest first. @p kind: "picture", "video", "link" or empty for all. @p before: 0 for top. */
         std::vector<Message> mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more);
 
         // --- Forums (model/Forum.h) ---
@@ -922,13 +695,7 @@ namespace synapsys::services {
         /** @return Each of @p ids that is a forum post, with its state as clients get it. */
         QHash<uint64_t, QJsonObject> forumStates(const std::vector<uint64_t>& ids);
 
-        /**
-         * @brief A page of a forum's posts, pinned ones first, then in @p sort's order.
-         * @param tag Only posts with this tag; empty for all.
-         * @param among Only these posts, as a search found them; nothing for any.
-         * @param more Set to whether there are more after this page.
-         * @return Their ids, in order.
-         */
+        /** @brief A page of a forum's post ids, pinned first, then by @p sort. @p tag: empty for all. @p among: search hits, or unset. */
         std::vector<uint64_t> forumList(uint64_t channelId, model::forum::Sort sort, const QString& tag,
                                         const std::optional<std::vector<uint64_t>>& among, int offset, int limit, bool* more);
 
@@ -944,17 +711,10 @@ namespace synapsys::services {
         /** @brief Notes a post pinned or unpinned; nothing for a message that is not one. */
         void setForumPinned(uint64_t postId, bool pinned);
 
-        /**
-         * @brief Locks a post or unlocks it, and closes it as a duplicate or reopens it.
-         * @param duplicateOf Unset leaves what it is a duplicate of; 0 clears it; a post's id sets it.
-         */
+        /** @brief Locks or unlocks a post, and closes it as a duplicate or reopens it. @p duplicateOf: unset keeps it; 0 clears it. */
         bool setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf);
 
-        /**
-         * @brief Gives a reply of a question and answer post @p voter's vote, or takes it back.
-         *        A vote given twice counts once.
-         * @return How many votes the reply has after; nothing if it could not be kept.
-         */
+        /** @brief Gives or takes back @p voter's vote on a Q&A reply; twice counts once. @return The votes after; nothing if not kept. */
         std::optional<int> setForumVote(uint64_t replyId, uint64_t postId, uint64_t forumId, uint64_t voter, bool on);
 
         /** @brief A reply's votes, and whether the one asking gave one. */
@@ -976,17 +736,12 @@ namespace synapsys::services {
         void addThreadFollowers(uint64_t threadId, const QVector<quint64>& followers);
 
         /**
-         * @brief Notes how many replies the post of thread @p threadId has now.
-         * @param replied Whether one was just written, which makes it active now.
-         * @param gone A reply just deleted: no longer what solved it, if it was.
-         * @return The post, after.
+         * @brief Notes the reply count of thread @p threadId's post. @p replied: one was just written, making it active now.
+         *        @p gone: a reply just deleted, no longer its solution. @return The post after.
          */
         std::optional<ForumPostRecord> noteForumReplies(uint64_t threadId, int replies, bool replied, uint64_t gone);
 
-        /**
-         * @brief Forgets these posts and their replies' votes; ids that are no posts are passed over.
-         *        A post closed as a duplicate of one of them stays closed, linked to nothing.
-         */
+        /** @brief Forgets these posts and their replies' votes; a post closed as a duplicate of one stays closed, linked to nothing. */
         void removeForumPosts(const std::vector<uint64_t>& ids);
 
         /** @brief Deletes what these channels held beside their messages. @return The pages and waiting posts whose files go. */
@@ -1027,10 +782,7 @@ namespace synapsys::services {
             int position = 0;
         };
 
-        /**
-         * @return A docs channel's pages without their words, in no particular order; without their titles too
-         *         when @p withTitles is false, for rights and tree work, which needs none and spares opening each.
-         */
+        /** @return A docs channel's pages, unordered, without words; without titles too if @p withTitles is false, sparing opening each. */
         std::vector<model::docs::PageInfo> docPages(uint64_t channelId, bool withTitles = true);
 
         /** @return The page with @p id, its words too if @p withContent; nothing for no page. */
@@ -1061,11 +813,8 @@ namespace synapsys::services {
         bool removeDocTemplate(uint64_t id);
 
         /**
-         * @brief A page's comments, threads and replies, thread by thread, each thread whole, words sealed.
-         * @param afterThread Where to start: the threads started after this one; 0 for the first page.
-         * @param maxBytes    About how much a page of them may be; one thread goes whatever its size.
-         * @param more        Set to whether threads are left past this page.
-         * @param last        Set to the last thread this page holds: where the next one starts.
+         * @brief A page of a page's comment threads, each whole with its replies, words sealed. @p afterThread: 0 for the first
+         *        page. @p maxBytes: rough page size; one thread goes whatever its size. @p last: where the next page starts.
          */
         std::vector<model::docs::Comment> docComments(uint64_t pageId, uint64_t afterThread, qsizetype maxBytes, bool* more,
                                                       uint64_t* last);
@@ -1097,21 +846,14 @@ namespace synapsys::services {
         /** @brief Removes a reply, or a thread with its replies. @return How many went. */
         int64_t removeDocComment(uint64_t id, bool wholeThread);
 
-        /**
-         * @brief Keeps a page's newest @p keep resolved threads, by when they were started; the older go.
-         * @param onlyBy Counts and removes only the threads this account started.
-         */
+        /** @brief Keeps a page's newest @p keep resolved threads by start; older go. @p onlyBy: only this account's count and go. */
         void pruneResolvedDocThreads(uint64_t pageId, int keep, std::optional<uint64_t> onlyBy = std::nullopt);
 
         /** @brief Keeps a new page as its first version. */
         void createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                            const QString& content, uint64_t by);
 
-        /**
-         * @brief Keeps a page's new version, if it is still at @p baseVersion.
-         * @param restoredFrom The version it brings back; 0 for an edit.
-         * @return The new version; 0 if the page is gone or another version came first.
-         */
+        /** @brief Keeps a new version if the page is still at @p baseVersion. @p restoredFrom: 0 for an edit. @return 0 if not, or gone. */
         int saveDocPage(uint64_t id, int baseVersion, const QString& title, const QString& content, uint64_t by,
                         int restoredFrom);
 
@@ -1121,19 +863,10 @@ namespace synapsys::services {
         /** @brief Deletes these pages and their versions. */
         void removeDocPages(const std::vector<uint64_t>& ids);
 
-        /**
-         * @brief Whether anyone but this account wrote a kept version of any of these pages.
-         * @param ids The pages.
-         * @param by The account.
-         * @return true if some version was saved by someone else.
-         */
+        /** @brief Whether anyone but @p by saved a kept version of any of these pages. */
         bool docsEditedByOthers(const std::vector<uint64_t>& ids, uint64_t by);
 
-        /**
-         * @brief A page of a page's history, newest first.
-         * @param more Set to whether there are older ones.
-         * @param total Set to how many versions it keeps.
-         */
+        /** @brief A page of a page's history, newest first; @p total: set to how many versions it keeps. */
         std::vector<model::docs::VersionInfo> docVersions(uint64_t pageId, int offset, int limit, bool* more, int64_t* total);
 
         /** @brief One version of a page, with its sealed title and words. */
@@ -1164,10 +897,7 @@ namespace synapsys::services {
             int position = 0;
         };
 
-        /**
-         * @return A list's items without their words or activity, in no particular order; without their titles too
-         *         when @p withTitles is false, for work that only needs where each sits and counts them.
-         */
+        /** @return A list's items, unordered, without words or activity; without titles too if @p withTitles is false. */
         std::vector<ListItemRecord> listItems(uint64_t channelId, bool withTitles = true);
 
         /** @return The item with @p id, its words and activity too if @p full; nothing for none. */
@@ -1303,22 +1033,14 @@ namespace synapsys::services {
 
     private:
         /**
-         * @brief Adds to or takes from the message counts of the threads among some channels.
-         *
-         * A thread is a channel whose id is the thread's, so each count is
-         * the thread of that id, if there is one; a channel that is no
-         * thread matches nothing. Called after the write that changed the
-         * messages, never inside it: one pool lease at a time.
-         *
-         * @param deltas Channel id, as messages store it, to the change in its count.
+         * @brief Applies @p deltas (channel id as messages store it, to a change) to the counts of the threads among them;
+         *        a channel that is no thread matches nothing. Call after the write, never inside it: one pool lease at a time.
          */
         void adjustThreadCounts(const std::map<std::string, int>& deltas);
 
         /**
-         * @brief Counts every thread's messages afresh, withdrawn ones and notices left out.
-         *
-         * At startup, before anyone connects: whatever a count may have
-         * drifted by is set right once a run.
+         * @brief Recounts every thread's messages, withdrawn ones and notices left out, at startup before anyone connects,
+         *        so any drift is set right once a run.
          */
         void recountThreadMessages();
 
@@ -1326,12 +1048,8 @@ namespace synapsys::services {
         void ensureIndexes();
 
         /**
-         * @brief Seals the text stored before ContentCipher existed, once.
-         *
-         * Runs at start, before any client is served. Each value is sealed
-         * where it still is the plain text that was read, so an interrupted
-         * run picks up where it stopped. Marked done in meta, so later starts
-         * skip it.
+         * @brief Seals text stored before ContentCipher existed, once, at start before any client is served. Each value is
+         *        sealed only where it still is the plain text read, so an interrupted run resumes; marked done in meta.
          */
         void sealStoredText();
 
@@ -1343,27 +1061,21 @@ namespace synapsys::services {
         void markMeta(const std::string& name);
 
         /**
-         * @brief Seals what decides what a stored reflex may do beside it, once.
-         *
-         * Reflexes: enabled, saver, deleted; waiting runs and posts: owner, definition, shape. After it, a
-         * reflex, a waiting run or a post whose plain fields no longer say what was sealed is refused when read.
-         * Runs at start, after sealStoredText(); resumable, and marked done by a note beside the key file.
+         * @brief Seals, once, the fields that decide what a stored reflex may do (reflexes: enabled, saver, deleted; waiting
+         *        runs and posts: owner, definition, shape); a row whose plain fields then disagree is refused when read.
+         *        At start after sealStoredText(); resumable, marked done by a note beside the key file.
          */
         void bindReflexControl();
 
         /**
-         * @brief Throws SealedUnderAnotherKey when a sealed value that is stored does not open.
-         *
-         * One value decides it, from the first of a few collections that hold
-         * any; nothing sealed yet passes.
+         * @brief Throws SealedUnderAnotherKey when a stored sealed value does not open. One value, from the first collection
+         *        holding any, decides; nothing sealed yet passes.
          */
         void checkSealedUnderThisKey();
 
         /**
-         * @brief Whether the database's note that every value is sealed to its document can be believed.
-         *
-         * Always when the note beside the key is there; otherwise only when a sample of each field holds no
-         * value sealed the first way. Read once.
+         * @brief Whether the note that every value is sealed to its document can be believed: always with the note beside
+         *        the key, else only if a sample of each field holds no value sealed the first way. Read once.
          */
         bool sealedMarkerGenuine();
         int sealedMarkerGenuine_ = -1;   ///< -1 not asked yet, 0 not believed, 1 believed.
@@ -1395,10 +1107,8 @@ namespace synapsys::services {
 
         std::mutex newestMutex_;
 
-        /** @brief Returns the configured database name. */
         std::string dbName() const;
 
-        /** @brief Returns the configured messages collection name. */
         std::string collName() const;
 
         /** @brief Feeds every stored channel message to the index. Runs on indexer_. */

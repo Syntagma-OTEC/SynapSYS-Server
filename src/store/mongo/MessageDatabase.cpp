@@ -63,12 +63,8 @@ using namespace synapsys::services::mongostore;
 
 namespace {
     /**
-     * @brief What a soft delete takes off a message besides its content.
-     *
-     * A tombstone keeps who wrote it, where and when, and nothing else: not
-     * who pinned or reacted, whom it mentioned, that or when it was edited,
-     * what kind of item it was, where it was forwarded from, nor a reflex's
-     * run (who invoked it and with what options).
+     * @brief What a soft delete takes off a message besides its content. A tombstone keeps who wrote it, where and when;
+     *        not pins, reactions, mentions, edits, its kind, a forward's source, nor a reflex run's invoker and options.
      */
     bsoncxx::document::value tombstoneUnset() {
         return make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""), kvp("invocation", ""),
@@ -136,10 +132,8 @@ namespace {
     }
 
     /**
-     * @brief The identity of a stored document, read from the document itself, as bindX() made it.
-     *
-     * Empty when the fields it is made of are missing, and an empty identity
-     * opens nothing: a read whose projection leaves them out reads empty.
+     * @brief A stored document's identity, read from it as bindX() made it. Empty when its fields are missing, and an
+     *        empty identity opens nothing: a read whose projection leaves them out reads empty.
      */
     std::string identityOf(const std::string& collection, const bsoncxx::document::view& doc) {
         if (collection == "card_answers") {
@@ -173,10 +167,7 @@ namespace {
         return {};
     }
 
-    /**
-     * @brief Text for the field at @p path of the document @p binding names, as
-     *        it is stored: sealed (ContentCipher.h), or an empty string for no text.
-     */
+    /** @brief Text for field @p path of the document @p binding names, as stored: sealed (ContentCipher.h), or empty for none. */
     bsoncxx::types::bson_value::value sealed(const content::Binding& binding, const char* path, const char* text,
                                              std::size_t length) {
         if (length == 0) return bsoncxx::types::bson_value::value(std::string());
@@ -207,14 +198,9 @@ namespace {
     }
 
     /**
-     * @brief The text of a sealed field: @p key of @p value, a part of @p doc
-     *        (or @p doc itself), its path in the document @p path.
-     *
-     * A sealed value that does not open reads as empty, never as its bytes.
-     * Plain text is read as it is only while stored text is still being sealed
-     * at the first start after an update; once every value is sealed, plain
-     * text where sealed text belongs was put there by someone without the key,
-     * and is not served either.
+     * @brief The text of sealed field @p key of @p value, part of @p doc (or @p doc itself) at @p path. One that does not
+     *        open reads empty, never as its bytes. Plain text is read as is only while stored text is first being sealed
+     *        after an update; after that, plain text there was put by someone without the key and is not served either.
      */
     QString getSealedIn(const std::string& collection, const bsoncxx::document::view& doc,
                         const bsoncxx::document::view& value, const char* key, const char* path) {
@@ -269,8 +255,7 @@ namespace {
     }
 
     QDateTime getDate(const bsoncxx::document::view& doc, const char* field) {
-        // In UTC, as it is stored and as it is sent. One in local time costs a
-        // conversion under a lock the whole process shares on every send.
+        // In UTC, as stored and sent: local time costs a conversion under a process-wide lock on every send.
         if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_date)
             return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(e.get_date().value.count()), QTimeZone::UTC);
         return {};
@@ -419,12 +404,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         return opts;
     }
 
-    /**
-     * @brief The position after the last of a collection's documents that match.
-     *
-     * Documents from before positions existed have none and sort first, so a
-     * new one goes after them as well.
-     */
+    /** @brief The position after the last matching document; ones without a position sort first, so it goes after them too. */
     template <typename Collection>
     int64_t nextPosition(Collection& coll, const char* collection, const bsoncxx::document::view& filter) {
         mongocxx::options::find opts{};
@@ -536,8 +516,7 @@ MessageDatabase::MessageDatabase() {
 
     synapsys::services::mongoInstance();
 
-    // Named, never guessed: a server that came up on a database of a default name would look as if everything
-    // it held were gone.
+    // Named, never guessed: on a default-named database a server would look as if everything it held were gone.
     dbName_   = dotenv::config.get<std::string>("MSG_DB_NAME", "");
     if (dbName_.empty())
         throw std::runtime_error("MessageDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
@@ -548,8 +527,7 @@ MessageDatabase::MessageDatabase() {
     // Past a connection per handler thread a request waits, and gives up rather than wait for ever.
     pool_ = makePool();
 
-    // Before anything is written: under another key it would seal new text
-    // beside old text nothing opens.
+    // Before anything is written: under another key new text would be sealed beside old text nothing opens.
     checkSealedUnderThisKey();
     startDocumentSeals();
     registerWithAnchor();
@@ -583,8 +561,7 @@ void MessageDatabase::startIndexing() {
 
 void MessageDatabase::buildIndex() {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        // What people wrote in channels and still stands: no notices, no
-        // conversations, no tombstones.
+        // What people wrote in channels and still stands: no notices, conversations or tombstones.
         const auto stored = make_document(
             kvp("channelId", make_document(kvp("$exists", true))),
             kvp("kind", notANotice()),
@@ -691,9 +668,8 @@ void MessageDatabase::ensureIndexes() {
 void MessageDatabase::startDocumentSeals() {
     // Before anything else writes: every write after this one is a sealed one.
     withDb(*pool_, dbName(), [&](auto db) {
-        // Nothing here yet, in any sealed collection. A database cleared while
-        // the flag file stayed is one of these; one with only some collections
-        // emptied is not, or emptying those would get the rest sealed as they stand.
+        // Nothing in any sealed collection yet, as in a database cleared while the flag file stayed. One with
+        // only some collections emptied is not: emptying those would get the rest sealed as they stand.
         bool fresh = true;
         mongocxx::options::count one;
         one.limit(1);
@@ -706,7 +682,6 @@ void MessageDatabase::startDocumentSeals() {
 }
 
 void MessageDatabase::registerWithAnchor() {
-    // How the anchor reads the collections back.
     anchor::StoreAccess access;
     access.current = [this](const std::string& collection, const std::string& id) {
         return withDb(*pool_, dbName(), [&](auto db) { return docseal::currentSeal(db, collection, id); });
@@ -725,8 +700,7 @@ void MessageDatabase::registerWithAnchor() {
 
 void MessageDatabase::initializeDefaultStructure() {
     withDb(*pool_, dbName(), [&](auto db) {
-        // Once, on the server's first run: a server whose channels were all
-        // deleted since stays without any until someone makes one.
+        // Only on the first run: a server whose channels were all deleted since stays without any until someone makes one.
         auto meta = db["meta"];
         const auto marker = make_document(kvp("_id", std::string("structure")));
         if (const auto found = meta.find_one(marker.view())) {
@@ -742,8 +716,7 @@ void MessageDatabase::initializeDefaultStructure() {
         };
 
         if (db["channels"].count_documents({}) > 0 || db["categories"].count_documents({}) > 0) {
-            // From before the marker: what a channel once carried to be the
-            // one that could not be deleted means nothing now.
+            // isDefault, which marked the channel that could not be deleted, means nothing any more.
             auto channels = db["channels"];
             docseal::updateMany(channels, make_document(kvp("isDefault", make_document(kvp("$exists", true)))).view(),
                                 docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("isDefault", "")))).view()));
@@ -840,7 +813,6 @@ bool MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
 
     if (!message.channelId().isEmpty()) noteNewest(message.channelId(), static_cast<int64_t>(msgId));
 
-    // One more in its thread, if the channel is one.
     if (inThread && !message.isNotice() && !message.channelId().isEmpty())
         adjustThreadCounts({ { message.channelId().toStdString(), 1 } });
 
@@ -896,9 +868,8 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
     if (!parseId(messageId, msgId)) return false;
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        // Not a deleted one: an edit is not a way to bring back what a
-        // moderator took down. Nor a forward, which stays the copy it was
-        // checked to be.
+        // Not a deleted one: an edit does not bring back what a moderator took down. Nor a forward,
+        // which stays the copy it was checked to be.
         auto filter = make_document(
             kvp("_id", asB64(msgId)),
             kvp("user_id", asB64(authorUserId)),
@@ -944,7 +915,7 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
         if (hardDelete) {
             if (docseal::deleteOne(coll, filter.view(), {}, &was) != docseal::Outcome::Done) return false;
         } else {
-            // soft delete - wipe content, mark deleted, and no longer pinned or reacted to
+            // Soft delete: wipe content, mark deleted, no longer pinned or reacted to.
             auto update = make_document(
                 kvp("$set", make_document(
                     kvp("deleted", true),
@@ -988,12 +959,9 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         const auto byAuthor = make_document(kvp("user_id", asB64(userId)));
 
-        // What others' replies hang from stays, as a message of a removed
-        // author does: no longer theirs, and out of everything below.
-        // (The search index learns the new author for all of them: the ones
-        // that go are taken out of it below.)
-        // Every sweep below is checked: the author in each filter is the one
-        // on a message that carries its seal, never one someone wrote in.
+        // What others' replies hang from stays, like a removed author's message: no longer theirs and out of everything
+        // below (the search index learns the new author for all; those that go are taken out of it below). Every sweep
+        // below is checked: the author in each filter is the one on a message that carries its seal, never one written in.
         if (!keep.empty()) {
             auto kept = idArray(keep);
             docseal::updateMany(coll, make_document(kvp("_id", make_document(kvp("$in", kept))), kvp("user_id", asB64(userId))).view(),
@@ -1001,8 +969,7 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
             search_->reassignAuthor(userId, anonymousId);
         }
 
-        // Read first, to know which messages and channels are affected, and
-        // which of theirs (tombstones too) carry their seal, to be deleted.
+        // Read first: which messages and channels are affected, and which of theirs (tombstones too) carry their seal, to go.
         std::vector<std::pair<uint64_t, bool>> theirs;  // id, already a tombstone
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -1040,8 +1007,7 @@ SYNAPSYS_MONGO_OPTIONS_END
                                                    kvp("$unset", tombstoneUnset()))
                                          .view()));
         } else {
-            // Kept, but no longer anybody's. Earlier tombstones say nothing
-            // but who deleted what when, so they go.
+            // Kept, but nobody's. Earlier tombstones say only who deleted what when, so they go.
             deleteTheirs(true);
             docseal::updateMany(coll, byAuthor.view(),
                 docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view()));
@@ -1055,9 +1021,8 @@ SYNAPSYS_MONGO_OPTIONS_END
         search_->reassignAuthor(userId, anonymousId);
     }
 
-    // A forum post that stays names its author on its record too: no longer
-    // them, as on its message. Kept on purpose, or all of theirs when their
-    // messages stay. (A media item is its message alone.)
+    // A forum post that stays names its author on its record too: made anonymous as on its message, whether kept on
+    // purpose or because their messages stay. (A media item is its message alone.)
     if (!keep.empty() || !removeMessages) {
         withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
             bsoncxx::builder::basic::document filter;
@@ -1127,8 +1092,7 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document filterDoc{};
         filterDoc.append(kvp("channelId", channelIdStr.toStdString()));
-        // A deleted message is gone from the conversation; its tombstone is
-        // for the server, not for anybody reading.
+        // A tombstone is for the server, not for anybody reading the conversation.
         filterDoc.append(kvp("deleted", make_document(kvp("$ne", true))));
 
         int64_t beforeId = 0;
@@ -1138,8 +1102,7 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
             )));
         }
 
-        // Newest first, so the limit keeps the page nearest the cursor rather
-        // than the oldest messages in the channel, then turned back around.
+        // Newest first, so the limit keeps the page nearest the cursor, then turned back around.
         // Read on past any that fail their seal: a batch, not a limit.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -1170,9 +1133,8 @@ std::vector<Message> MessageDatabase::fetchMessagesAfter(const QString& channelI
             kvp("deleted", make_document(kvp("$ne", true)))
         );
 
-        // One past the limit, to know whether there were more without counting.
-        // Read on past any that fail their seal, so a page is never short
-        // of them: it is a batch, not a limit.
+        // One past the limit, to know whether there were more without counting. Read on past any that fail
+        // their seal, so a page is never short of them: a batch, not a limit.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
@@ -1224,8 +1186,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     // of the same number would be a new key each time, and the map grows.
     if (QString::number(channelIdStr.toULongLong()) != channelIdStr) return read;
 
-    // Kept only if nothing was written to the channel meanwhile: otherwise
-    // what was read may already be behind.
+    // Kept only if nothing was written to the channel meanwhile, else what was read may already be behind.
     {
         std::lock_guard<std::mutex> lock(newestMutex_);
         Newest& entry = newest_[channelIdStr];
@@ -1327,9 +1288,8 @@ MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& mess
         if (!found) return ReactionResult::NotFound;
         if (channelId) *channelId = getStr(found->view(), "channelId");
 
-        // Each change below is made on the message as it was checked, and
-        // written only if nothing else changed it meanwhile (else made again),
-        // so a race to start the same reaction ends with both in it.
+        // Each change is made on the message as checked and written only if nothing changed it meanwhile (else
+        // made again), so a race to start the same reaction ends with both in it.
         if (!on) {
             // Out of that reaction; a reaction nobody holds any more goes.
             const auto outcome = docseal::updateOne(coll, base().view(), [&](docseal::Doc& d) {
@@ -1365,7 +1325,6 @@ MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& mess
                 return false;
             }
 
-            // Joining a reaction that is there.
             if (mine) {
                 docseal::Value* users = mine->field("u");
                 if (!users || !users->isArray()) {
@@ -1426,9 +1385,8 @@ void MessageDatabase::removeReactionKey(const QString& key) {
 
 void MessageDatabase::removeReactionsBy(uint64_t userId) {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        // Only the messages they reacted to, found by the index of who reacted, each read, checked and written on
-        // its own: out of every reaction there, and the reactions nobody holds then go. The rest of the
-        // collection is never read.
+        // Only the messages they reacted to, by the index of who reacted, each read, checked and written alone: out of
+        // every reaction there, and reactions nobody holds then go. The rest of the collection is never read.
         docseal::updateMany(coll, make_document(kvp("reactions.u", asB64(userId))).view(), [userId](docseal::Doc& d) {
             docseal::Value* list = d.get("reactions");
             return list && reactionsWithoutUser(*list, userId);
@@ -1782,7 +1740,7 @@ QJsonArray MessageDatabase::getChannelStructure() {
                 QJsonObject chObj;
                 chObj["id"]   = getIdStr(chDoc);
                 chObj["name"] = getStr(chDoc, "name");
-                // One stored before there were types is a text channel.
+                // One stored without a type is a text channel.
                 chObj["type"] = model::channelTypeKey(model::storedChannelType(getStr(chDoc, "type")));
                 if (auto key = chDoc["key"]; key && key.type() == bsoncxx::type::k_int64)
                     chObj["key"] = QString::number(static_cast<qint64>(key.get_int64().value));
@@ -1798,9 +1756,8 @@ QJsonArray MessageDatabase::getChannelStructure() {
 
 bool MessageDatabase::holdsChannelContent() {
     return withDb(*pool_, dbName(), [&](auto db) -> bool {
-        // Conversations carry no channelId; everything said in a channel does.
-        // Not checked on purpose: whatever is there, sealed or not, keeps the
-        // tree from being replaced; only an empty one may be.
+        // Conversations carry no channelId; everything said in a channel does. Not checked on purpose: anything
+        // there, sealed or not, keeps the tree from being replaced; only an empty one may be.
         const auto inChannel = make_document(kvp("channelId", make_document(kvp("$exists", true))));
         if (db[collName()].find_one(inChannel.view())) return true;
 
@@ -1824,7 +1781,6 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
     if (reordered) *reordered = false;
 
     return withDb(*pool_, dbName(), [&](auto db) -> bool {
-        // As things stand, in the order they are shown, with where each is now.
         const auto positionOf = [](const bsoncxx::document::view& doc) -> int64_t {
             if (auto e = doc["position"]; e && e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
             return -1;
@@ -1851,8 +1807,7 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
         QHash<uint64_t, uint64_t> categoryOfChannel;
         for (const auto& [id, category] : channels) categoryOfChannel.insert(id, category);
 
-        // All of it checked before anything is written: an id that does not
-        // exist, or one named twice, would leave a half-moved tree.
+        // All checked before anything is written: an unknown or twice-named id would leave a half-moved tree.
         QSet<uint64_t> namedCategories, namedChannels;
         for (const LayoutCategory& entry : layout) {
             if (!knownCategories.contains(entry.id) || namedCategories.contains(entry.id)) {
@@ -1881,8 +1836,7 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
         for (const auto& [id, category] : channels)
             if (!namedChannels.contains(id)) channelOrder[category].push_back(id);
 
-        // Only what is somewhere else now is written, so moving one channel
-        // costs a few writes rather than one for every channel there is.
+        // Only what moved is written: moving one channel costs a few writes, not one per channel.
         auto categoryColl = db["categories"];
         auto channelColl  = db["channels"];
         for (size_t i = 0; i < categoryOrder.size(); ++i) {
@@ -2018,8 +1972,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
                                                            uint64_t by, model::Thread* made, const ThreadAudience* audience) {
     return withDb(*pool_, dbName(), [&](auto db) -> ThreadStart {
-        // Counted first: two at the same moment can overshoot by one, which
-        // is a thread too many, not a way past the ceiling.
+        // Counted first: two at once can overshoot by one, a thread too many, not a way past the ceiling.
         if (db["threads"].count_documents(make_document(kvp("channelId", asB64(channelId))).view()) >= model::kMaxThreadsPerChannel)
             return ThreadStart::Full;
 
@@ -2027,9 +1980,8 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
         auto messages = db[collName()];
 
         if (starterMessageId != 0) {
-            // A message of this channel somebody wrote, not withdrawn, that
-            // no thread started from yet: claimed in one step, so two
-            // threads never start from the same message.
+            // A message of this channel somebody wrote, not withdrawn, no thread started from yet: claimed in
+            // one step, so two threads never start from the same message.
             auto claimable = make_document(kvp("_id", asB64(starterMessageId)), kvp("channelId", std::to_string(channelId)),
                                            kvp("deleted", make_document(kvp("$ne", true))), kvp("kind", notANotice()),
                                            kvp("threadId", make_document(kvp("$exists", false))));
@@ -2100,10 +2052,7 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsStartedFrom(const s
 }
 
 namespace {
-    /**
-     * @return A condition that keeps a thread that is not private, or one @p viewers are let into. Not for a read
-     *         without viewers: that leaves nothing out, and says so with an always true condition.
-     */
+    /** @return A condition keeping threads that are not private or let @p viewers in; always true for a read without viewers. */
     bsoncxx::document::value audienceCondition(const MessageDatabase::ThreadViewers& viewers) {
         if (viewers.users.empty()) return make_document(kvp("_id", make_document(kvp("$exists", true))));
 
@@ -2192,12 +2141,10 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(model::kMaxShownThreads));
 SYNAPSYS_MONGO_OPTIONS_END
 
-        // Only where they look: threads in channels hidden from them would
-        // otherwise fill the cap and push their own out.
+        // Only where they look: threads in channels hidden from them would fill the cap and push theirs out.
         auto within = idArray(onlyIn);
 
-        // Private ones they are not let into are left out here, before the cap counts: nobody's own threads
-        // can fill another's list with what is hidden from them.
+        // Private ones they are not let into go here, before the cap: nobody can fill another's list with hidden threads.
         std::vector<model::Thread> out;
         const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))),
                                           kvp("$and", [&](bsoncxx::builder::basic::sub_array a) { a.append(audienceCondition(viewers)); }));
@@ -2225,8 +2172,7 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsShownToAny(const st
 
         auto apart = idArray(apartFrom);
 
-        // In the order each account's own read would have them, so that taking
-        // an account's first kMaxShownThreads gives it the same threads.
+        // In each account's own read order, so its first kMaxShownThreads are the same threads.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("lastActivity", -1), kvp("_id", -1)));
@@ -2362,10 +2308,8 @@ int MessageDatabase::pinnedCount(const QString& channelIdStr) {
 
 namespace {
     /**
-     * @brief Says so when a card's counts could not follow an answer.
-     *
-     * The answer is kept either way; a count that kept losing to other votes
-     * on the same card, or a card whose seal fails, is left as it was.
+     * @brief Logs that a card's counts could not follow an answer. The answer is kept; a count that kept losing to
+     *        other votes on the card, or a card whose seal fails, is left as it was.
      */
     void noteCardCount(docseal::Outcome outcome, uint64_t card) {
         if (outcome == docseal::Outcome::Failed || outcome == docseal::Outcome::Broken)
@@ -2414,7 +2358,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         return ids;
     }
 
-    /** @brief The document was there and checked, changed or not: what matched_count() > 0 said before. */
+    /** @brief The document was there and checked, changed or not (matched_count() > 0). */
     bool featMatched(docseal::Outcome o) {
         return o == docseal::Outcome::Done || o == docseal::Outcome::Unchanged;
     }
@@ -3005,9 +2949,8 @@ void MessageDatabase::setForumPinned(uint64_t postId, bool pinned) {
 
 bool MessageDatabase::setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
-        // A post locked by hand, then closed as a duplicate, is locked again when reopened: what was set before
-        // is kept with it. Closing again, as a duplicate of another post, keeps what was kept the first time.
-        // Read and written in one checked step.
+        // Locked by hand then closed as a duplicate, a post is locked again when reopened; closing again as a duplicate
+        // keeps what was kept the first time. Read and written in one checked step.
         const docseal::Mutator change = [&](docseal::Doc& d) {
             const auto flag = [&d](std::string_view field) {
                 const docseal::Value* v = d.get(field);
@@ -3218,7 +3161,7 @@ namespace {
         return 0;
     }
 
-    /** @param withTitle False when the title was left out of the read: the tree work that needs none skips unsealing it. */
+    /** @brief @p withTitle: false when the read left the title out (tree work needs none), so it is not unsealed. */
     synapsys::model::docs::PageInfo docPageFromDoc(const bsoncxx::document::view& doc, bool withTitle = true) {
         synapsys::model::docs::PageInfo p;
         p.id = getU64(doc, "_id");
@@ -3757,7 +3700,7 @@ namespace {
                                                            kvp("$slice", lists::kMaxActivity))));
     }
 
-    /** @param withTitle False when the title was left out of the read, as order work leaves it: nothing to open. */
+    /** @brief @p withTitle: false when the read left the title out, as order work does: nothing to open. */
     synapsys::services::MessageDatabase::ListItemRecord listItemFromDoc(const bsoncxx::document::view& doc, bool full,
                                                                         bool withTitle = true) {
         synapsys::services::MessageDatabase::ListItemRecord r;
@@ -4051,9 +3994,8 @@ namespace {
     }
 
     /**
-     * @param byOwner The filter names whose they are (an author): only those that carry their seal go, each as it
-     *                was checked. Otherwise it names what goes (a group, a channel), and all of it does.
-     * @return The ids removed that carried their seal.
+     * @brief Removes the scheduled posts @p filter matches. @p byOwner: it names an author, so only those carrying their
+     *        seal go, each as checked; otherwise it names a group or channel and all go. @return The sealed ids removed.
      */
     std::vector<uint64_t> removedScheduled(mongocxx::collection& coll, const bsoncxx::document::view& filter, bool byOwner = false) {
         std::vector<uint64_t> ids;
@@ -4116,8 +4058,7 @@ bool MessageDatabase::addPostAcker(uint64_t messageId, uint64_t userId) {
 
 bool MessageDatabase::takeRemindTurn(uint64_t messageId, qint64 nowMs, qint64 everyMs) {
     return withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
-        // The filter is the check: two at once, only one finds the turn free (the second, on the version the
-        // first wrote, no longer matches).
+        // The filter is the check: of two at once only one finds the turn free; the second no longer matches.
         return docseal::updateOne(coll, make_document(kvp("_id", asB64(messageId)),
                                                       kvp("remindedAt", make_document(kvp("$lte", bsoncxx::types::b_int64{ nowMs - everyMs })))).view(),
                                   docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("remindedAt", bsoncxx::types::b_int64{ nowMs })))).view()))
@@ -4655,8 +4596,7 @@ bool MessageDatabase::closePoll(uint64_t id) {
 
 bool MessageDatabase::markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs) {
     return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
-        // One update that only matches when it is time: two at once cannot both pass, as it is written only on
-        // the version it was found with.
+        // One update that matches only when it is time: of two at once only one passes, written on the version found.
         const auto filter = make_document(kvp("_id", asB64(id)), kvp("remindedAt", make_document(kvp("$lte", asI64(nowMs - everyMs)))));
         return docseal::updateOne(coll, filter.view(),
                                   docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("remindedAt", asI64(nowMs))))).view()))
@@ -4857,10 +4797,8 @@ namespace {
     namespace rc = synapsys::services::reflexcontrol;
 
     /**
-     * @brief Whether a reflex, a waiting run or a post without a control value that holds is refused.
-     *
-     * Set once every stored one has been given its value (bindReflexControl), at the start and before anything
-     * is read; from then on a document whose plain fields were changed from outside is not served.
+     * @brief Whether a reflex, waiting run or post without a control value that holds is refused. Set once all have one
+     *        (bindReflexControl), at start before any read; from then on one whose plain fields changed outside is not served.
      */
     std::atomic<bool> reflexControlRequired{ false };
 
@@ -5032,10 +4970,9 @@ namespace {
     }
 
     /**
-     * @return A row as kept, with what a run, a wait or a post keeps beside its data; nothing for a row that does not
-     *         carry its seal, or a waiting run or a post whose owner, definition or shape was changed outside the
-     *         server: it is not served.
-     * @param projectedAway The hashed fields the read left out.
+     * @return A row as kept, with what a run, wait or post keeps beside its data; nothing for a row failing its seal, or a
+     *         waiting run or post whose owner, definition or shape was changed outside the server. @p projectedAway: the
+     *         hashed fields the read left out.
      */
     std::optional<MessageDatabase::ReflexRow> reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v,
                                                             const std::set<std::string>& projectedAway = {}) {
@@ -5133,7 +5070,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
     });
 
-    // A post kept before its decision had a field of its own carries it inside its data.
+    // A first-shape (v 0) post carries its decision inside its data.
     for (ReflexRow& r : reflexRowsById(ReflexRows::Posts, whole)) out.push_back(std::move(r));
     return out;
 }
@@ -5188,9 +5125,8 @@ void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
 }
 
 int MessageDatabase::removeReflexPostsWithoutMessage() {
-    // The post rows a page at a time, each page against the messages still there and not withdrawn. These reads
-    // only pick what to delete, by id, and are not checked: a message whose seal is broken is not taken as gone,
-    // so a post is never removed for it.
+    // Post rows a page at a time, against the messages still there and not withdrawn. These reads only pick ids to
+    // delete and are unchecked: a message with a broken seal is not taken as gone, so no post goes for it.
     std::vector<uint64_t> ids;
     QSet<uint64_t> defsUsed;
     withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
@@ -5322,11 +5258,9 @@ namespace {
     }
 
     /**
-     * @brief Where the server notes that every stored value is bound to its document.
-     *
-     * Beside the key file, not in the database: someone who can change the
-     * database but not the server's files could delete a note kept there, and
-     * make the next start seal plain text they wrote as if it were genuine.
+     * @brief Where the server notes that every stored value is bound to its document. Beside the key file, not in the
+     *        database: whoever can change the database but not the server's files could delete a note there, and make the
+     *        next start seal plain text they wrote as if it were genuine.
      */
     std::string flagPathOf(const char* name) {
         return synapsys::services::serverkey::besideKey(name);
@@ -5436,10 +5370,9 @@ bool MessageDatabase::sealedMarkerGenuine() {
     // The note beside the key says it all: nothing to check.
     if (sealedFlagSet()) return (sealedMarkerGenuine_ = 1) == 1;
 
-    // Only the database says so (a restore without the note, or someone who wrote the marker): believed when no
-    // value it covers is still sealed the first way. A few of each field decide it: every value was sealed again
-    // before the marker was set, so one that is not shows the marker was not set by the server. Plain text is not
-    // looked for: it can only be put there by someone without the key, and sealing it would make it genuine.
+    // Only the database says so (a restore without the note, or a forged marker): believed when a few values of each
+    // field show none still sealed the first way, as the server reseals every value before setting it. Plain text is
+    // not looked for: only someone without the key puts it there, and sealing it would make it genuine.
     constexpr std::int64_t kSample = 20;
     bool genuine = true;
     for (const StoredText& f : storedTextFields(collName())) {
@@ -5463,17 +5396,15 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 void MessageDatabase::checkSealedUnderThisKey() {
-    // Once every value is bound to its document, the last format is refused
-    // from the first read on, this check included. A marker in the database
-    // alone counts only when what it says is so (sealedMarkerGenuine).
+    // Once every value is bound to its document, the last format is refused from the first read on, this check
+    // included. A marker in the database alone counts only when what it says is so (sealedMarkerGenuine).
     const bool bound = sealedFlagSet() || (withDb(*pool_, dbName(), [&](auto db) {
         return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", "sealed-text-v2")).view()));
     }) && sealedMarkerGenuine());
     if (bound) content::refuseLegacy();
 
-    // A few values of the first field that holds any decide it: one that opens
-    // is enough. Values left unreadable on purpose, or moved by someone without
-    // the key, do not open under any key and are passed over.
+    // A few values of the first field holding any decide it: one that opens is enough. Values left unreadable
+    // on purpose, or moved by someone without the key, open under no key and are passed over.
     constexpr std::int64_t kSample = 20;
     for (const StoredText& f : storedTextFields(collName())) {
         int tried = 0;
@@ -5524,8 +5455,7 @@ void MessageDatabase::sealStoredText() {
     // Every stored value bound to its document: from then on 0x01 values, and
     // plain text where sealed text belongs, are never served.
     constexpr const char* kDone = "sealed-text-v2";
-    // The note beside the key file decides it; the database's own marker only
-    // says so to whoever looks at the database.
+    // The note beside the key file decides it; the database's own marker only tells whoever looks at the database.
     const bool flagged = sealedFlagSet();
     bool marked = metaMarked(kDone);
 
@@ -5741,11 +5671,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 void MessageDatabase::bindReflexControl() {
-    // What decides what a stored reflex may do (reflexes: enabled, saver, deleted; waiting runs and posts: owner,
-    // definition, shape) is sealed beside it, once, for every document that has no such note yet. Resumable: a
-    // collection is marked done when it is through, and a document is given its note only where it has none.
-    // The note beside the key file decides whether this ever runs again, as it does for the sealed text: a marker
-    // in the database alone only skips a collection, and what has no note is refused (never served as it reads).
+    // A note per document, only where it has none; a collection is marked done when it is through. A database
+    // marker alone only skips a collection: the note beside the key decides whether this runs again.
     constexpr const char* kDone = "reflex-control-v1";
     if (flagSetOf(kDone)) {
         reflexControlRequired.store(true);

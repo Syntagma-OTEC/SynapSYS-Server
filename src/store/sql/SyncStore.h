@@ -1,20 +1,11 @@
 /**
  * @file SyncStore.h
- * @brief The sync log's tables: each request's reads and writes, in one transaction per request.
+ * @brief The sync log's sealed tables (sync_log, sync_log_pins, sync_log_state), one transaction per request.
  * @author SashexSRB
  *
- * Three tables, all sealed (migration 44): sync_log, the entries; sync_log_pins,
- * the DM attachments the log keeps; sync_log_state, one row per account with
- * the next sequence number, the history switch, the bytes counted against
- * the cap and the compaction lease. Every write locks the account's state row
- * first, so the writes of one account, from any of its connections on any
- * thread, are taken one after another, and sequence numbers are handed out
- * and committed in order.
- *
- * The rules themselves are SyncRules.h's; this only reads what they need and
- * writes what they allow. The attachments the pins name live in MongoDB and
- * are the handler's to keep or let go of, before or after these run, under the
- * account's pin stripe (lockSyncPins() in SyncHandler.h).
+ * Every write locks the account's state row first, so one account's writes from any thread run one after another
+ * and sequence numbers commit in order. The rules are SyncRules.h's. The pinned files live in MongoDB and are the
+ * handler's to keep or release, under the account's pin stripe (lockSyncPins() in SyncHandler.h).
  */
 
 #pragma once
@@ -108,31 +99,17 @@ namespace synapsys::controller::sync {
         QStringList unpinned;    ///< Every pin, once switched off, for the handler to release.
     };
 
-    /**
-     * @brief The sync log's reads and writes, on the users database's connections.
-     *
-     * Holds nothing of its own: any number of them may run at once, each
-     * borrowing a pooled connection per request.
-     */
+    /** @brief The sync log's reads and writes; stateless, so any number may run at once, each on a pooled connection. */
     class SyncStore : services::SqlStore {
     public:
         explicit SyncStore(UserDatabase& db) : SqlStore(db.pool(), kLogPrefix) {}
 
-        /**
-         * @brief Stores what of an append may be stored, in order, and makes room by letting go of the oldest pins.
-         * @param userId The account.
-         * @param deviceId The writing device, from its binding.
-         * @param entries The entries that read, each with the pins the account may take.
-         * @param cap The cap in bytes.
-         * @param nowMs Now.
-         */
+        /** @brief Stores what of an append may be stored, in order, making room under @p cap (bytes) by dropping the oldest pins. */
         AppendResult append(uint64_t userId, const QString& deviceId, const QVector<StoreEntry>& entries, qint64 cap, qint64 nowMs);
 
         /**
          * @brief Hands back the committed entries after @p afterSeq, in order, a page at a time.
-         *
-         * An entry whose row or bytes do not carry the server's seal is left
-         * out, as if it were not there: the account's devices see a gap.
+         * An entry whose row or bytes fail the server's seal is left out: the devices see a gap.
          */
         ReadResult read(uint64_t userId, qint64 afterSeq, int maxEntries);
 
@@ -145,20 +122,10 @@ namespace synapsys::controller::sync {
         /** @brief Sets the history switch; off deletes every message entry and every pin. */
         SwitchResult setEnabled(uint64_t userId, bool enabled, qint64 nowMs);
 
-        /**
-         * @brief Which of @p ids the account's log holds a pin for, among the rows that carry their seal.
-         * @return Them; nullopt on a SQL error, when nothing may be let go of.
-         */
+        /** @brief Which of @p ids the log holds a sealed pin for. @return nullopt on a SQL error, when nothing may be let go of. */
         std::optional<QSet<QString>> heldPins(uint64_t userId, const QStringList& ids);
 
-        /**
-         * @brief Deletes the pages of compactions whose lease lapsed, and their leases, for up to @p limit accounts.
-         *
-         * Any write of the account does the same; this is for accounts that
-         * write nothing for a while.
-         *
-         * @return How many accounts were settled.
-         */
+        /** @brief Deletes lapsed compactions' pages and leases for up to @p limit idle accounts. @return How many were settled. */
         int settleLapsedLeases(qint64 nowMs, int limit);
 
     private:

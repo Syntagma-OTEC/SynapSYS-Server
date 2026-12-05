@@ -1,12 +1,9 @@
 /**
  * @file SchemaMigrations.h
- * @brief Ordered, versioned schema changes applied at server startup.
+ * @brief Ordered, versioned schema changes, each applied once at startup and recorded in schema_version.
  * @author SashexSRB
  *
- * Each migration is applied once, in version order, and recorded in the
- * schema_version table. The first is the baseline: the whole schema as it
- * stands. See UserDatabase::runMigrations() for the runner and for what
- * happens when one fails partway.
+ * The first is the baseline. UserDatabase::runMigrations() runs them; on a partial failure it stops without recording the version.
  */
 
 #pragma once
@@ -17,10 +14,7 @@ namespace synapsys::services {
 
     /**
      * @brief One ordered schema change.
-     *
-     * Statements are applied in sequence. MySQL/MariaDB implicitly commits on
-     * DDL, so a Migration is NOT atomic: if statement three of five fails, the
-     * first two have already taken effect and cannot be undone.
+     * NOT atomic: MySQL/MariaDB commit on DDL, so statements before a failed one stay applied.
      */
     struct Migration {
         int version;                        ///< Strictly ascending.
@@ -28,22 +22,12 @@ namespace synapsys::services {
         std::vector<const char*> statements;///< Applied in order. Must each be idempotent.
     };
 
-    /**
-     * @brief The baseline's version.
-     *
-     * A database recorded at kBaselineVersion - 1 holds the same schema with
-     * one column more, which the baseline drops; one recorded lower than that
-     * is refused. See UserDatabase::runMigrations().
-     */
+    /** @brief The baseline's version: the whole schema for a new database (recorded 0); one recorded between 0 and this is refused. */
     inline constexpr int kBaselineVersion = 1;
 
     /**
      * @brief Every migration, ascending by version, the baseline first.
-     *
-     * Append only. Never edit a migration that has run against a real
-     * database - deployed instances have already recorded it and will not
-     * re-run it, so an edit changes new installs only and the schemas drift
-     * apart silently.
+     * Append only: deployed databases never re-run an edited migration, so the schemas would drift apart silently.
      */
     const std::vector<Migration>& schemaMigrations();
 
