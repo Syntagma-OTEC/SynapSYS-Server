@@ -437,9 +437,6 @@ int Server::run(QCoreApplication& app) {
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
-    QObject::connect(presenceController_, &PresenceController::userConnectedSignal, [](){});
-    QObject::connect(presenceController_, &PresenceController::userDisconnectedSignal, [](){});
-
     reactor_ = std::make_unique<Reactor>(*serverContext_, presenceController_,
                                       workers_, loginWorkers_, activeConnections_);
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));

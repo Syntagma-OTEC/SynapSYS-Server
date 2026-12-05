@@ -535,7 +535,7 @@ namespace synapsys::controller {
         void putByWaiting(services::MessageDatabase::ReflexRow row);
 
         // --- ReflexActions.cpp ---
-        Flow runMore(const model::reflex::Step& step, Run& run, int depth);
+        Flow runMore(const model::reflex::Step& step, Run& run);
 
         // --- ReflexChannels.cpp: the channels reflexes make, and the ones they close ---
 

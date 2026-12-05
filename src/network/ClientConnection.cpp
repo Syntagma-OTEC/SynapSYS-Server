@@ -663,7 +663,7 @@ void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
 
     // The mailbox and the prekey count wait for MAGIC_DEVICE_HELLO: both are the device's, not the account's.
-    if (loggedIn && presenceController) presenceController->userConnected(client.user, socket);
+    if (loggedIn && presenceController) presenceController->userConnected(socket);
 }
 
 void ClientConnection::handleUpdateCommand(ClientRequest& r) {
@@ -832,7 +832,7 @@ void ClientConnection::finish() {
     // Everyone else learns of it from the roster, built on its own thread:
     // this only asks for one, which finish(), on the reactor's thread, may do.
     if (!client.user.username().isEmpty() && presenceController)
-        presenceController->userDisconnected(client.user.username());
+        presenceController->userDisconnected();
 }
 
 } // namespace synapsys::controller

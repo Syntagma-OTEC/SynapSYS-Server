@@ -111,37 +111,35 @@ CallRegistry::Departure CallRegistry::leaveLocked(uint64_t userId, CallSocket on
     return out;
 }
 
-uint64_t CallRegistry::setSelf(uint64_t userId, bool muted, bool deafened) {
+template <typename Pred>
+int CallRegistry::countIn(uint64_t channelId, Pred pred) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const uint64_t channelId = callOf_.value(userId, 0);
-    if (channelId == 0) return 0;
+    const auto it = calls_.constFind(channelId);
+    return it == calls_.cend() ? 0 : static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(), pred));
+}
 
-    for (Member& m : calls_[channelId].members)
-        if (m.userId == userId) {
-            m.muted = muted;
-            m.deafened = deafened;
-        }
-    return channelId;
+template <typename Fn>
+uint64_t CallRegistry::withMember(uint64_t userId, Fn fn) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m) return 0;
+    fn(*m);
+    return callOf_.value(userId, 0);
+}
+
+uint64_t CallRegistry::setSelf(uint64_t userId, bool muted, bool deafened) {
+    return withMember(userId, [&](Member& m) {
+        m.muted = muted;
+        m.deafened = deafened;
+    });
 }
 
 uint64_t CallRegistry::setVoice(uint64_t userId, bool voice) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const uint64_t channelId = callOf_.value(userId, 0);
-    if (channelId == 0) return 0;
-
-    for (Member& m : calls_[channelId].members)
-        if (m.userId == userId) m.voice = voice;
-    return channelId;
+    return withMember(userId, [&](Member& m) { m.voice = voice; });
 }
 
 uint64_t CallRegistry::setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const uint64_t channelId = callOf_.value(userId, 0);
-    if (channelId == 0) return 0;
-
-    for (Member& m : calls_[channelId].members) {
-        if (m.userId != userId) continue;
-
+    return withMember(userId, [&](Member& m) {
         // Live since the first picture; a change of what is shown keeps the time.
         const bool wasLive = m.live();
         m.screen = screen;
@@ -149,27 +147,18 @@ uint64_t CallRegistry::setStream(uint64_t userId, bool screen, bool camera, cons
         m.title = m.live() ? title : QString();
         if (!m.live()) m.liveSinceMs = 0;
         else if (!wasLive) m.liveSinceMs = nowMs;
-    }
-    return channelId;
+    });
 }
 
 int CallRegistry::liveCount(uint64_t channelId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = calls_.constFind(channelId);
-    if (it == calls_.cend()) return 0;
-    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(), [](const Member& m) { return m.live(); }));
+    return countIn(channelId, [](const Member& m) { return m.live(); });
 }
 
 void CallRegistry::setGrants(uint64_t userId, quint8 sources, bool canSubscribe) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const uint64_t channelId = callOf_.value(userId, 0);
-    if (channelId == 0) return;
-
-    for (Member& m : calls_[channelId].members)
-        if (m.userId == userId) {
-            m.sources = sources;
-            m.canSubscribe = canSubscribe;
-        }
+    withMember(userId, [&](Member& m) {
+        m.sources = sources;
+        m.canSubscribe = canSubscribe;
+    });
 }
 
 CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit, bool audienceOnly) {
@@ -194,11 +183,7 @@ CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint6
 }
 
 int CallRegistry::roomSize(uint64_t channelId, uint64_t roomId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = calls_.constFind(channelId);
-    if (it == calls_.cend()) return 0;
-    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(),
-                                          [roomId](const Member& m) { return m.roomId == roomId; }));
+    return countIn(channelId, [roomId](const Member& m) { return m.roomId == roomId; });
 }
 
 std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomId) {
@@ -218,17 +203,11 @@ std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomI
 }
 
 uint64_t CallRegistry::setTalk(uint64_t userId, Talk talk, const std::vector<uint64_t>& users, const std::vector<uint64_t>& rooms) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const uint64_t channelId = callOf_.value(userId, 0);
-    if (channelId == 0) return 0;
-
-    for (Member& m : calls_[channelId].members) {
-        if (m.userId != userId) continue;
+    return withMember(userId, [&](Member& m) {
         m.talk = talk;
         m.whisperUsers = talk == Talk::Whisper ? users : std::vector<uint64_t>{};
         m.whisperRooms = talk == Talk::Whisper ? rooms : std::vector<uint64_t>{};
-    }
-    return channelId;
+    });
 }
 
 std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint64_t channelId,
@@ -401,15 +380,12 @@ CallRegistry::Member* CallRegistry::memberLocked(uint64_t userId) {
 }
 
 uint64_t CallRegistry::setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Member* m = memberLocked(userId);
-    if (!m) return 0;
-
-    m->onStage = onStage;
-    m->stageByRole = onStage && byRole;
-    m->keptDown = !onStage && keptDown;
-    m->handSinceMs = 0;
-    return callOf_.value(userId, 0);
+    return withMember(userId, [&](Member& m) {
+        m.onStage = onStage;
+        m.stageByRole = onStage && byRole;
+        m.keptDown = !onStage && keptDown;
+        m.handSinceMs = 0;
+    });
 }
 
 bool CallRegistry::trySetStage(uint64_t userId, uint64_t channelId, uint64_t roomId, int maxSpeakers, bool byRole, bool bypass) {
@@ -436,18 +412,9 @@ bool CallRegistry::trySetStage(uint64_t userId, uint64_t channelId, uint64_t roo
 }
 
 uint64_t CallRegistry::setHand(uint64_t userId, qint64 sinceMs) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Member* m = memberLocked(userId);
-    if (!m) return 0;
-
-    m->handSinceMs = sinceMs;
-    return callOf_.value(userId, 0);
+    return withMember(userId, [&](Member& m) { m.handSinceMs = sinceMs; });
 }
 
 int CallRegistry::stageCount(uint64_t channelId, uint64_t roomId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = calls_.constFind(channelId);
-    if (it == calls_.cend()) return 0;
-    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(),
-                                          [roomId](const Member& m) { return m.roomId == roomId && m.onStage; }));
+    return countIn(channelId, [roomId](const Member& m) { return m.roomId == roomId && m.onStage; });
 }

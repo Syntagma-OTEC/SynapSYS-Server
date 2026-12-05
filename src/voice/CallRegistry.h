@@ -269,6 +269,14 @@ namespace synapsys::services {
         /** @brief Someone's entry in their call; null when they are in none. Caller holds mutex_. */
         Member* memberLocked(uint64_t userId);
 
+        /** @brief Applies @p fn to someone's entry under the lock. @return Their call, 0 when they are in none. */
+        template <typename Fn>
+        uint64_t withMember(uint64_t userId, Fn fn);
+
+        /** @brief How many in a call meet @p pred; 0 when there is no call. */
+        template <typename Pred>
+        int countIn(uint64_t channelId, Pred pred) const;
+
         struct Ticket {
             uint64_t channelId = 0;
             qint64 issuedMs = 0;

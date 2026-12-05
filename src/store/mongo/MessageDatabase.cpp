@@ -49,7 +49,6 @@
 #include "src/model/Forum.h"
 #include "src/model/Rules.h"
 #include <QMap>
-#include <QElapsedTimer>
 #include <QTimeZone>
 #include <iostream>
 
@@ -583,9 +582,6 @@ void MessageDatabase::startIndexing() {
 }
 
 void MessageDatabase::buildIndex() {
-    QElapsedTimer clock;
-    clock.start();
-
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         // What people wrote in channels and still stands: no notices, no
         // conversations, no tombstones.
@@ -625,8 +621,6 @@ SYNAPSYS_MONGO_OPTIONS_END
 
     if (stopping_) return;
     search_->finishBuild();
-    //std::cout << "[INFO] Search index ready: " << search_->size() << " message(s) in "
-    //          << clock.elapsed() << " ms\n";
 }
 
 void MessageDatabase::ensureIndexes() {

@@ -1,15 +1,14 @@
 #include "src/services/GifSearch.h"
+#include "src/utils/BlockingHttp.h"
 #include "src/utils/dotenv.h"
 
 #include <QDebug>
-#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QTimer>
 #include <QUrlQuery>
 #include <functional>
 
@@ -32,12 +31,7 @@ namespace {
         bool tooLarge = false;
     };
 
-    /**
-     * @brief Fetches every address side by side and waits for all of them.
-     *
-     * Runs its own event loop, so it works on a worker thread that has none
-     * running. Anything larger than @p maxBytes is abandoned as it arrives.
-     */
+    /** @brief Fetches every address side by side on a worker thread; anything over @p maxBytes is abandoned as it arrives. */
     QVector<Fetched> fetchAll(const QVector<QUrl>& urls, qint64 maxBytes,
                               const std::function<bool(const QUrl&)>& allowed) {
         QVector<Fetched> out(urls.size());
@@ -46,44 +40,31 @@ namespace {
         QNetworkAccessManager nam;
         nam.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
         nam.setTransferTimeout(kTimeoutMs);
-        QEventLoop loop;
-        int pending = static_cast<int>(urls.size());
+        QVector<QNetworkReply*> replies;
 
-        for (int i = 0; i < urls.size(); ++i) {
-            QNetworkRequest request(urls[i]);
+        for (const QUrl& url : urls) {
+            QNetworkRequest request(url);
             request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SynapSYS-Server"));
             request.setMaximumRedirectsAllowed(3);
             QNetworkReply* reply = nam.get(request);
 
-            // A redirect is followed only if it stays where the original was
-            // allowed to go; the provider does not get to point the server
-            // at anything else on the network.
+            // A redirect is followed only where the original was allowed to go.
             QObject::connect(reply, &QNetworkReply::redirected, reply, [&allowed, reply](const QUrl& to) {
                 if (!allowed(to)) reply->abort();
             });
-
-            QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&out, i, reply, maxBytes](qint64 got, qint64 total) {
-                if (got > maxBytes || total > maxBytes) {
-                    out[i].tooLarge = true;
-                    reply->abort();
-                }
-            });
-
-            QObject::connect(reply, &QNetworkReply::finished, &loop, [&out, &pending, &loop, i, reply]() {
-                // The body is read even on an HTTP error: KLIPY explains a bad
-                // key in a JSON body behind a 404.
-                if (!out[i].tooLarge) {
-                    out[i].body = reply->readAll();
-                    out[i].ok = reply->error() == QNetworkReply::NoError;
-                }
-                reply->deleteLater();
-                if (--pending == 0) loop.quit();
-            });
+            replies.append(reply);
         }
 
-        // Past the transfer timeout already; only here so nothing can hang the worker.
-        QTimer::singleShot(kTimeoutMs * 2, &loop, &QEventLoop::quit);
-        loop.exec();
+        // Past the transfer timeout already; the deadline only keeps the worker from hanging.
+        const QVector<bool> tooLarge = synapsys::utils::awaitReplies(replies, maxBytes, kTimeoutMs * 2);
+
+        // The body is read even on an HTTP error: the provider explains a bad key in a JSON body behind a 404.
+        for (int i = 0; i < replies.size(); ++i) {
+            out[i].tooLarge = tooLarge[i];
+            if (tooLarge[i] || !replies[i]->isFinished()) continue;
+            out[i].body = replies[i]->readAll();
+            out[i].ok = replies[i]->error() == QNetworkReply::NoError;
+        }
         return out;
     }
 

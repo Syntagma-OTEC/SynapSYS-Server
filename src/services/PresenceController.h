@@ -44,25 +44,14 @@ namespace synapsys::controller {
          */
         void moveToWorkerThread(QThread* thread);
 
-        /**
-         * @brief Announces an arrival and refreshes the roster.
-         * @param user The user who just logged in.
-         * @param socket Their connection, which has no roster yet.
-         */
-        void userConnected(const User& user, SocketType socket);
+        /** @brief Refreshes the roster for a login; @p socket has none yet. */
+        void userConnected(SocketType socket);
 
-        /** @brief Announces a departure and refreshes the roster. */
-        void userDisconnected(const QString& username);
+        /** @brief Refreshes the roster after a departure. */
+        void userDisconnected();
 
         /** @brief Rebuilds and sends the roster, with no arrival or departure. */
         void refreshUserList();
-
-        signals:
-            /** @brief Emitted when a user logs in. */
-            void userConnectedSignal(const User& user);
-
-        /** @brief Emitted when a user disconnects. */
-        void userDisconnectedSignal(const QString& username);
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */

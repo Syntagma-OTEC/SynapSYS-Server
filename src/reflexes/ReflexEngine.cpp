@@ -1588,7 +1588,6 @@ namespace synapsys::controller {
         const QJsonObject kept = rx::toJson(*def);
         bool created = false;
         std::optional<Entry> previous;
-        MessageDatabase::ReflexRecord rec;
         {
             std::unique_lock lock(mutex_);
             if (id == 0) {
@@ -1628,7 +1627,6 @@ namespace synapsys::controller {
             e.rec.pauseArgs = {};
             e.failures = 0;
             e.recentRuns.clear();
-            rec = e.rec;
         }
 
         // A save the database refused is undone in memory: what failed to save must not be live, nor hold its id.

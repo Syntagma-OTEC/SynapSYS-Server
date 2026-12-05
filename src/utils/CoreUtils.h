@@ -1,6 +1,6 @@
 /**
  * @file CoreUtils.h
- * @brief Utility functions for string trimming and generating unique 64-bit IDs (snowflakes).
+ * @brief Generates unique 64-bit IDs (snowflakes).
  * @author SashexSRB
  */
 #pragma once
@@ -8,52 +8,6 @@
 #include <random>
 #include <chrono>
 #include <mutex>
-
-/** @brief Trims whitespace from the start of a string (in place). */
-inline void ltrim(std::string &str) {
-    str.erase(str.begin(), std::find_if(str.begin(), str.end(), [](unsigned char ch) {
-        return !std::isspace(ch);
-    }));
-}
-
-/** @brief Returns a copy of the string with leading whitespace removed. @return Copy of the string with leading whitespace removed. */
-inline std::string ltrim_copy(std::string str) {
-    ltrim(str);
-
-    return str;
-}
-
-/** @brief Trims whitespace from the end of a string (in place). */
-inline void rtrim(std::string &str) {
-    str.erase(std::find_if(str.rbegin(), str.rend(), [](unsigned char ch) {
-        return !std::isspace(ch);
-    }).base(), str.end());
-}
-
-/** @brief Returns a copy of the string with trailing whitespace removed. @return Copy of the string with trailing whitespace removed. */
-inline std::string rtrim_copy(std::string str) {
-    rtrim(str);
-
-    return str;
-}
-
-/** @brief Trims whitespace from both ends of a string (in place). */
-inline void trim(std::string &str) {
-    rtrim(str);
-    ltrim(str);
-}
-
-/**
- * @brief Returns a copy of the string with whitespace removed from both ends.
- * @param str String to be trimmed.
- * @return Copy of the string with leading and trailing whitespace removed.
- */
-inline std::string trim_copy(std::string str) {
-    rtrim(str);
-    ltrim(str);
-
-    return str;
-}
 
 /**
  * @brief Generates a unique 64-bit snowflake ID.

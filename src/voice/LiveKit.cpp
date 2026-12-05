@@ -1,9 +1,9 @@
 #include "src/voice/LiveKit.h"
+#include "src/utils/BlockingHttp.h"
 #include "src/utils/dotenv.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,7 +16,6 @@
 #include <QSslConfiguration>
 #include <QSslError>
 #include <QThreadStorage>
-#include <QTimer>
 
 using synapsys::services::LiveKit;
 
@@ -239,7 +238,6 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     // No redirects: the server API answers where it was configured, or not at all.
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(kTimeoutMs);
-    QEventLoop loop;
     QNetworkReply* reply = threadManager().post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
 
     // A pinned certificate is the one trusted, signed by anyone or nobody; no other gets the token.
@@ -252,18 +250,8 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
         });
     }
 
-    bool tooLarge = false;
-    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&tooLarge, reply, maxBytes](qint64 got, qint64 total) {
-        if (got > maxBytes || total > maxBytes) {
-            tooLarge = true;
-            reply->abort();
-        }
-    });
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-
-    // Past the transfer timeout already; only here so nothing can hang the worker.
-    QTimer::singleShot(kTimeoutMs * 2, &loop, &QEventLoop::quit);
-    loop.exec();
+    // Past the transfer timeout already; the deadline only keeps the worker from hanging.
+    const bool tooLarge = synapsys::utils::awaitReplies({ reply }, maxBytes, kTimeoutMs * 2).front();
 
     QByteArray answer;
     if (reply->isFinished() && !tooLarge) {
@@ -273,7 +261,7 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
         reply->abort();
     }
 
-    // Not deleteLater(): this thread runs no loop but the one above, and the manager is kept.
+    // Not deleteLater(): this thread runs no loop but the wait's, and the manager is kept.
     delete reply;
 
     // Two calls running with no answer at all mean LiveKit is down; any answer, even a refusal, means it is not.

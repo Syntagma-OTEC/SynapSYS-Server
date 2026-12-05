@@ -22,13 +22,8 @@ void PresenceController::moveToWorkerThread(QThread* thread) {
     thread->start();
 }
 
-void PresenceController::userConnected(const User& user, SocketType socket) {
-    emit userConnectedSignal(user);
-
-    // A new connection has no roster at all, so it is sent one even if it
-    // matches the last one sent. With rosters folded together that is a real
-    // case: a departure and an arrival of the same account inside one
-    // interval leave the roster as it was, and so does an invisible login.
+void PresenceController::userConnected(SocketType socket) {
+    // A new connection has no roster, so it gets one even when the roster did not change.
     {
         std::lock_guard<std::mutex> lock(freshMutex_);
         freshSockets_.insert(socket);
@@ -36,8 +31,7 @@ void PresenceController::userConnected(const User& user, SocketType socket) {
     QMetaObject::invokeMethod(this, "scheduleRoster", Qt::QueuedConnection);
 }
 
-void PresenceController::userDisconnected(const QString& username) {
-    emit userDisconnectedSignal(username);
+void PresenceController::userDisconnected() {
     QMetaObject::invokeMethod(this, "scheduleRoster", Qt::QueuedConnection);
 }
 

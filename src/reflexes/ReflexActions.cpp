@@ -752,8 +752,7 @@ namespace synapsys::controller {
 
     // --- The steps added with buttons and forms ---
 
-    ReflexEngine::Flow ReflexEngine::runMore(const rx::Step& step, Run& r, int depth) {
-        Q_UNUSED(depth);
+    ReflexEngine::Flow ReflexEngine::runMore(const rx::Step& step, Run& r) {
         const QJsonObject none;
 
         // As the saver may do it in a channel now; a lost permission pauses the reflex.

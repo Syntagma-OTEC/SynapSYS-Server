@@ -785,7 +785,7 @@ namespace synapsys::controller {
             default:
                 break;
         }
-        return runMore(step, r, depth);
+        return runMore(step, r);
     }
 
     // --- Waits ---
