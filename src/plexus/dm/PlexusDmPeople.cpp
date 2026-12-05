@@ -716,7 +716,7 @@ QJsonArray PlexusDm::blockedUsersJson() const {
 PlexusDm::Handled PlexusDm::forgetPerson(const Route& route, const QByteArray& itemId, uint64_t remoteUserId, const QString& why) {
     // Each device of each member who had a conversation with them hears it ended, and why; from no device of theirs
     // (an empty from_device_id, never NULL: the column is NOT NULL).
-    QJsonObject payload{ {"fromServer", route.fp}, {"alias", route.alias}, {"fromUserId", QString::number(remoteUserId)} };
+    QJsonObject payload = controlPayload(route, remoteUserId, {});
     if (why == QLatin1String("server")) payload.insert(QStringLiteral("by"), QStringLiteral("server"));
     else payload.insert(QStringLiteral("forgotten"), true);
 
@@ -725,12 +725,7 @@ PlexusDm::Handled PlexusDm::forgetPerson(const Route& route, const QByteArray& i
         for (const QString& device : db_.deviceList(member).devices)
             controls.push_back(RemoteControl{ member, device, QStringLiteral(""), QStringLiteral("END"), payload, 0 });
 
-    switch (store_.forgetRemote(route.linkId, itemId, remoteUserId, controls)) {
-        case Delivered::Duplicate: return Handled::Taken;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Skipped:
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.forgetRemote(route.linkId, itemId, remoteUserId, controls), std::nullopt)) return *h;
 
     // Their parked files after the rows (the store is another database): none of them is anyone's any more.
     if (attachments_) attachments_->purgeRemote(route.linkId, remoteUserId);

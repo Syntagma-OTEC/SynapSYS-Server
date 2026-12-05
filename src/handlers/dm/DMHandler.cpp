@@ -9,7 +9,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/security/integrity/KeyLog.h"
+#include "src/security/integrity/KeyAnswers.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/rules/plexus/PlexusDmRules.h"
 #include "src/rules/BoundedJson.h"
@@ -22,7 +22,6 @@
 #include <mutex>
 #include <optional>
 #include <sodium.h>
-#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPair>
@@ -490,28 +489,7 @@ void DMHandler::handleDmIdentityRequest(ClientRequest& r) {
     auto identity = ctx.userDatabase.getDmIdentityKeys(targetUserId);
     if (!identity.found) return r.fail(ErrorCode::NoDmIdentity);
 
-    qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
-
-    const QByteArray dhPublicKey = QByteArray::fromHex(identity.dhPublicKey.toLatin1());
-    const QByteArray signPublicKey = QByteArray::fromBase64(identity.signPublicKey.toLatin1());
-    const QByteArray payload = synapsys::network::dmIdentityTranscript(userIdStr.toUtf8(), dhPublicKey, signPublicKey, timestampMs);
-    QByteArray signature = ctx.services.identity.sign(payload);
-
-    QJsonObject out;
-    out["status"]          = "success";
-    out["userId"]          = userIdStr;
-    out["dhPublicKey"]     = identity.dhPublicKey;               // hex
-    out["signPublicKey"]   = identity.signPublicKey;              // base64
-    out["timestamp"]       = QString::number(timestampMs);
-    out["serverSignature"] = QString::fromLatin1(signature.toBase64());
-
-    // Where these keys are in the key log, under a head that covers them: without it the asker refuses them.
-    if (ctx.keyLog) {
-        const QJsonObject log = ctx.keyLog->identityProof(targetUserId, dhPublicKey, signPublicKey);
-        if (!log.isEmpty()) out["log"] = log;
-    }
-
-    r.ok(out);
+    r.ok(services::KeyAnswers{ ctx.services.identity, ctx.keyLog }.identityKeys(targetUserId, userIdStr, identity));
 }
 
 void DMHandler::handlePrekeyBundleRequest(ClientRequest& r) {
@@ -555,61 +533,7 @@ void DMHandler::handlePrekeyBundleRequest(ClientRequest& r) {
     const UserDatabase::DmBundles bundles = ctx.userDatabase.fetchDmBundles(targetUserId, wanted, spendsOpk);
     if (!bundles.found) return r.fail(ErrorCode::NoPrekeyBundle);
 
-    // In device order, as the transcript frames them; a listed device with no
-    // signed prekey yet has no part, and is not reachable until it has one.
-    QList<network::DmDeviceBundle> framed;
-    QJsonArray parts;
-    for (const UserDatabase::DmDevicePrekeys& d : bundles.devices) {
-        network::DmDeviceBundle b;
-        b.deviceId = d.deviceId.toLatin1();
-        b.spkPublicKey = QByteArray::fromBase64(d.spkPublicKey.toLatin1());
-        b.spkSignature = QByteArray::fromBase64(d.spkSignature.toLatin1());
-        b.spkKeyId = d.spkKeyId;
-        if (d.hasOpk) {
-            b.opkPublicKey = QByteArray::fromBase64(d.opkPublicKey.toLatin1());
-            b.opkKeyId = d.opkKeyId;
-        }
-        framed.append(b);
-
-        QJsonObject part{
-            {"deviceId", d.deviceId},
-            {"spk", QJsonObject{ {"keyId", QString::number(d.spkKeyId)}, {"publicKey", d.spkPublicKey}, {"signature", d.spkSignature} }},
-        };
-        if (d.hasOpk) part["opk"] = QJsonObject{ {"keyId", QString::number(d.opkKeyId)}, {"publicKey", d.opkPublicKey} };
-        parts.append(part);
-    }
-
-    const qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
-    const QByteArray dhPublicKey = QByteArray::fromHex(bundles.dhPublicKey.toLatin1());
-    const QByteArray signPublicKey = QByteArray::fromBase64(bundles.signPublicKey.toLatin1());
-    const QByteArray listSignature = QByteArray::fromBase64(list.signature.toLatin1());
-    const QByteArray transcript = synapsys::network::dmBundleTranscript(
-        userIdStr.toUtf8(), dhPublicKey, signPublicKey, list.version, listSignature, framed, timestampMs);
-
-    // Where the keys and the list are in the key log, both under one head: without them the asker refuses the bundle.
-    QJsonObject listJson{ {"version", static_cast<qint64>(list.version)},
-                          {"devices", QJsonArray::fromStringList(list.devices)},
-                          {"signature", list.signature} };
-    QJsonObject identityLog;
-    if (ctx.keyLog) {
-        const auto [keysLog, listLog] =
-            ctx.keyLog->bundleProofs(targetUserId, dhPublicKey, signPublicKey, list.version, list.devices, listSignature);
-        identityLog = keysLog;
-        if (!listLog.isEmpty()) listJson["log"] = listLog;
-    }
-
-    QJsonObject out;
-    out["status"]          = "success";
-    out["userId"]          = userIdStr;
-    out["dhPublicKey"]     = bundles.dhPublicKey;
-    out["signPublicKey"]   = bundles.signPublicKey;
-    out["list"]            = listJson;
-    out["bundles"]         = parts;
-    out["timestamp"]       = QString::number(timestampMs);
-    out["serverSignature"] = QString::fromLatin1(ctx.services.identity.sign(transcript).toBase64());
-    if (!identityLog.isEmpty()) out["log"] = identityLog;
-
-    r.ok(out);
+    r.ok(services::KeyAnswers{ ctx.services.identity, ctx.keyLog }.bundle(targetUserId, list, bundles));
 }
 
 void DMHandler::handleDmMessageSend(ClientRequest& r) {

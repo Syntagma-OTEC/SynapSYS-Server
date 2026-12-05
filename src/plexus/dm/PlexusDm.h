@@ -398,6 +398,11 @@ namespace synapsys::services {
         /** @brief The answer B gives to a key question it answers: B's signed answer, as the local one, or empty. */
         QJsonObject keysAnswer(plexusdm::Want want, uint64_t target, bool spendOneTimeKeys);
 
+        /** @brief A control's payload: whom it is from (@p route, @p from), then @p fields. */
+        static QJsonObject controlPayload(const Route& route, uint64_t from, std::initializer_list<QPair<QString, QJsonValue>> fields);
+        /** @brief What an item answers when @p delivered is not Done (Skipped answers @p skipped); nothing for Done. */
+        static std::optional<Handled> finish(plexusdm::Delivered delivered, std::optional<Handled> skipped);
+
         /** @brief Answers a waiting question on its device's connection. */
         void answer(const Pending& pending, quint8 status, const QJsonObject& payload);
 

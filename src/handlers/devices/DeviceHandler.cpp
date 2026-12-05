@@ -5,12 +5,11 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/devices/DeviceLinkHandler.h"
 #include "src/model/AuditEntry.h"
-#include "src/shared/SecureProtocol.h"
+#include "src/security/integrity/KeyAnswers.h"
 #include "src/security/integrity/KeyLog.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/rules/BoundedJson.h"
 
-#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
@@ -37,12 +36,6 @@ namespace {
         const QHash<QString, qint64> seen = ctx.userDatabase.deviceLastSeen(userId);
         for (auto it = seen.constBegin(); it != seen.constEnd(); ++it) out.insert(it.key(), QString::number(it.value()));
         return out;
-    }
-
-    /** @brief Where @p list is in the key log, under a head that covers it; empty if it is not there (the client refuses it then). */
-    QJsonObject listLog(ServerContext& ctx, uint64_t userId, const UserDatabase::DeviceList& list) {
-        if (!ctx.keyLog) return {};
-        return ctx.keyLog->deviceListProof(userId, list.version, list.devices, QByteArray::fromBase64(list.signature.toLatin1()));
     }
 
     using synapsys::json::accountIn;
@@ -166,7 +159,9 @@ bool DeviceHandler::bindHello(ClientRequest& r, const QByteArray& nonce, const Q
         out["listVersion"] = static_cast<qint64>(list.version);
         out["devices"] = QJsonArray::fromStringList(list.devices);
         out["signature"] = list.signature;
-        if (const QJsonObject log = listLog(ctx, userId, list); !log.isEmpty()) out["log"] = log;
+        const QByteArray signature = QByteArray::fromBase64(list.signature.toLatin1());
+        const QJsonObject log = ctx.keyLog ? ctx.keyLog->deviceListProof(userId, list.version, list.devices, signature) : QJsonObject();
+        if (!log.isEmpty()) out["log"] = log;
     }
     if (devices::helloCarriesLastActive(state)) out["lastActive"] = lastActiveOf(ctx, userId);
 
@@ -333,23 +328,8 @@ void DeviceHandler::handleFetch(ClientRequest& r) {
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(target);
     if (!list.found) return r.fail(ErrorCode::NoDevices);
 
-    // The identity key's signature says what the list is; the server's, that it was the one on file now.
-    const qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
-    const QByteArray transcript = network::deviceListTranscript(targetStr.toUtf8(), list.version, devices::idBytes(list.devices),
-                                                                QByteArray::fromBase64(list.signature.toLatin1()), timestampMs);
-
-    QJsonObject out{
-        {"status", "success"},
-        {"userId", targetStr},
-        {"version", static_cast<qint64>(list.version)},
-        {"devices", QJsonArray::fromStringList(list.devices)},
-        {"signature", list.signature},
-        {"timestamp", QString::number(timestampMs)},
-        {"serverSignature", QString::fromLatin1(ctx.services.identity.sign(transcript).toBase64())},
-    };
+    QJsonObject out = services::KeyAnswers{ ctx.services.identity, ctx.keyLog }.deviceList(target, list);
     if (target == userId) out["lastActive"] = lastActiveOf(ctx, userId);
-    if (const QJsonObject log = listLog(ctx, target, list); !log.isEmpty()) out["log"] = log;
-
     r.ok(out);
 }
 

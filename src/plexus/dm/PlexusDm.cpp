@@ -1,6 +1,7 @@
 #include "src/plexus/dm/PlexusDm.h"
 
 #include "src/store/mongo/AttachmentDatabase.h"
+#include "src/security/integrity/KeyAnswers.h"
 #include "src/security/integrity/KeyLog.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/utils/dotenv.h"
@@ -63,13 +64,6 @@ namespace {
         if (!log || from == 0 || from > to) return std::nullopt;
         if (from == to) return QList<QByteArray>();
         return log->consistency(from, to);
-    }
-
-    QList<QByteArray> idBytes(const QStringList& devices) {
-        QList<QByteArray> out;
-        out.reserve(devices.size());
-        for (const QString& id : devices) out.append(id.toLatin1());
-        return out;
     }
 
     /** @brief Tells the client which mailbox row a frame came from, so it can acknowledge it. */
@@ -621,85 +615,18 @@ void PlexusDm::refuse(const Route& route, const QByteArray& sendId, uint64_t fro
 // --- The recipient's side ------------------------------------------------------------------------------
 
 QJsonObject PlexusDm::keysAnswer(Want want, uint64_t target, bool spendOneTimeKeys) {
-    const QString userIdStr = QString::number(target);
-    const qint64 timestampMs = nowMs();
-
+    const KeyAnswers answers{ identity_, keyLog_ };
     if (want == Want::Identity) {
         const auto identity = db_.getDmIdentityKeys(target);
-        if (!identity.found) return {};
-
-        const QByteArray dh = QByteArray::fromHex(identity.dhPublicKey.toLatin1());
-        const QByteArray sign = QByteArray::fromBase64(identity.signPublicKey.toLatin1());
-        QJsonObject out{ {"status", "success"}, {"userId", userIdStr}, {"dhPublicKey", identity.dhPublicKey},
-                         {"signPublicKey", identity.signPublicKey}, {"timestamp", QString::number(timestampMs)},
-                         {"serverSignature", b64(identity_.sign(network::dmIdentityTranscript(userIdStr.toUtf8(), dh, sign, timestampMs)))} };
-        if (keyLog_) {
-            const QJsonObject log = keyLog_->identityProof(target, dh, sign);
-            if (!log.isEmpty()) out.insert(QStringLiteral("log"), log);
-        }
-        return out;
+        return identity.found ? answers.identityKeys(target, QString::number(target), identity) : QJsonObject();
     }
 
     const UserDatabase::DeviceList list = db_.deviceList(target);
     if (!list.found) return {};
-    const QByteArray listSignature = QByteArray::fromBase64(list.signature.toLatin1());
+    if (want == Want::List) return answers.deviceList(target, list);
 
-    if (want == Want::List) {
-        const QByteArray transcript = network::deviceListTranscript(userIdStr.toUtf8(), list.version, idBytes(list.devices),
-                                                                    listSignature, timestampMs);
-        QJsonObject out{ {"status", "success"}, {"userId", userIdStr}, {"version", static_cast<qint64>(list.version)},
-                         {"devices", QJsonArray::fromStringList(list.devices)}, {"signature", list.signature},
-                         {"timestamp", QString::number(timestampMs)}, {"serverSignature", b64(identity_.sign(transcript))} };
-        if (keyLog_) {
-            const QJsonObject log = keyLog_->deviceListProof(target, list.version, list.devices, listSignature);
-            if (!log.isEmpty()) out.insert(QStringLiteral("log"), log);
-        }
-        return out;
-    }
-
-    // The bundle, as the local one (DMHandler::handlePrekeyBundleRequest), one part per listed device with a signed prekey.
     const UserDatabase::DmBundles bundles = db_.fetchDmBundles(target, list.devices, spendOneTimeKeys);
-    if (!bundles.found) return {};
-
-    QList<network::DmDeviceBundle> framed;
-    QJsonArray parts;
-    for (const UserDatabase::DmDevicePrekeys& d : bundles.devices) {
-        network::DmDeviceBundle b;
-        b.deviceId = d.deviceId.toLatin1();
-        b.spkPublicKey = QByteArray::fromBase64(d.spkPublicKey.toLatin1());
-        b.spkSignature = QByteArray::fromBase64(d.spkSignature.toLatin1());
-        b.spkKeyId = d.spkKeyId;
-        if (d.hasOpk) {
-            b.opkPublicKey = QByteArray::fromBase64(d.opkPublicKey.toLatin1());
-            b.opkKeyId = d.opkKeyId;
-        }
-        framed.append(b);
-
-        QJsonObject part{ {"deviceId", d.deviceId},
-                          {"spk", QJsonObject{ {"keyId", QString::number(d.spkKeyId)}, {"publicKey", d.spkPublicKey},
-                                               {"signature", d.spkSignature} }} };
-        if (d.hasOpk) part.insert(QStringLiteral("opk"), QJsonObject{ {"keyId", QString::number(d.opkKeyId)}, {"publicKey", d.opkPublicKey} });
-        parts.append(part);
-    }
-
-    const QByteArray dh = QByteArray::fromHex(bundles.dhPublicKey.toLatin1());
-    const QByteArray sign = QByteArray::fromBase64(bundles.signPublicKey.toLatin1());
-    const QByteArray transcript = network::dmBundleTranscript(userIdStr.toUtf8(), dh, sign, list.version, listSignature, framed, timestampMs);
-
-    QJsonObject listJson{ {"version", static_cast<qint64>(list.version)}, {"devices", QJsonArray::fromStringList(list.devices)},
-                          {"signature", list.signature} };
-    QJsonObject identityLog;
-    if (keyLog_) {
-        const auto [keysLog, listLog] = keyLog_->bundleProofs(target, dh, sign, list.version, list.devices, listSignature);
-        identityLog = keysLog;
-        if (!listLog.isEmpty()) listJson.insert(QStringLiteral("log"), listLog);
-    }
-
-    QJsonObject out{ {"status", "success"}, {"userId", userIdStr}, {"dhPublicKey", bundles.dhPublicKey},
-                     {"signPublicKey", bundles.signPublicKey}, {"list", listJson}, {"bundles", parts},
-                     {"timestamp", QString::number(timestampMs)}, {"serverSignature", b64(identity_.sign(transcript))} };
-    if (!identityLog.isEmpty()) out.insert(QStringLiteral("log"), identityLog);
-    return out;
+    return bundles.found ? answers.bundle(target, list, bundles) : QJsonObject();
 }
 
 PlexusDm::Handled PlexusDm::onKeys(const Item& item) {
@@ -873,11 +800,10 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
         return Handled::Taken;
     }
 
-    QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
-                         {"fromName", req->fromName}, {"fromDeviceId", req->fromDeviceId}, {"toDeviceId", req->toDeviceId},
-                         {"device", req->device},
-                         {"ephemeralPublicKey", req->ephemeralPublicKey}, {"spkKeyId", req->spkKeyId},
-                         {"ephemeral", req->ephemeral}, {"replaces", req->replaces} };
+    QJsonObject payload = controlPayload(*r, from, { {"fromName", req->fromName}, {"fromDeviceId", req->fromDeviceId},
+                                                     {"toDeviceId", req->toDeviceId}, {"device", req->device},
+                                                     {"ephemeralPublicKey", req->ephemeralPublicKey}, {"spkKeyId", req->spkKeyId},
+                                                     {"ephemeral", req->ephemeral}, {"replaces", req->replaces} });
     if (!req->opkKeyId.isEmpty()) payload.insert(QStringLiteral("opkKeyId"), req->opkKeyId);
     if (firstKey)
         payload.insert(QStringLiteral("first"), QJsonObject{ {"sendId", b64(req->first->sendId)},
@@ -927,19 +853,13 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
     if (blockedEitherWay(*r, c->toUserId, c->fromUserId)) return Handled::Dropped;
 
-    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
-                               {"fromName", c->fromName}, {"fromDeviceId", c->fromDeviceId} };
+    const QJsonObject payload = controlPayload(*r, c->fromUserId, { {"fromName", c->fromName}, {"fromDeviceId", c->fromDeviceId} });
     std::vector<RemoteControl> controls{ RemoteControl{ c->toUserId, c->toDeviceId, c->fromDeviceId, QStringLiteral("ACCEPT"), payload, 0 } };
     std::vector<RemoteMessage> none;
 
     // Only a request the member made: the row flips in the delivery's own transaction.
     const auto step = [&](QSqlDatabase& db) { return Store::acceptIn(db, c->toUserId, r->linkId, c->fromUserId, true); };
-    switch (store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step)) {
-        case Delivered::Duplicate: return Handled::Taken;
-        case Delivered::Skipped:   return Handled::Dropped;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step), Handled::Dropped)) return *h;
 
     pushControl(controls.front(), MAGIC_DM_REQUEST_ACCEPT);
 
@@ -959,16 +879,10 @@ PlexusDm::Handled PlexusDm::onReject(const Item& item) {
     if (!rejectsPerRemote_.take(QStringLiteral("%1:%2").arg(r->linkId).arg(c->fromUserId))) return Handled::Dropped;
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
 
-    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
-                               {"fromDeviceId", c->fromDeviceId}, {"reason", QStringLiteral("KEYS")} };
+    const QJsonObject payload = controlPayload(*r, c->fromUserId, { {"fromDeviceId", c->fromDeviceId}, {"reason", QStringLiteral("KEYS")} });
     std::vector<RemoteControl> controls{ RemoteControl{ c->toUserId, c->toDeviceId, c->fromDeviceId, QStringLiteral("REJECT"), payload, 0 } };
     std::vector<RemoteMessage> none;
-    switch (store_.deliver(r->linkId, c->id, c->fromUserId, controls, none)) {
-        case Delivered::Duplicate:
-        case Delivered::Skipped:   return Handled::Taken;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none), Handled::Taken)) return *h;
 
     pushControl(controls.front(), MAGIC_DM_REQUEST_REJECT);
     return Handled::Taken;
@@ -980,8 +894,7 @@ PlexusDm::Handled PlexusDm::onEnd(const Item& item) {
     if (!c || !r) return Handled::Dropped;
 
     // On every device of the member, held: the conversation ends everywhere.
-    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
-                               {"fromDeviceId", c->fromDeviceId} };
+    const QJsonObject payload = controlPayload(*r, c->fromUserId, { {"fromDeviceId", c->fromDeviceId} });
     std::vector<RemoteControl> controls;
     for (const QString& device : db_.deviceList(c->toUserId).devices)
         controls.push_back(RemoteControl{ c->toUserId, device, c->fromDeviceId, QStringLiteral("END"), payload, 0 });
@@ -989,12 +902,7 @@ PlexusDm::Handled PlexusDm::onEnd(const Item& item) {
 
     // Nothing to end means nothing to tell.
     const auto step = [&](QSqlDatabase& db) { return Store::dropIn(db, c->toUserId, r->linkId, c->fromUserId); };
-    switch (store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step)) {
-        case Delivered::Duplicate: return Handled::Taken;
-        case Delivered::Skipped:   return Handled::Dropped;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step), Handled::Dropped)) return *h;
 
     for (const RemoteControl& control : controls) pushControl(control, MAGIC_DM_SESSION_END);
     store_.dropProfileIfUnused(r->linkId, c->fromUserId);
@@ -1082,10 +990,9 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     std::vector<RemoteMessage> messages;
     for (const Key& k : m->envelope.keys) {
         if (!m->edit.isEmpty()) {
-            const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
-                                       {"fromDeviceId", m->fromDeviceId}, {"messageId", m->edit},
-                                       {"timestamp", QString::number(m->timestampMs)}, {"body", m->envelope.bodyJson()},
-                                       {"key", k.toJson()}, {"sendId", sendId} };
+            const QJsonObject payload = controlPayload(*r, from, { {"fromDeviceId", m->fromDeviceId}, {"messageId", m->edit},
+                                                                   {"timestamp", QString::number(m->timestampMs)}, {"body", m->envelope.bodyJson()},
+                                                                   {"key", k.toJson()}, {"sendId", sendId} });
             controls.push_back(RemoteControl{ to, k.deviceId, m->fromDeviceId, QStringLiteral("EDIT"), payload, 0 });
         } else {
             messages.push_back(RemoteMessage{ to, k.deviceId, m->fromDeviceId, m->envelope.bodyCiphertext, m->envelope.bodyNonce,
@@ -1137,6 +1044,24 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     return Handled::Taken;
 }
 
+QJsonObject PlexusDm::controlPayload(const Route& route, uint64_t from, std::initializer_list<QPair<QString, QJsonValue>> fields) {
+    QJsonObject out(fields);
+    out.insert(QStringLiteral("fromServer"), route.fp);
+    out.insert(QStringLiteral("alias"), route.alias);
+    out.insert(QStringLiteral("fromUserId"), QString::number(from));
+    return out;
+}
+
+std::optional<PlexusDm::Handled> PlexusDm::finish(Delivered delivered, std::optional<Handled> skipped) {
+    switch (delivered) {
+        case Delivered::Duplicate: return Handled::Taken;
+        case Delivered::Skipped:   return skipped;
+        case Delivered::Failed:    return Handled::Retry;
+        case Delivered::Done:      break;
+    }
+    return std::nullopt;
+}
+
 bool PlexusDm::pushControl(const RemoteControl& c, quint32 magic) {
     if (!host_.toDevice || magic == 0) return false;
     return host_.toDevice(c.toUserId, c.toDeviceId, magic, 0, c.rowId != 0 ? withMailboxRow(c.payload, c.rowId, "controls") : c.payload);
@@ -1157,12 +1082,7 @@ PlexusDm::Handled PlexusDm::onDone(const Item& item) {
     if (!receipts || !r) return Handled::Dropped;
     if (!receiptsPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
-    switch (store_.markSeen(r->linkId, id)) {
-        case Delivered::Duplicate:
-        case Delivered::Skipped:   return Handled::Taken;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.markSeen(r->linkId, id), Handled::Taken)) return *h;
 
     // Only for a send this server queued for that pair and has no answer for yet, in a conversation its member began or
     // accepted: anything else, made up or late, becomes no status.
@@ -1183,12 +1103,7 @@ PlexusDm::Handled PlexusDm::onRefused(const Item& item) {
     if (!refused || !r) return Handled::Dropped;
     if (!receiptsPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
-    switch (store_.markSeen(r->linkId, refused->id)) {
-        case Delivered::Duplicate:
-        case Delivered::Skipped:   return Handled::Taken;
-        case Delivered::Failed:    return Handled::Retry;
-        case Delivered::Done:      break;
-    }
+    if (const auto h = finish(store_.markSeen(r->linkId, refused->id), Handled::Taken)) return *h;
 
     if (receiptsAllowed(store_.pair(refused->fromUserId, r->linkId, refused->toUserId))
         && store_.takeSent(r->linkId, refused->sendId, refused->fromUserId, refused->toUserId)) {
