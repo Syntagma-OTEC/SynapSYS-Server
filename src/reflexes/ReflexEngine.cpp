@@ -43,6 +43,20 @@ namespace synapsys::controller {
     namespace {
         constexpr int kRunsKeptDays = 7;
 
+        /** @return @p code, said of @p where in @p details with what it names. */
+        QString refusedAt(QJsonObject& details, const QString& where, const char* code,
+                          std::initializer_list<std::pair<const char*, QString>> names = {}) {
+            details["where"] = where;
+            for (const auto& [key, value] : names) details[QLatin1String(key)] = value;
+            return QString::fromLatin1(code);
+        }
+
+        /** @return Whether a role is there to be held; @everyone too when @p everyoneToo. */
+        bool roleThere(ServerContext& ctx, quint64 roleId, bool everyoneToo) {
+            const auto role = ctx.roles.role(roleId);
+            return role && (everyoneToo ? (role->isEveryone() || isAssignable(*role)) : isAssignable(*role));
+        }
+
         /** @return A menu action as the clients' menus list it: its id, label and icon, if it has one. */
         QJsonObject actionItem(quint64 id, const model::reflex::Definition& def) {
             QJsonObject item{ {"id", QString::number(id)}, {"label", def.label} };
@@ -249,27 +263,33 @@ namespace synapsys::controller {
 
     // --- Events ---
 
-    void ReflexEngine::memberJoined(uint64_t userId) {
-        // Read only when a reflex listens for joins, or counts them; then from the members kept in memory.
+    template <typename Listens>
+    std::optional<ReflexEngine::Event> ReflexEngine::heardBy(rx::Trigger trigger, uint64_t userId, Listens listens) const {
+        // Read only when a live reflex listens; then the member from those kept in memory.
         bool listening = false;
         {
             std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def
-                                          && (e.def->trigger == rx::Trigger::MemberJoin || e.def->trigger == rx::Trigger::JoinWave));
+            for (const Entry& e : entries_) listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && listens(*e.def));
         }
-        if (!listening || stopping_ || pausedAll_) return;
+        if (!listening || stopping_ || pausedAll_) return std::nullopt;
         const User user = memberOf(userId);
-        if (user.userId() == 0) return;
+        if (user.userId() == 0) return std::nullopt;
         Event e;
-        e.trigger = rx::Trigger::MemberJoin;
+        e.trigger = trigger;
         e.memberId = userId;
         e.memberUsername = user.username();
         e.memberDisplay = user.displayName();
-        dispatch(e);
+        return e;
+    }
 
-        // Joins are counted too, for a wave of them.
-        if (!stopping_ && !pausedAll_) joinWave(e);
+    void ReflexEngine::memberJoined(uint64_t userId) {
+        // Heard by a reflex that listens for joins, or counts them for a wave.
+        const auto e = heardBy(rx::Trigger::MemberJoin, userId, [](const rx::Definition& d) {
+            return d.trigger == rx::Trigger::MemberJoin || d.trigger == rx::Trigger::JoinWave;
+        });
+        if (!e) return;
+        dispatch(*e);
+        if (!stopping_ && !pausedAll_) joinWave(*e);
     }
 
     void ReflexEngine::memberLeft(uint64_t userId, const QString& username, const QString& displayName,
@@ -308,43 +328,19 @@ namespace synapsys::controller {
     void ReflexEngine::roleChanged(uint64_t userId, quint64 roleId, bool given) {
         // Read only when a reflex listens for this role: a role given by hand to many costs nothing otherwise.
         const rx::Trigger trigger = given ? rx::Trigger::RoleGiven : rx::Trigger::RoleTaken;
-        bool listening = false;
-        {
-            std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == trigger && e.def->triggerRole == roleId);
-        }
-        if (!listening || stopping_ || pausedAll_) return;
-        const User user = memberOf(userId);
-        if (user.userId() == 0) return;
-        Event e;
-        e.trigger = given ? rx::Trigger::RoleGiven : rx::Trigger::RoleTaken;
-        e.memberId = userId;
-        e.memberUsername = user.username();
-        e.memberDisplay = user.displayName();
-        e.roleId = roleId;
-        dispatch(e);
+        auto e = heardBy(trigger, userId, [&](const rx::Definition& d) { return d.trigger == trigger && d.triggerRole == roleId; });
+        if (!e) return;
+        e->roleId = roleId;
+        dispatch(*e);
     }
 
     void ReflexEngine::rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked) {
         const rx::Trigger trigger = picked ? rx::Trigger::RolePicked : rx::Trigger::RoleDropped;
-        bool listening = false;
-        {
-            std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == trigger
-                                          && (e.def->triggerRole == 0 || e.def->triggerRole == roleId)
-                                          && (e.def->channels.isEmpty() || e.def->channels.contains(channelId)));
-        }
-        if (!listening || stopping_ || pausedAll_) return;
-        const User user = memberOf(userId);
-        if (user.userId() == 0) return;
-
-        Event e;
-        e.trigger = trigger;
-        e.memberId = userId;
-        e.memberUsername = user.username();
-        e.memberDisplay = user.displayName();
+        auto heard = heardBy(trigger, userId, [&](const rx::Definition& d) {
+            return d.trigger == trigger && (d.triggerRole == 0 || d.triggerRole == roleId) && (d.channels.isEmpty() || d.channels.contains(channelId));
+        });
+        if (!heard) return;
+        Event& e = *heard;
         e.roleId = roleId;
         e.channelId = channelId;
         if (const auto role = ctx_.roles.role(roleId))
@@ -353,24 +349,13 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::listItem(rx::Trigger trigger, uint64_t userId, uint64_t channelId, uint64_t itemId, const QString& column) {
-        bool listening = false;
-        {
-            std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == trigger
-                                          && (e.def->channels.isEmpty() || e.def->channels.contains(channelId))
-                                          && (e.def->triggerColumn.isEmpty() || e.def->triggerColumn == column));
-        }
-        if (!listening || stopping_ || pausedAll_) return;
-        const User user = memberOf(userId);
-        const auto item = ctx_.messageController.listItem(itemId, false, 0);
-        if (user.userId() == 0 || !item) return;
-
-        Event e;
-        e.trigger = trigger;
-        e.memberId = userId;
-        e.memberUsername = user.username();
-        e.memberDisplay = user.displayName();
+        auto heard = heardBy(trigger, userId, [&](const rx::Definition& d) {
+            return d.trigger == trigger && (d.channels.isEmpty() || d.channels.contains(channelId))
+                && (d.triggerColumn.isEmpty() || d.triggerColumn == column);
+        });
+        const auto item = heard ? ctx_.messageController.listItem(itemId, false, 0) : std::nullopt;
+        if (!item) return;
+        Event& e = *heard;
         e.channelId = channelId;
         e.itemId = itemId;
         e.itemColumn = column;
@@ -397,22 +382,11 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::postPublished(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent) {
-        bool listening = false;
-        {
-            std::shared_lock lock(mutex_);
-            for (const Entry& e : entries_)
-                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == rx::Trigger::PostPublished
-                                          && (e.def->channels.isEmpty() || e.def->channels.contains(channelId)));
-        }
-        if (!listening || stopping_ || pausedAll_) return;
-        const User user = memberOf(authorId);
-        if (user.userId() == 0) return;
-
-        Event e;
-        e.trigger = rx::Trigger::PostPublished;
-        e.memberId = authorId;
-        e.memberUsername = user.username();
-        e.memberDisplay = user.displayName();
+        auto heard = heardBy(rx::Trigger::PostPublished, authorId, [&](const rx::Definition& d) {
+            return d.trigger == rx::Trigger::PostPublished && (d.channels.isEmpty() || d.channels.contains(channelId));
+        });
+        if (!heard) return;
+        Event& e = *heard;
         e.channelId = channelId;
         e.messageId = messageId;
 
@@ -593,39 +567,21 @@ namespace synapsys::controller {
                 return result;
             }
 
-            // What one member sets off is counted against them first, before anything shared is spent: their
-            // excess is dropped (words, reactions) or answered BUSY (a command), and a refused run costs nobody
-            // else anything. Only several members at once can fill what is shared, and pause a reflex.
+            // A member's runs count against them first: their excess is BUSY and costs nobody else anything.
             const rx::Trigger trigger = e.def->trigger;
             const bool byWords = trigger == rx::Trigger::Message || trigger == rx::Trigger::Reaction
                               || trigger == rx::Trigger::Flood || trigger == rx::Trigger::Mentions || trigger == rx::Trigger::NewLinks;
             const bool ofMember = !budgetOnly && personId != 0 && (byWords || rx::isUsed(trigger));
             if (ofMember) {
                 std::lock_guard uses(memberUsesMutex_);
-                if (const auto theirs = memberUses_.find(personId); theirs != memberUses_.end()) {
-                    std::deque<qint64>& all = theirs.value();
-                    while (!all.empty() && now - all.front() >= 60 * 1000) all.pop_front();
-                    if (static_cast<int>(all.size()) >= kRunsPerMemberPerMinute) {
-                        result.error = QStringLiteral("BUSY");
-                        result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - all.front()) + 999) / 1000);
-                        return result;
-                    }
-                }
+                if (const auto theirs = memberUses_.find(personId); theirs != memberUses_.end())
+                    if (const int wait = windowWait(theirs.value(), now, 60 * 1000, kRunsPerMemberPerMinute)) return UseResult{ QStringLiteral("BUSY"), {}, wait };
             }
-            if (ofMember && byWords) {
-                if (const auto theirs = e.recentByActor.find(personId); theirs != e.recentByActor.end()) {
-                    std::deque<qint64>& mine = theirs.value();
-                    while (!mine.empty() && now - mine.front() >= 60 * 1000) mine.pop_front();
-                    if (static_cast<int>(mine.size()) >= kRunsPerActorPerMinute) {
-                        result.error = QStringLiteral("BUSY");
-                        result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - mine.front()) + 999) / 1000);
-                        return result;
-                    }
-                }
-            }
+            if (ofMember && byWords)
+                if (const auto theirs = e.recentByActor.find(personId); theirs != e.recentByActor.end())
+                    if (const int wait = windowWait(theirs.value(), now, 60 * 1000, kRunsPerActorPerMinute)) return UseResult{ QStringLiteral("BUSY"), {}, wait };
 
-            // The whole server's budget and what may wait, before anything of this one is spent. What members set
-            // off themselves has a share of it: the rest is kept for protection and what runs by itself.
+            // The server's budget and what may wait; what members set off has a share, the rest is kept for protection.
             const bool byMember = budgetOnly || rx::isUsed(e.def->trigger) || e.def->trigger == rx::Trigger::Message
                                || e.def->trigger == rx::Trigger::Reaction;
             if (stopping_ || queued_.load() >= kMaxQueued || !serverBudget_.isAllowed(QStringLiteral("all"))
@@ -644,68 +600,40 @@ namespace synapsys::controller {
                 return result;
             }
 
-            // A press or a pick spends only the budget: they are counted per member (admitPress), so a busy
-            // dropdown serves everyone who picks from it and never pauses what the reflex itself listens to.
+            // A press or a pick spends only the budget: counted per member (admitPress), it never pauses the reflex.
             if (budgetOnly) {
                 serverBudget_.recordFailure(QStringLiteral("all"));
                 memberBudget_.recordFailure(QStringLiteral("all"));
                 return result;
             }
 
-            // Thirty runs a minute, then a pause: whatever sets it off that often is not what was meant. What
-            // members use themselves goes four times as often, and past that they are asked to wait a moment.
-            std::deque<qint64>& runs = e.recentRuns;
-            while (!runs.empty() && now - runs.front() >= 60 * 1000) runs.pop_front();
+            // So many runs a minute (uses four times as many), then a pause; uses wait, and protection never pauses itself.
             const bool used = rx::isUsed(e.def->trigger);
-            if (used && static_cast<int>(runs.size()) >= rx::kUsesPerMinute) {
-                result.error = QStringLiteral("BUSY");
-                result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - runs.front()) + 999) / 1000);
-                return result;
-            }
-
-            if (!used && static_cast<int>(runs.size()) >= rx::kRunsPerMinute) {
-                // Protection is needed most in a raid, so it never pauses itself: what is over the limit is dropped.
-                if (trigger == rx::Trigger::Flood || trigger == rx::Trigger::Mentions || trigger == rx::Trigger::NewLinks) {
-                    result.error = QStringLiteral("BUSY");
-                    result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - runs.front()) + 999) / 1000);
-                    return result;
-                }
+            const bool protection = trigger == rx::Trigger::Flood || trigger == rx::Trigger::Mentions || trigger == rx::Trigger::NewLinks;
+            const int wait = windowWait(e.recentRuns, now, 60 * 1000, used ? rx::kUsesPerMinute : rx::kRunsPerMinute);
+            if (wait != 0 && (used || protection)) return UseResult{ QStringLiteral("BUSY"), {}, wait };
+            if (wait != 0) {
                 tooOften = true;
             } else {
-                runs.push_back(now);
+                e.recentRuns.push_back(now);
                 serverBudget_.recordFailure(QStringLiteral("all"));
                 if (byMember) memberBudget_.recordFailure(QStringLiteral("all"));
 
-                // Counted against the member now that it runs. Forgotten once they hold nothing back; looked
-                // through only when the maps have doubled since, so many members cost no scan on every run.
+                // Counted against the member now that it runs; forgotten once they hold nothing back.
+                const auto idle = [now](const std::deque<qint64>& times) { return windowIdle(times, now, 60 * 1000); };
                 if (ofMember) {
                     if (byWords) {
                         e.recentByActor[personId].push_back(now);
-                        if (e.recentByActor.size() > std::max(1024, 2 * e.recentByActorKept)) {
-                            for (auto m = e.recentByActor.begin(); m != e.recentByActor.end();)
-                                m = m->empty() || now - m->back() >= 60 * 1000 ? e.recentByActor.erase(m) : std::next(m);
-                            e.recentByActorKept = static_cast<int>(e.recentByActor.size());
-                        }
+                        forgetStale(e.recentByActor, e.recentByActorKept, 1024, idle);
                     }
                     std::lock_guard uses(memberUsesMutex_);
                     memberUses_[personId].push_back(now);
-                    if (memberUses_.size() > std::max(4096, 2 * memberUsesKept_)) {
-                        for (auto m = memberUses_.begin(); m != memberUses_.end();)
-                            m = m->empty() || now - m->back() >= 60 * 1000 ? memberUses_.erase(m) : std::next(m);
-                        memberUsesKept_ = static_cast<int>(memberUses_.size());
-                    }
+                    forgetStale(memberUses_, memberUsesKept_, 4096, idle);
                 }
                 e.lastOverall = now;
                 if (e.def->cooldown == rx::Cooldown::PerMember) {
                     e.lastByMember.insert(personId, now);
-
-                    // Forgotten once they no longer hold anything back; looked through only when the map has
-                    // doubled since, so a long cooldown over many members costs no scan on every use.
-                    if (e.lastByMember.size() > std::max(4096, 2 * e.lastByMemberKept)) {
-                        for (auto m = e.lastByMember.begin(); m != e.lastByMember.end();)
-                            m = now - m.value() >= cooldownMs ? e.lastByMember.erase(m) : std::next(m);
-                        e.lastByMemberKept = static_cast<int>(e.lastByMember.size());
-                    }
+                    forgetStale(e.lastByMember, e.lastByMemberKept, 4096, [&](qint64 at) { return now - at >= cooldownMs; });
                 }
             }
         }
@@ -734,12 +662,7 @@ namespace synapsys::controller {
 
         // So many a minute per member across every post: one member never takes what everyone else picks from.
         std::deque<qint64>& theirs = memberPresses_[userId];
-        while (!theirs.empty() && now - theirs.front() >= 60 * 1000) theirs.pop_front();
-        if (static_cast<int>(theirs.size()) >= kPressesPerMemberPerMinute) {
-            result.error = QStringLiteral("BUSY");
-            result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - theirs.front()) + 999) / 1000);
-            return result;
-        }
+        if (const int wait = windowWait(theirs, now, 60 * 1000, kPressesPerMemberPerMinute)) return UseResult{ QStringLiteral("BUSY"), {}, wait };
 
         // Then the server's budget, so a press refused costs it nothing.
         result = admit(reflex, userId, true);
@@ -753,8 +676,7 @@ namespace synapsys::controller {
         // Forgotten once they hold nothing back; looked through only when both have doubled since the last time.
         if (lastPress_.size() + memberPresses_.size() > std::max(4096, 2 * pressesKept_)) {
             for (auto it = lastPress_.begin(); it != lastPress_.end();) it = now - it.value() >= 3000 ? lastPress_.erase(it) : std::next(it);
-            for (auto it = memberPresses_.begin(); it != memberPresses_.end();)
-                it = it->empty() || now - it->back() >= 60 * 1000 ? memberPresses_.erase(it) : std::next(it);
+            for (auto it = memberPresses_.begin(); it != memberPresses_.end();) it = windowIdle(*it, now, 60 * 1000) ? memberPresses_.erase(it) : std::next(it);
             pressesKept_ = static_cast<int>(lastPress_.size() + memberPresses_.size());
         }
         return result;
@@ -774,12 +696,11 @@ namespace synapsys::controller {
 
     // --- Commands and actions ---
 
-    bool ReflexEngine::mayUse(const rx::Definition& d, uint64_t userId) const {
-        // The owner and Administrators may use anything; everyone else only what the roles chosen for it let them.
-        if (d.roles.contains(kEveryoneRoleId) || ctx_.roles.isOwner(userId)
+    bool ReflexEngine::mayUse(const QVector<quint64>& roles, uint64_t userId) const {
+        if (roles.contains(kEveryoneRoleId) || ctx_.roles.isOwner(userId)
             || hasPermission(ctx_.roles.serverPermissions(userId), Administrator)) return true;
         const QVector<quint64> held = ctx_.roles.rolesOf(userId);
-        for (quint64 role : d.roles)
+        for (quint64 role : roles)
             if (held.contains(role)) return true;
         return false;
     }
@@ -797,7 +718,7 @@ namespace synapsys::controller {
         for (const Entry& e : entries_) {
             if (e.rec.deleted || !e.rec.enabled || !e.def || e.def->trigger != rx::Trigger::Command) continue;
             if (!e.def->channels.isEmpty() && !e.def->channels.contains(scope)) continue;
-            if (!mayUse(*e.def, userId)) continue;
+            if (!mayUse(e.def->roles, userId)) continue;
 
             QJsonArray options;
             for (const rx::Option& o : e.def->options) options.append(rx::toJson(o));
@@ -813,7 +734,7 @@ namespace synapsys::controller {
             // What it is first: only actions are asked who may use them.
             if (e.rec.deleted || !e.rec.enabled || !e.def) continue;
             if (e.def->trigger != rx::Trigger::MessageAction && e.def->trigger != rx::Trigger::MemberAction) continue;
-            if (!mayUse(*e.def, userId)) continue;
+            if (!mayUse(e.def->roles, userId)) continue;
             const QJsonObject item = actionItem(e.rec.id, *e.def);
             if (e.def->trigger == rx::Trigger::MessageAction) messages.append(item);
             else if (e.def->trigger == rx::Trigger::MemberAction) members.append(item);
@@ -844,7 +765,7 @@ namespace synapsys::controller {
                 }
             }
         }
-        if (id == 0 || !mayUse(*def, userId)) return refuse("NOT_FOUND");
+        if (id == 0 || !mayUse(def->roles, userId)) return refuse("NOT_FOUND");
         if (!def->channels.isEmpty() && !def->channels.contains(ctx_.channels.permissionsFrom(channelId))) return refuse("NOT_FOUND");
 
         const QString channel = QString::number(channelId);
@@ -994,7 +915,7 @@ namespace synapsys::controller {
         }
         const rx::Definition& def = *held;
 
-        if ((def.trigger != rx::Trigger::MessageAction && def.trigger != rx::Trigger::MemberAction) || !mayUse(def, userId)) {
+        if ((def.trigger != rx::Trigger::MessageAction && def.trigger != rx::Trigger::MemberAction) || !mayUse(def.roles, userId)) {
             result.error = QStringLiteral("NOT_FOUND");
             return result;
         }
@@ -1266,16 +1187,12 @@ namespace synapsys::controller {
     QString ReflexEngine::checkCondition(const rx::Condition& c, const QString& at, QJsonObject& details) const {
         if (c.kind == rx::ConditionKind::HasRole || c.kind == rx::ConditionKind::LacksRole) {
             const auto role = ctx_.roles.role(c.role);
-            if (!role || !(role->isEveryone() || isAssignable(*role))) {
-                details["where"] = at + QStringLiteral(".role");
-                return QStringLiteral("ROLE_NOT_FOUND");
-            }
+            if (!role || !(role->isEveryone() || isAssignable(*role)))
+                return refusedAt(details, at + QStringLiteral(".role"), "ROLE_NOT_FOUND");
         }
         for (quint64 channel : c.channels)
-            if (!ctx_.channels.channelExists(channel) || !listsMessages(ctx_.channels.channelType(channel))) {
-                details["where"] = at + QStringLiteral(".channels");
-                return QStringLiteral("CHANNEL_NOT_FOUND");
-            }
+            if (!ctx_.channels.channelExists(channel) || !listsMessages(ctx_.channels.channelType(channel)))
+                return refusedAt(details, at + QStringLiteral(".channels"), "CHANNEL_NOT_FOUND");
         return QString();
     }
 
@@ -1295,10 +1212,6 @@ namespace synapsys::controller {
 
     QString ReflexEngine::checkSteps(uint64_t saver, const rx::Definition& d, const std::vector<rx::Step>& steps, const QString& base,
                                      StepCheck& found, QJsonObject& details) const {
-        const auto roleThere = [&](quint64 roleId, bool everyoneToo) {
-            const auto role = ctx_.roles.role(roleId);
-            return role && (everyoneToo ? (role->isEveryone() || isAssignable(*role)) : isAssignable(*role));
-        };
         const auto textChannel = [&](quint64 channel) {
             return ctx_.channels.channelExists(channel) && listsMessages(ctx_.channels.channelType(channel));
         };
@@ -1308,18 +1221,12 @@ namespace synapsys::controller {
         const auto mayIn = [&](quint64 channel, Permission permission, const QString& at) {
             const quint64 perms = channelPermissions(ctx_, saver, QString::number(channel));
             if (hasPermission(perms, ViewChannel) && hasPermission(perms, permission)) return QString();
-            details["where"] = at;
-            details["permission"] = permissionKey(permission);
-            details["channel"] = QString::number(channel);
-            return QStringLiteral("FORBIDDEN");
+            return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(permission) }, { "channel", QString::number(channel) } });
         };
         const auto topOf = [&](quint64 channel, std::optional<ChannelType> type, const QString& at) {
             const bool there = channel != 0 && ctx_.channels.channelExists(channel) && ctx_.channels.parentOf(channel) == 0
                             && (!type || ctx_.channels.channelType(channel) == *type);
-            if (there) return QString();
-            details["where"] = at;
-            details["channel"] = QString::number(channel);
-            return QStringLiteral("CHANNEL_NOT_FOUND");
+            return there ? QString() : refusedAt(details, at, "CHANNEL_NOT_FOUND", { { "channel", QString::number(channel) } });
         };
 
         for (int i = 0; i < static_cast<int>(steps.size()); ++i) {
@@ -1338,119 +1245,78 @@ namespace synapsys::controller {
                 || s.kind == rx::StepKind::Mark)
                 continue;
 
-            // A channel made for someone, where the saver may make one and hands out only what they hold themselves; one
-            // closed, as the saver may close any. Where it can be closed is decided again when it runs.
-            // An item of the trigger's one list, moved by the reflex as one who manages its items would: to a column it has.
-            // A thread it happened in, locked or archived as one who manages threads there would: in each channel it listens
-            // in, or anywhere for one that listens everywhere. Checked again where it runs.
-            // A private thread, made as one who manages private threads would: where it is made, or in each channel
-            // it listens in (anywhere for one that listens everywhere), only in a chat channel, with roles there are.
-            // Checked again where it runs.
+            // A private thread, as one who manages them would where it is made (or each channel it listens in), in chat.
             if (s.kind == rx::StepKind::CreateThread && s.privately) {
                 for (quint64 role : s.roles)
-                    if (!ctx_.roles.role(role)) {
-                        details["where"] = at + QStringLiteral(".roles");
-                        return QStringLiteral("ROLE_NOT_FOUND");
-                    }
-                if (s.channel != 0 && !takesChat(ctx_.channels.channelType(s.channel))) {
-                    details["where"] = at + QStringLiteral(".channel");
-                    details["channel"] = QString::number(s.channel);
-                    return QStringLiteral("CHANNEL_NOT_FOUND");
-                }
-                if (s.channel == 0 && d.channels.isEmpty() && !hasPermission(serverPerms, ManagePrivateThreads)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(ManagePrivateThreads);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                    if (!ctx_.roles.role(role))
+                        return refusedAt(details, at + QStringLiteral(".roles"), "ROLE_NOT_FOUND");
+                if (s.channel != 0 && !takesChat(ctx_.channels.channelType(s.channel)))
+                    return refusedAt(details, at + QStringLiteral(".channel"), "CHANNEL_NOT_FOUND", { { "channel", QString::number(s.channel) } });
+                if (s.channel == 0 && d.channels.isEmpty() && !hasPermission(serverPerms, ManagePrivateThreads))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(ManagePrivateThreads) } });
                 const QVector<quint64> where = s.channel != 0 ? QVector<quint64>{ s.channel } : d.channels;
                 for (quint64 channel : where)
                     if (const QString why = mayIn(channel, ManagePrivateThreads, at); !why.isEmpty()) return why;
             }
 
+            // A thread locked or archived as one who manages threads would, in each channel it listens in (or anywhere).
             if (s.kind == rx::StepKind::LockThread || s.kind == rx::StepKind::ArchiveThread) {
-                if (d.channels.isEmpty() && !hasPermission(serverPerms, ManagePublicThreads)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(ManagePublicThreads);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (d.channels.isEmpty() && !hasPermission(serverPerms, ManagePublicThreads))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(ManagePublicThreads) } });
                 for (quint64 channel : d.channels)
                     if (const QString why = mayIn(channel, ManagePublicThreads, at); !why.isEmpty()) return why;
                 continue;
             }
 
+            // An item of the trigger's one list, moved to a column it has as one who manages its items would.
             if (s.kind == rx::StepKind::MoveListItem) {
                 const QString where = at + QStringLiteral(".column");
                 const quint64 list = d.channels.isEmpty() ? 0 : d.channels.first();
                 if (const QString why = topOf(list, ChannelType::List, where); !why.isEmpty()) return why;
-                if (!ctx_.messageController.listColumns(list).contains(s.column)) {
-                    details["where"] = where;
-                    return QStringLiteral("COLUMN_NOT_FOUND");
-                }
+                if (!ctx_.messageController.listColumns(list).contains(s.column))
+                    return refusedAt(details, where, "COLUMN_NOT_FOUND");
                 if (const QString why = mayIn(list, ManageListItems, where); !why.isEmpty()) return why;
                 continue;
             }
 
+            // A channel made where the saver may, handing out only what they hold; one closed as they may close any.
             if (s.kind == rx::StepKind::CreateChannel || s.kind == rx::StepKind::DeleteChannel) {
                 found.handsOutRoles = true;
-                if (!hasPermission(serverPerms, ManageChannels)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(ManageChannels);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (!hasPermission(serverPerms, ManageChannels))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(ManageChannels) } });
                 if (s.kind == rx::StepKind::DeleteChannel) continue;
 
-                if (ctx_.messages.itemName(s.channel, true).isEmpty()) {
-                    details["where"] = at + QStringLiteral(".category");
-                    details["channel"] = QString::number(s.channel);
-                    return QStringLiteral("CHANNEL_NOT_FOUND");
-                }
+                if (ctx_.messages.itemName(s.channel, true).isEmpty())
+                    return refusedAt(details, at + QStringLiteral(".category"), "CHANNEL_NOT_FOUND", { { "channel", QString::number(s.channel) } });
                 const quint64 held = ctx_.roles.channelPermissions(saver, 0, s.channel);
                 const auto kind = model::channelTypeFromKey(s.channelType);
-                if (!kind || *kind == ChannelType::Rules) {
-                    details["where"] = at + QStringLiteral(".type");
-                    return QStringLiteral("INVALID_STEP");
-                }
+                if (!kind || *kind == ChannelType::Rules)
+                    return refusedAt(details, at + QStringLiteral(".type"), "INVALID_STEP");
                 const quint64 grant = rx::channelGrant(*kind);
-                if (const quint64 missing = grant & ~held; missing != 0) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(static_cast<Permission>(missing & (~missing + 1)));
-                    details["channel"] = QString::number(s.channel);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (const quint64 missing = grant & ~held; missing != 0)
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(static_cast<Permission>(missing & (~missing + 1))) }, { "channel", QString::number(s.channel) } });
                 for (quint64 role : s.roles)
-                    if (!roleThere(role, false)) {
-                        details["where"] = at + QStringLiteral(".roles");
-                        details["role"] = QString::number(role);
-                        return QStringLiteral("ROLE_NOT_FOUND");
-                    }
+                    if (!roleThere(ctx_, role, false))
+                        return refusedAt(details, at + QStringLiteral(".roles"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
                 continue;
             }
 
             // Moderation, as the saver could do it by hand; for @everyone it is asked first, as roles are.
             if (s.kind == rx::StepKind::SlowMode || s.kind == rx::StepKind::Lock) {
                 found.handsOutRoles = true;
-                if (s.channels.isEmpty() && !hasPermission(serverPerms, ManageChannels)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(ManageChannels);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (s.channels.isEmpty() && !hasPermission(serverPerms, ManageChannels))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(ManageChannels) } });
 
                 for (quint64 channel : s.channels) {
                     if (const QString why = topOf(channel, std::nullopt, at + QStringLiteral(".channels")); !why.isEmpty()) return why;
-                    if (s.kind == rx::StepKind::SlowMode && !takesChat(ctx_.channels.channelType(channel))) {
-                        details["where"] = at + QStringLiteral(".channels");
-                        details["channel"] = QString::number(channel);
-                        return QStringLiteral("CHANNEL_NOT_FOUND");
-                    }
+                    if (s.kind == rx::StepKind::SlowMode && !takesChat(ctx_.channels.channelType(channel)))
+                        return refusedAt(details, at + QStringLiteral(".channels"), "CHANNEL_NOT_FOUND", { { "channel", QString::number(channel) } });
                     if (const QString why = mayIn(channel, ManageChannels, at + QStringLiteral(".channels")); !why.isEmpty()) return why;
                 }
 
                 for (quint64 role : s.roles)
-                    if (!roleThere(role, false)) {
-                        details["where"] = at + QStringLiteral(".roles");
-                        details["role"] = QString::number(role);
-                        return QStringLiteral("ROLE_NOT_FOUND");
-                    }
+                    if (!roleThere(ctx_, role, false))
+                        return refusedAt(details, at + QStringLiteral(".roles"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
                 continue;
             }
 
@@ -1458,11 +1324,8 @@ namespace synapsys::controller {
             if (s.kind == rx::StepKind::PauseInvites || s.kind == rx::StepKind::Delete) {
                 found.handsOutRoles = true;
                 const Permission needed = s.kind == rx::StepKind::PauseInvites ? BanMembers : ManageMessages;
-                if (!hasPermission(serverPerms, needed)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(needed);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (!hasPermission(serverPerms, needed))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(needed) } });
                 continue;
             }
 
@@ -1479,72 +1342,48 @@ namespace synapsys::controller {
                     const ChannelType type2 = ctx_.channels.channelType(s.channel);
                     if ((s.kind == rx::StepKind::CreatePoll && !takesChat(type2))
                         || (s.kind == rx::StepKind::CreateThread && (!holdsMessages(type2) || type2 == ChannelType::Forum
-                                                                    || type2 == ChannelType::Announcements || type2 == ChannelType::Media))) {
-                        details["where"] = where;
-                        details["channel"] = QString::number(s.channel);
-                        return QStringLiteral("CHANNEL_NOT_FOUND");
-                    }
+                                                                    || type2 == ChannelType::Announcements || type2 == ChannelType::Media)))
+                        return refusedAt(details, where, "CHANNEL_NOT_FOUND", { { "channel", QString::number(s.channel) } });
 
                     const Permission needed = s.kind == rx::StepKind::CreateEvent ? CreateEvents
                                             : s.kind == rx::StepKind::CreateListItem ? CreateListItems
                                             : s.kind == rx::StepKind::CreateForumPost ? CreateForumPosts : SendMessages;
                     if (const QString why = mayIn(s.channel, needed, where); !why.isEmpty()) return why;
                     if (s.kind == rx::StepKind::CreateForumPost)
-                        if (const auto settings = ctx_.messages.forumSettings(s.channel); settings && !settings->tagIds.isEmpty()) {
-                            details["where"] = where;
-                            details["channel"] = QString::number(s.channel);
-                            return QStringLiteral("TAGS_REQUIRED");
-                        }
+                        if (const auto settings = ctx_.messages.forumSettings(s.channel); settings && !settings->tagIds.isEmpty())
+                            return refusedAt(details, where, "TAGS_REQUIRED", { { "channel", QString::number(s.channel) } });
                 }
             }
 
             // A time-out, as the saver could give one; for @everyone it is asked first, as roles are.
             if (s.kind == rx::StepKind::Timeout) {
                 found.handsOutRoles = true;
-                if (!hasPermission(serverPerms, TimeoutMembers)) {
-                    details["where"] = at;
-                    details["permission"] = permissionKey(TimeoutMembers);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (!hasPermission(serverPerms, TimeoutMembers))
+                    return refusedAt(details, at, "FORBIDDEN", { { "permission", permissionKey(TimeoutMembers) } });
                 continue;
             }
 
             if (s.kind == rx::StepKind::Post || s.kind == rx::StepKind::Reply || s.kind == rx::StepKind::AddLine
                 || s.kind == rx::StepKind::CreateThread || s.kind == rx::StepKind::CreatePoll || s.kind == rx::StepKind::CreateEvent
                 || s.kind == rx::StepKind::CreateListItem || s.kind == rx::StepKind::CreateForumPost) {
-                if (s.kind == rx::StepKind::Reply && !s.toUser && d.trigger == rx::Trigger::MemberAction) {
-                    details["where"] = at + QStringLiteral(".to");
-                    return QStringLiteral("INVALID_STEP");
-                }
+                if (s.kind == rx::StepKind::Reply && !s.toUser && d.trigger == rx::Trigger::MemberAction)
+                    return refusedAt(details, at + QStringLiteral(".to"), "INVALID_STEP");
 
                 // A channel shown as its messages, that the saver may write in; one named by place is the run's own.
                 if (s.kind == rx::StepKind::Post && s.place.isEmpty()) {
                     const QString channel = QString::number(s.channel);
-                    if (!textChannel(s.channel)) {
-                        details["where"] = at + QStringLiteral(".channel");
-                        return QStringLiteral("CHANNEL_NOT_FOUND");
-                    }
+                    if (!textChannel(s.channel))
+                        return refusedAt(details, at + QStringLiteral(".channel"), "CHANNEL_NOT_FOUND");
                     const quint64 perms = channelPermissions(ctx_, saver, channel);
-                    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
-                        details["where"] = at + QStringLiteral(".channel");
-                        details["permission"] = permissionKey(SendMessages);
-                        details["channel"] = channel;
-                        return QStringLiteral("FORBIDDEN");
-                    }
-                    if (!s.media.empty() && !hasPermission(perms, AttachFiles)) {
-                        details["where"] = at + QStringLiteral(".media");
-                        details["permission"] = permissionKey(AttachFiles);
-                        details["channel"] = channel;
-                        return QStringLiteral("FORBIDDEN");
-                    }
+                    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages))
+                        return refusedAt(details, at + QStringLiteral(".channel"), "FORBIDDEN", { { "permission", permissionKey(SendMessages) }, { "channel", channel } });
+                    if (!s.media.empty() && !hasPermission(perms, AttachFiles))
+                        return refusedAt(details, at + QStringLiteral(".media"), "FORBIDDEN", { { "permission", permissionKey(AttachFiles) }, { "channel", channel } });
                 }
 
                 // An answer with pictures, wherever it is used: the saver attaches files at all; the channel is checked as it runs.
-                if (s.kind == rx::StepKind::Reply && !s.media.empty() && !hasPermission(serverPerms, AttachFiles)) {
-                    details["where"] = at + QStringLiteral(".media");
-                    details["permission"] = permissionKey(AttachFiles);
-                    return QStringLiteral("FORBIDDEN");
-                }
+                if (s.kind == rx::StepKind::Reply && !s.media.empty() && !hasPermission(serverPerms, AttachFiles))
+                    return refusedAt(details, at + QStringLiteral(".media"), "FORBIDDEN", { { "permission", permissionKey(AttachFiles) } });
 
                 // A dropdown: each role one the saver may give and take, as a role step needs; who may pick, roles there are.
                 if (s.menu) {
@@ -1555,11 +1394,8 @@ namespace synapsys::controller {
                             return why;
                         }
                     for (quint64 role : s.menu->who)
-                        if (!roleThere(role, true)) {
-                            details["where"] = here + QStringLiteral(".who");
-                            details["role"] = QString::number(role);
-                            return QStringLiteral("ROLE_NOT_FOUND");
-                        }
+                        if (!roleThere(ctx_, role, true))
+                            return refusedAt(details, here + QStringLiteral(".who"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
                     // It hands out roles: anyone who may pick it is asked about, as for a button.
                     found.anyonePresses = found.anyonePresses || s.menu->who.isEmpty() || s.menu->who.contains(kEveryoneRoleId);
                 }
@@ -1569,11 +1405,8 @@ namespace synapsys::controller {
                     const rx::Button& button = s.buttons[static_cast<size_t>(b)];
                     const QString here = at + QStringLiteral(".buttons.%1").arg(b);
                     for (quint64 role : button.roles)
-                        if (!roleThere(role, true)) {
-                            details["where"] = here + QStringLiteral(".roles");
-                            details["role"] = QString::number(role);
-                            return QStringLiteral("ROLE_NOT_FOUND");
-                        }
+                        if (!roleThere(ctx_, role, true))
+                            return refusedAt(details, here + QStringLiteral(".roles"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
                     StepCheck pressed;
                     if (const QString why = checkSteps(saver, d, button.steps, here + QStringLiteral(".steps"), pressed, details); !why.isEmpty())
                         return why;
@@ -1589,11 +1422,8 @@ namespace synapsys::controller {
                     const auto parts = rx::parseTemplate(texts[t], why, nullptr);
                     for (quint64 linked : parts ? rx::linkedChannels(*parts) : QVector<quint64>()) {
                         if (!ctx_.channels.channelExists(linked)
-                            || !hasPermission(channelPermissions(ctx_, saver, QString::number(linked)), ViewChannel)) {
-                            details["where"] = s.choices.isEmpty() ? at + QStringLiteral(".text") : at + QStringLiteral(".choices.%1").arg(t);
-                            details["channel"] = QString::number(linked);
-                            return QStringLiteral("CHANNEL_NOT_FOUND");
-                        }
+                            || !hasPermission(channelPermissions(ctx_, saver, QString::number(linked)), ViewChannel))
+                            return refusedAt(details, s.choices.isEmpty() ? at + QStringLiteral(".text") : at + QStringLiteral(".choices.%1").arg(t), "CHANNEL_NOT_FOUND", { { "channel", QString::number(linked) } });
                     }
                 }
                 continue;
@@ -1603,41 +1433,27 @@ namespace synapsys::controller {
             found.handsOutRoles = true;
             const bool giving = s.kind == rx::StepKind::GiveRole;
             const auto role = ctx_.roles.role(s.role);
-            if (!role || !isAssignable(*role)) {
-                details["where"] = at + QStringLiteral(".role");
-                return QStringLiteral("ROLE_NOT_FOUND");
-            }
+            if (!role || !isAssignable(*role))
+                return refusedAt(details, at + QStringLiteral(".role"), "ROLE_NOT_FOUND");
 
             if (!hasPermission(serverPerms, ManageRoles)
                 || !canManageRole(ctx_.roles.topPosition(saver), ctx_.roles.isOwner(saver), *role)
                 || (giving && !canGrant(serverPerms, role->permissions))
-                || !mayApplyOverwritesOf(ctx_, saver, s.role, giving)) {
-                details["where"] = at + QStringLiteral(".role");
-                details["role"] = QString::number(s.role);
-                return QStringLiteral("CANNOT_GRANT");
-            }
+                || !mayApplyOverwritesOf(ctx_, saver, s.role, giving))
+                return refusedAt(details, at + QStringLiteral(".role"), "CANNOT_GRANT", { { "role", QString::number(s.role) } });
         }
         return QString();
     }
 
     QString ReflexEngine::checkAgainstServer(uint64_t saver, uint64_t id, const rx::Definition& d, bool confirmEveryone,
                                              QJsonObject& details) const {
-        const auto roleThere = [&](quint64 roleId, bool everyoneToo) {
-            const auto role = ctx_.roles.role(roleId);
-            return role && (everyoneToo ? (role->isEveryone() || isAssignable(*role)) : isAssignable(*role));
-        };
 
         // What sets it off: roles that can be held, channels shown as their messages.
-        if (d.triggerRole != 0 && !roleThere(d.triggerRole, false)) {
-            details["where"] = QStringLiteral("trigger.role");
-            return QStringLiteral("ROLE_NOT_FOUND");
-        }
+        if (d.triggerRole != 0 && !roleThere(ctx_, d.triggerRole, false))
+            return refusedAt(details, QStringLiteral("trigger.role"), "ROLE_NOT_FOUND");
         for (quint64 role : d.roles)
-            if (!roleThere(role, true)) {
-                details["where"] = QStringLiteral("trigger.roles");
-                details["role"] = QString::number(role);
-                return QStringLiteral("ROLE_NOT_FOUND");
-            }
+            if (!roleThere(ctx_, role, true))
+                return refusedAt(details, QStringLiteral("trigger.roles"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
 
         // A calendar for what is about to start, a Roles channel for a pick; a chat channel for everything else.
         const auto listensIn = [&](quint64 channel) {
@@ -1652,29 +1468,20 @@ namespace synapsys::controller {
             return takesChat(type);
         };
         for (quint64 channel : d.channels)
-            if (!listensIn(channel) || !hasPermission(channelPermissions(ctx_, saver, QString::number(channel)), ViewChannel)) {
-                details["where"] = QStringLiteral("trigger.channels");
-                details["channel"] = QString::number(channel);
-                return QStringLiteral("CHANNEL_NOT_FOUND");
-            }
+            if (!listensIn(channel) || !hasPermission(channelPermissions(ctx_, saver, QString::number(channel)), ViewChannel))
+                return refusedAt(details, QStringLiteral("trigger.channels"), "CHANNEL_NOT_FOUND", { { "channel", QString::number(channel) } });
 
         // A column moved into, of the one list named: one it has.
         if (d.trigger == rx::Trigger::ListItemMoved && !d.triggerColumn.isEmpty()
-            && !ctx_.messageController.listColumns(d.channels.value(0)).contains(d.triggerColumn)) {
-            details["where"] = QStringLiteral("trigger.column");
-            return QStringLiteral("COLUMN_NOT_FOUND");
-        }
+            && !ctx_.messageController.listColumns(d.channels.value(0)).contains(d.triggerColumn))
+            return refusedAt(details, QStringLiteral("trigger.column"), "COLUMN_NOT_FOUND");
 
         // A schedule in a time zone there is, and one that runs once still to come.
         if (d.trigger == rx::Trigger::Schedule) {
-            if (!QTimeZone::isTimeZoneIdAvailable(d.schedule.zone.toUtf8())) {
-                details["where"] = QStringLiteral("trigger.zone");
-                return QStringLiteral("INVALID_SCHEDULE");
-            }
-            if (!reflexes::nextRun(d.schedule, nowMs())) {
-                details["where"] = QStringLiteral("trigger.date");
-                return QStringLiteral("INVALID_SCHEDULE");
-            }
+            if (!QTimeZone::isTimeZoneIdAvailable(d.schedule.zone.toUtf8()))
+                return refusedAt(details, QStringLiteral("trigger.zone"), "INVALID_SCHEDULE");
+            if (!reflexes::nextRun(d.schedule, nowMs()))
+                return refusedAt(details, QStringLiteral("trigger.date"), "INVALID_SCHEDULE");
         }
 
         // A command's name is the server's one of that name, and there are only so many commands.
@@ -1684,10 +1491,8 @@ namespace synapsys::controller {
             for (const Entry& e : entries_) {
                 if (e.rec.deleted || !e.def || e.rec.id == id || e.def->trigger != rx::Trigger::Command) continue;
                 ++commands;
-                if (e.def->command == d.command) {
-                    details["where"] = QStringLiteral("trigger.name");
-                    return QStringLiteral("COMMAND_TAKEN");
-                }
+                if (e.def->command == d.command)
+                    return refusedAt(details, QStringLiteral("trigger.name"), "COMMAND_TAKEN");
             }
             if (commands >= rx::kMaxCommands) return QStringLiteral("TOO_MANY_COMMANDS");
         }

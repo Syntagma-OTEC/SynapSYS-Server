@@ -410,12 +410,14 @@ namespace synapsys::controller {
 
         /** @brief Hands an event to the reflexes waiting for it. */
         void dispatch(const Event& event);
+        /** @return The event of @p trigger naming @p userId once a live reflex @p listens; nullopt otherwise, or while stopped or paused. */
+        template <typename Listens> std::optional<Event> heardBy(model::reflex::Trigger trigger, uint64_t userId, Listens listens) const;
 
         /** @brief Queues one run; false when the server is too busy. */
         bool queue(uint64_t id, const Event& event);
 
-        /** @return Whether @p userId may use what a reflex offers: holds one of its roles. */
-        bool mayUse(const model::reflex::Definition& d, uint64_t userId) const;
+        /** @return Whether @p userId holds one of @p roles (@everyone is anyone); the owner and Administrators always may. */
+        bool mayUse(const QVector<quint64>& roles, uint64_t userId) const;
 
         /**
          * @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now.
@@ -489,6 +491,8 @@ namespace synapsys::controller {
 
         /** @brief Why a run cannot start for the saver as they are now; empty if it may. */
         QString saverRefusal(uint64_t saver, QJsonObject& args, bool& skip) const;
+        /** @return Whether reflex @p id's saver may act now; if not, it is paused (a time-out only skips). */
+        bool saverActs(uint64_t id, uint64_t saver);
 
         // --- ReflexRunner.cpp ---
 
@@ -571,6 +575,12 @@ namespace synapsys::controller {
         std::optional<Posted> readPost(uint64_t messageId) const;
         /** @return The post @p messageId where @p userId sees it and may act now; otherwise @p refused says why. */
         std::optional<Posted> usablePost(uint64_t userId, uint64_t messageId, UseResult& refused) const;
+        /** @brief The saver a post's reflex acts as now; NOT_FOUND when it is gone or off, PAUSED when they may not act. */
+        UseResult actingSaver(uint64_t reflex, uint64_t& saver);
+        /** @return What a press or a pick of a post sets off, by @p userId. */
+        Event presserEvent(const Posted& posted, uint64_t userId, uint64_t messageId) const;
+        /** @return Whether reflex @p run.id is here and on; its saver, persona and picture then go into @p run. */
+        bool actAs(Run& run) const;
 
         /** @return A definition posts were made with, read once and kept a while; null when it can't be read. */
         Def postDefinition(uint64_t defId, uint64_t reflex) const;
@@ -614,6 +624,8 @@ namespace synapsys::controller {
         Flow failRun(Run& run, const QString& reason, const QJsonObject& args = {});
         void noteRun(Run& run, const char* what, const QJsonObject& args, const QString& text = QString(), bool ok = true);
         Flow haltRun(Run& run, const QString& reason, const QJsonObject& args);
+        /** @brief Why a run ends at its step, noted in a dry run's account as @p noted unless null. */
+        void markEnd(Run& run, const QString& reason, const QJsonObject& args, const char* noted);
 
         // --- ReflexAdmin.cpp ---
 

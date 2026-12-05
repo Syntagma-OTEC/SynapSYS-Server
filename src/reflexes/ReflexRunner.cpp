@@ -41,12 +41,6 @@ namespace synapsys::controller {
 
 
     namespace {
-        QJsonArray pathOf(const QVector<int>& position) {
-            QJsonArray out;
-            for (int i : position) out.append(i);
-            return out;
-        }
-
         QVector<int> positionOf(const QJsonArray& path) {
             QVector<int> out;
             for (const QJsonValue& v : path) out.append(v.toInt(-1));
@@ -340,12 +334,7 @@ namespace synapsys::controller {
         // Inside a private thread its saver is not let into, nothing happens: what is said there is not theirs to act on.
         if (event.channelId != 0 && !ctx_.channels.letsIn(r.saver, event.channelId)) return;
 
-        QJsonObject args;
-        bool skip = false;
-        if (const QString refusal = saverRefusal(r.saver, args, skip); !refusal.isEmpty()) {
-            if (!skip) pause(id, refusal, args, 0);
-            return;
-        }
+        if (!saverActs(id, r.saver)) return;
 
         r.values = valuesFor(event);
         r.reflexJson = reflexDetail(id, r.def.name);
@@ -445,37 +434,7 @@ namespace synapsys::controller {
     }
 
     ReflexEngine::Flow ReflexEngine::runStep(const rx::Step& step, Run& r, int depth) {
-        // A line of a dry run's account, and a failure that stops this run (not the reflex).
-        const auto note = [&](const char* what, const QJsonObject& args, const QString& text = QString(), bool ok = true) {
-            if (!r.dry) return;
-            QJsonObject line{ {"where", "step"}, {"step", pathOf(r.position)}, {"what", what}, {"args", args}, {"ok", ok} };
-            if (!text.isNull()) line["text"] = text;
-            r.report.append(line);
-        };
-        const auto fail = [&](const QString& reason, const QJsonObject& args = {}) {
-            r.failed = true;
-            r.failReason = reason;
-            r.failArgs = args;
-            r.failStep = pathOf(r.position);
-            QJsonObject shown = args;
-            shown["reason"] = reason;
-            note("fail", shown, QString(), false);
-            return Flow::Go;
-        };
-
-        // A reason the reflex itself can't go on: paused, and this run stops there. A dry run only says so, and a
-        // press or a pick fails only itself: a post's steps are as they were posted, and no member may switch the
-        // reflex off by pressing an old one.
-        const auto stopFor = [&](const QString& reason, const QJsonObject& args) {
-            if (r.dry || r.fromPost) return fail(reason, args);
-            r.failReason = reason;
-            r.failArgs = args;
-            r.failStep = pathOf(r.position);
-            pause(r.id, reason, args, 0);
-            return Flow::Stop;
-        };
-
-        if (++r.taken > rx::kMaxSteps) return fail(QStringLiteral("TOO_MANY_STEPS"));
+        if (++r.taken > rx::kMaxSteps) return failRun(r, QStringLiteral("TOO_MANY_STEPS"));
 
         // A post's or a reply's words: its text, or one of its texts at random.
         const auto words = [&]() -> std::optional<QString> {
@@ -533,11 +492,11 @@ namespace synapsys::controller {
                 // A test run has made nothing: its words are shown, nowhere.
                 if (r.dry && target == kDryMade) {
                     const auto shown = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
-                    if (!shown) return fail(QStringLiteral("TEXT_EMPTY"));
-                    note("post", QJsonObject{ {"into", "new"} }, *shown);
+                    if (!shown) return failRun(r, QStringLiteral("TEXT_EMPTY"));
+                    noteRun(r, "post", QJsonObject{ {"into", "new"} }, *shown);
                     return Flow::Go;
                 }
-                if (target == 0 || !ctx_.channels.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
+                if (target == 0 || !ctx_.channels.channelExists(target)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
 
                 // As the saver may write there now. A lock that keeps them out passes, like a time-out. A channel this
                 // reflex made is closed to everyone but its member: there the saver is judged by what they hold
@@ -547,44 +506,44 @@ namespace synapsys::controller {
                                           : channelPermissions(ctx_, r.saver, QString::number(target));
                 if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
                     if (ctx_.roles.lockedOut(r.saver, ctx_.channels.permissionsFrom(target)))
-                        return fail(QStringLiteral("CHANNEL_LOCKED"), where);
+                        return failRun(r, QStringLiteral("CHANNEL_LOCKED"), where);
                     QJsonObject args = where;
                     args["permission"] = permissionKey(SendMessages);
-                    return stopFor(QStringLiteral("SAVER_LOST"), args);
+                    return haltRun(r, QStringLiteral("SAVER_LOST"), args);
                 }
                 if (!step.media.empty() && !hasPermission(perms, AttachFiles)) {
                     QJsonObject args = where;
                     args["permission"] = permissionKey(AttachFiles);
-                    return stopFor(QStringLiteral("SAVER_LOST"), args);
+                    return haltRun(r, QStringLiteral("SAVER_LOST"), args);
                 }
                 // A thread a moderator closed takes no post from a reflex either: this run only.
-                if (!own && threadWriteRefusal(ctx_, target, perms)) return fail(QStringLiteral("CANNOT_POST"), where);
+                if (!own && threadWriteRefusal(ctx_, target, perms)) return failRun(r, QStringLiteral("CANNOT_POST"), where);
 
                 // A card may say everything in its title and fields.
                 const bool look = step.card || !step.buttons.empty() || step.menu;
                 const auto text = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
-                if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
+                if (!text) return failRun(r, QStringLiteral("TEXT_EMPTY"));
                 if (r.dry) {
                     QJsonObject args = where;
                     if (look) args["buttons"] = static_cast<int>(step.buttons.size());
                     if (!step.media.empty()) args["media"] = static_cast<int>(step.media.size());
-                    note("post", args, *text);
+                    noteRun(r, "post", args, *text);
                     return Flow::Go;
                 }
                 if (look ? !postLook(r, step, target, *text, false) : !post(target, *text, false))
-                    return fail(QStringLiteral("POST_FAILED"), where);
+                    return failRun(r, QStringLiteral("POST_FAILED"), where);
                 return Flow::Go;
             }
 
             case rx::StepKind::Reply: {
                 const bool look = step.card || !step.buttons.empty() || step.menu;
                 const auto text = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
-                if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
+                if (!text) return failRun(r, QStringLiteral("TEXT_EMPTY"));
 
                 // Only to them: to each of their sessions, and kept nowhere.
                 if (step.toUser) {
                     if (r.dry) {
-                        note("reply_user", step.media.empty() ? QJsonObject() : QJsonObject{ {"media", static_cast<int>(step.media.size())} }, *text);
+                        noteRun(r, "reply_user", step.media.empty() ? QJsonObject() : QJsonObject{ {"media", static_cast<int>(step.media.size())} }, *text);
                         return Flow::Go;
                     }
 
@@ -594,7 +553,7 @@ namespace synapsys::controller {
                         const quint64 perms = where ? channelPermissions(ctx_, r.saver, QString::number(where))
                                                     : ctx_.roles.serverPermissions(r.saver);
                         if (!hasPermission(perms, AttachFiles))
-                            return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(where)} });
+                            return failRun(r, QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(where)} });
                     }
 
                     // Its pictures only they may fetch: nothing keeps them for an answer that is kept nowhere.
@@ -630,19 +589,19 @@ namespace synapsys::controller {
                 const uint64_t channel = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
                 const quint64 perms = channel ? channelPermissions(ctx_, r.saver, QString::number(channel)) : 0;
                 if (r.dry && channel == 0) {
-                    note("reply_channel", {}, *text);
+                    noteRun(r, "reply_channel", {}, *text);
                     return Flow::Go;
                 }
                 if (channel == 0 || !hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)
                     || (!step.media.empty() && !hasPermission(perms, AttachFiles)) || threadWriteRefusal(ctx_, channel, perms))
-                    return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(channel)} });
+                    return failRun(r, QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(channel)} });
                 if (r.dry) {
                     QJsonObject args{ {"channel", QString::number(channel)} };
                     if (!step.media.empty()) args["media"] = static_cast<int>(step.media.size());
-                    note("reply_channel", args, *text);
+                    noteRun(r, "reply_channel", args, *text);
                     return Flow::Go;
                 }
-                if (look ? !postLook(r, step, channel, *text, true) : !post(channel, *text, true)) return fail(QStringLiteral("POST_FAILED"));
+                if (look ? !postLook(r, step, channel, *text, true) : !post(channel, *text, true)) return failRun(r, QStringLiteral("POST_FAILED"));
                 return Flow::Go;
             }
 
@@ -652,7 +611,7 @@ namespace synapsys::controller {
                 const bool giving = step.kind == rx::StepKind::GiveRole;
                 const uint64_t whom = memberFor(step.target);
                 const QJsonObject args{ {"role", QString::number(step.role)}, {"member", QString::number(whom)} };
-                if (whom == 0) return fail(QStringLiteral("NO_MEMBER"), args);
+                if (whom == 0) return failRun(r, QStringLiteral("NO_MEMBER"), args);
 
                 // Checked and changed as the roles stood at the check: a role that gained permissions in between is
                 // checked again, a few times at most, rather than handed out on the old check.
@@ -667,15 +626,15 @@ namespace synapsys::controller {
                     if (lockedIn != 0) {
                         QJsonObject where = args;
                         where["channel"] = QString::number(lockedIn);
-                        return fail(QStringLiteral("CHANNEL_LOCKED"), where);
+                        return failRun(r, QStringLiteral("CHANNEL_LOCKED"), where);
                     }
                     if (refusal == QLatin1String("ROLE_NOT_FOUND"))
-                        return stopFor(QStringLiteral("ROLE_GONE"), QJsonObject{ {"role", QString::number(step.role)} });
+                        return haltRun(r, QStringLiteral("ROLE_GONE"), QJsonObject{ {"role", QString::number(step.role)} });
                     if (refusal == QLatin1String("FORBIDDEN") || refusal == QLatin1String("CANNOT_GRANT"))
-                        return stopFor(QStringLiteral("SAVER_LOST"), QJsonObject{ {"role", QString::number(step.role)} });
-                    if (!refusal.isEmpty()) return fail(refusal, args);   // above the saver, or one that can't be held: this member
+                        return haltRun(r, QStringLiteral("SAVER_LOST"), QJsonObject{ {"role", QString::number(step.role)} });
+                    if (!refusal.isEmpty()) return failRun(r, refusal, args);   // above the saver, or one that can't be held: this member
                     if (r.dry) {
-                        note(giving ? "give_role" : "take_role", args);
+                        noteRun(r, giving ? "give_role" : "take_role", args);
                         return Flow::Go;
                     }
                     // Held before this step: a timed give must not take back what was theirs already (by hand, or
@@ -686,12 +645,12 @@ namespace synapsys::controller {
                         return Flow::Go;
 
                     const auto by = members.authorize(services::Actor::user(r.saver), whom, services::MemberActions::Rank::NotOnSelf);
-                    if (!by) return fail(QStringLiteral("INSUFFICIENT_RANK"), args);
+                    if (!by) return failRun(r, QStringLiteral("INSUFFICIENT_RANK"), args);
 
                     // Told to them now, or once after a pick that changes several.
                     result = members.changeRole(*by, whom, step.role, giving, checkedAt, r.reflexJson, r.syncLater ? &r.rolesChanged : nullptr);
                 }
-                if (!result.isEmpty()) return fail(result, args);
+                if (!result.isEmpty()) return failRun(r, result, args);
 
                 // Given for a while: taken back when the time is up, restarts or not.
                 if (giving && step.seconds > 0) {
@@ -705,7 +664,7 @@ namespace synapsys::controller {
 
             case rx::StepKind::If: {
                 const bool held = holds(step.condition, r);
-                note("if", QJsonObject{ {"holds", held} });
+                noteRun(r, "if", QJsonObject{ {"holds", held} });
                 r.position.append(held ? 0 : 1);
                 const Flow flow = runList(held ? step.then : step.otherwise, r, depth + 1, {});
                 r.position.removeLast();
@@ -717,11 +676,11 @@ namespace synapsys::controller {
                 qint64 seconds = step.seconds;
                 if (!step.option.isEmpty()) {
                     const auto given = r.event.options.value(QStringLiteral("option.") + step.option).number;
-                    if (!given || *given <= 0) return fail(QStringLiteral("WAIT_OPTION"), QJsonObject{ {"option", step.option} });
+                    if (!given || *given <= 0) return failRun(r, QStringLiteral("WAIT_OPTION"), QJsonObject{ {"option", step.option} });
                     seconds = std::clamp<qint64>(*given * step.unit, rx::kMinWaitSeconds, rx::kMaxWaitSeconds);
                 }
                 if (r.dry) {
-                    note("wait", QJsonObject{ {"seconds", static_cast<double>(seconds)} });
+                    noteRun(r, "wait", QJsonObject{ {"seconds", static_cast<double>(seconds)} });
                     return Flow::Go;
                 }
 
@@ -739,7 +698,7 @@ namespace synapsys::controller {
                     }
                     if (waitingHere >= rx::kMaxWaitingRuns || theirs >= kMaxWaitingPerPerson) {
                         lock.unlock();
-                        return fail(QStringLiteral("TOO_MANY_WAITING"));
+                        return failRun(r, QStringLiteral("TOO_MANY_WAITING"));
                     }
                     waiting_.insert(r.runId, Waiting{ r.id, r.dueMs, person, false });
                 }
@@ -759,10 +718,10 @@ namespace synapsys::controller {
             case rx::StepKind::ChangeValue:
             case rx::StepKind::AddLine: {
                 const auto saved = values_.byKey(step.value);
-                if (!saved) return fail(QStringLiteral("VALUE_GONE"), QJsonObject{ {"value", step.value} });
+                if (!saved) return failRun(r, QStringLiteral("VALUE_GONE"), QJsonObject{ {"value", step.value} });
                 const uint64_t member = saved->value.perMember ? memberFor(step.target) : 0;
                 QJsonObject args{ {"value", step.value}, {"member", QString::number(member)} };
-                if (saved->value.perMember && member == 0) return fail(QStringLiteral("NO_MEMBER"), args);
+                if (saved->value.perMember && member == 0) return failRun(r, QStringLiteral("NO_MEMBER"), args);
                 const QPair<uint64_t, uint64_t> where{ saved->id, member };
 
                 if (step.kind == rx::StepKind::ChangeValue) {
@@ -777,23 +736,23 @@ namespace synapsys::controller {
                     }
                     args["from"] = static_cast<double>(from);
                     args["to"] = static_cast<double>(to);
-                    note("change_value", args);
+                    noteRun(r, "change_value", args);
                     return Flow::Go;
                 }
 
                 // A line, in one line, at most as long as a line may be.
                 // Kept as its words: it is made safe each time it is shown.
                 const auto line = renderFor(step.text, r, false, true);
-                if (!line) return fail(QStringLiteral("TEXT_EMPTY"));
+                if (!line) return failRun(r, QStringLiteral("TEXT_EMPTY"));
                 const QString kept = line->simplified().left(rx::kMaxLineLength);
                 if (r.dry) {
                     if (!r.overlay.contains(where)) r.overlay[where].lines = values_.lines(saved->id, member);
                     r.overlay[where].lines.append(kept);
-                    note("add_line", args, kept);
+                    noteRun(r, "add_line", args, kept);
                     return Flow::Go;
                 }
                 if (const QString refusal = values_.addLine(saved->id, member, kept, r.id, 0, nowMs()); !refusal.isEmpty())
-                    return fail(refusal, args);
+                    return failRun(r, refusal, args);
                 return Flow::Go;
             }
 
@@ -801,21 +760,21 @@ namespace synapsys::controller {
                 // The time-out, as the saver could give it: the permission, a member below them, never an administrator.
                 const uint64_t whom = memberFor(step.target);
                 const QJsonObject args{ {"member", QString::number(whom)}, {"seconds", step.seconds} };
-                if (whom == 0) return fail(QStringLiteral("NO_MEMBER"), args);
+                if (whom == 0) return failRun(r, QStringLiteral("NO_MEMBER"), args);
                 if (!hasPermission(ctx_.roles.serverPermissions(r.saver), TimeoutMembers))
-                    return stopFor(QStringLiteral("SAVER_LOST"), QJsonObject{ {"permission", permissionKey(TimeoutMembers)} });
+                    return haltRun(r, QStringLiteral("SAVER_LOST"), QJsonObject{ {"permission", permissionKey(TimeoutMembers)} });
                 if (ctx_.roles.isOwner(whom) || hasPermission(ctx_.roles.serverPermissions(whom), Administrator))
-                    return fail(QStringLiteral("CANNOT_TIME_OUT_ADMIN"), args);
-                if (whom == r.saver || !ctx_.roles.canTarget(r.saver, whom)) return fail(QStringLiteral("INSUFFICIENT_RANK"), args);
+                    return failRun(r, QStringLiteral("CANNOT_TIME_OUT_ADMIN"), args);
+                if (whom == r.saver || !ctx_.roles.canTarget(r.saver, whom)) return failRun(r, QStringLiteral("INSUFFICIENT_RANK"), args);
                 if (r.dry) {
-                    note("timeout", args);
+                    noteRun(r, "timeout", args);
                     return Flow::Go;
                 }
 
                 // A longer one that stands is kept, as the lock step keeps its own: this one would only cut it short.
                 const qint64 until = nowMs() + static_cast<qint64>(step.seconds) * 1000;
                 if (ctx_.roles.timedOutUntil(whom) > until) return Flow::Go;
-                if (const QString result = ctx_.roles.setTimeout(whom, until, r.saver); !result.isEmpty()) return fail(result, args);
+                if (const QString result = ctx_.roles.setTimeout(whom, until, r.saver); !result.isEmpty()) return failRun(r, result, args);
                 scheduleTimeoutEnd(ctx_, whom, until);
                 recordAudit(ctx_, r.saver, AuditAction::MemberTimeout, AuditTarget::User, whom,
                             QJsonObject{ {"until", QString::number(until)}, {"seconds", step.seconds}, {"reflex", r.reflexJson} });

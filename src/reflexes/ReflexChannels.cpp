@@ -45,12 +45,6 @@ namespace synapsys::controller {
         /** @brief How often channels due or quiet are looked at. */
         constexpr qint64 kSweepMs = 60 * 1000;
 
-        QJsonArray pathOf(const QVector<int>& position) {
-            QJsonArray out;
-            for (int i : position) out.append(i);
-            return out;
-        }
-
         /**
          * @return Words as a channel's name: lower case letters and digits joined by single dashes, never longer than
          *         kBuiltNameLength. A mention, a space or any mark that is not a letter or a digit never survives it.
@@ -128,12 +122,7 @@ namespace synapsys::controller {
         // Stopped, not failed: a member asking too often, or asking while it is off, must never pause the reflex.
         const uint64_t member = subjectOf(step.target, r.event);
         const auto refuse = [&](const QString& reason, const QJsonObject& args = {}) {
-            r.failReason = reason;
-            r.failArgs = args;
-            r.failStep = pathOf(r.position);
-            QJsonObject shown = args;
-            shown["reason"] = reason;
-            noteRun(r, "refused", shown, QString(), false);
+            markEnd(r, reason, args, "refused");
 
             // Said to them alone, and kept nowhere; the app words it by its code.
             if (member != 0 && !r.dry) {

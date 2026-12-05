@@ -16,8 +16,13 @@
 #include <QDebug>
 #include <QRunnable>
 #include <QThreadPool>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+
+#include <algorithm>
+#include <deque>
+#include <iterator>
 
 namespace synapsys::controller::reflexes::detail {
 
@@ -94,5 +99,31 @@ namespace synapsys::controller::reflexes::detail {
     /** @return The id an entry of a saved value is kept under: the value's and the member's, mixed. */
     inline uint64_t entryRowId(uint64_t value, uint64_t member) {
         return value ^ (member * 0x9E3779B97F4A7C15ULL) ^ 0x5bd1e995ULL;
+    }
+
+    /** @return A run's position as the path kept with it: the index in each list, and each If's branch. */
+    inline QJsonArray pathOf(const QVector<int>& position) {
+        QJsonArray out;
+        for (int i : position) out.append(i);
+        return out;
+    }
+
+    /** @return Seconds until the oldest of @p limit times leaves a window of @p windowMs, those out of it dropped first; 0 while there is room. */
+    inline int windowWait(std::deque<qint64>& times, qint64 now, qint64 windowMs, int limit) {
+        while (!times.empty() && now - times.front() >= windowMs) times.pop_front();
+        return static_cast<int>(times.size()) >= limit ? static_cast<int>((windowMs - (now - times.front()) + 999) / 1000) : 0;
+    }
+
+    /** @return Whether a window's times all left it, so it holds nothing back. */
+    inline bool windowIdle(const std::deque<qint64>& times, qint64 now, qint64 windowMs) {
+        return times.empty() || now - times.back() >= windowMs;
+    }
+
+    /** @brief Erases the entries @p stale names, looked through only once @p map has doubled since (and passed @p floor). */
+    template <typename Map, typename Stale>
+    void forgetStale(Map& map, int& kept, int floor, Stale stale) {
+        if (map.size() <= std::max(floor, 2 * kept)) return;
+        for (auto it = map.begin(); it != map.end();) it = stale(*it) ? map.erase(it) : std::next(it);
+        kept = static_cast<int>(map.size());
     }
 }
