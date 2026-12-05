@@ -3,6 +3,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Role.h"
+#include "src/rules/BoundedJson.h"
 #include "src/shared/SecureProtocol.h"
 
 #include <QHash>
@@ -19,22 +20,15 @@ namespace {
     constexpr int kMaxRefLength = 64;
 
     /**
-     * @brief An id as the protocol sends ids: decimal text.
+     * @brief An id as the protocol sends ids (json::idFrom).
      * @param value The field; missing, null or empty for none.
      * @param ok Set to false when it is there but not an id.
      * @return The id, or 0 for none.
      */
     uint64_t optionalId(const QJsonValue& value, bool& ok) {
-        ok = true;
-        if (value.isUndefined() || value.isNull()) return 0;
-        if (!value.isString()) { ok = false; return 0; }
-        const QString text = value.toString();
-        if (text.isEmpty()) return 0;
-        if (text.size() > 20) { ok = false; return 0; }
-        for (const QChar c : text)
-            if (c < u'0' || c > u'9') { ok = false; return 0; }
-        const uint64_t id = text.toULongLong(&ok);
-        return ok ? id : 0;
+        const uint64_t id = json::idFrom(value);
+        ok = id != 0 || value.isUndefined() || value.isNull() || (value.isString() && value.toString().isEmpty());
+        return id;
     }
 
     /** @brief The names of every channel and category there is, from one read of the tree. */

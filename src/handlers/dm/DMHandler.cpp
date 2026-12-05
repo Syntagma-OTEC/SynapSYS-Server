@@ -102,20 +102,6 @@ namespace {
         return payload;
     }
 
-    /** @brief A decimal id above zero, as a string of digits and nothing else. */
-    std::optional<quint64> ackedIdIn(const QJsonValue& value) {
-        if (!value.isString()) return std::nullopt;
-
-        const QString text = value.toString();
-        if (text.isEmpty() || text.size() > 19) return std::nullopt;
-        for (const QChar c : text)
-            if (c < QLatin1Char('0') || c > QLatin1Char('9')) return std::nullopt;
-
-        const quint64 id = text.toULongLong();
-        if (id == 0) return std::nullopt;
-        return id;
-    }
-
     /** @brief The control kinds a mailbox holds, and the magic each goes out as; 0 for one this server no longer queues. */
     quint32 controlMagic(const QString& kind) {
         if (kind == QLatin1String("REQUEST")) return MAGIC_DM_REQUEST;
@@ -273,12 +259,12 @@ namespace {
         return !s.isEmpty() && s.size() <= 20 && s.toLongLong(&ok) > 0 && ok;
     }
 
-    using synapsys::json::accountIn;
+    using synapsys::json::idFrom;
 
     /** @brief The account and device a DM control is for; false for a malformed body, which is dropped unanswered. */
     bool controlTarget(const ClientRequest& r, uint64_t& toUserId, QString& toDeviceId) {
         if (!r.wellFormed) return false;
-        toUserId = accountIn(r.body["toUserId"]);
+        toUserId = idFrom(r.body["toUserId"]);
         toDeviceId = r.body["toDeviceId"].toString();
         return toUserId != 0 && devices::isDeviceId(toDeviceId);
     }
@@ -481,10 +467,9 @@ void DMHandler::handleDmIdentityRequest(ClientRequest& r) {
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    QString userIdStr = r.body["userId"].toString().trimmed();
-    bool ok = false;
-    uint64_t targetUserId = userIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
+    const uint64_t targetUserId = idFrom(r.body["userId"]);
+    if (targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
+    const QString userIdStr = QString::number(targetUserId);
 
     auto identity = ctx.userDatabase.getDmIdentityKeys(targetUserId);
     if (!identity.found) return r.fail(ErrorCode::NoDmIdentity);
@@ -503,7 +488,7 @@ void DMHandler::handlePrekeyBundleRequest(ClientRequest& r) {
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
-    const uint64_t targetUserId = accountIn(r.body["userId"]);
+    const uint64_t targetUserId = idFrom(r.body["userId"]);
     if (targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
     const QString userIdStr = QString::number(targetUserId);
     r.echo("userId", userIdStr);
@@ -548,7 +533,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
     if (!r.loggedIn()) return;
 
     const QJsonObject& obj = r.body;
-    const uint64_t toUserId = accountIn(obj["toUserId"]);
+    const uint64_t toUserId = idFrom(obj["toUserId"]);
     const QString toUserIdStr = QString::number(toUserId);
     const QString messageId = obj["messageId"].toString().trimmed();
 
@@ -830,8 +815,8 @@ void DMHandler::handleDmMailboxAck(ClientRequest& r) {
     // Either key may be missing; one that is there has to be a good id, or
     // the whole frame is dropped.
     std::optional<quint64> messages, controls;
-    if (obj.contains("messages") && !(messages = ackedIdIn(obj.value("messages")))) return;
-    if (obj.contains("controls") && !(controls = ackedIdIn(obj.value("controls")))) return;
+    if (obj.contains("messages") && !(messages = json::userIdIn(obj.value("messages")))) return;
+    if (obj.contains("controls") && !(controls = json::userIdIn(obj.value("controls")))) return;
     if (!messages && !controls) return;
 
     // An id only goes up: a lower one is a late copy of what was acknowledged.
@@ -1036,7 +1021,7 @@ void DMHandler::handleDmSessionEnd(ClientRequest& r) {
     if (!r.wellFormed) return;
     const QJsonObject& obj = r.body;
 
-    const uint64_t toUserId = accountIn(obj["toUserId"]);
+    const uint64_t toUserId = idFrom(obj["toUserId"]);
     if (toUserId == 0) return;
 
     const uint64_t fromUserId = r.userId;
@@ -1065,10 +1050,8 @@ void DMHandler::handleBlockSet(ClientRequest& r) {
     if (!r.loggedIn()) return;
     if (!r.wellFormed || !r.body["blocked"].isBool()) return r.fail(ErrorCode::InvalidJson);
 
-    const QString userIdStr = r.body["userId"].toString().trimmed();
-    bool ok = false;
-    const uint64_t who = userIdStr.size() <= 20 ? userIdStr.toULongLong(&ok) : 0;
-    if (!ok || who == 0) return r.fail(ErrorCode::InvalidUserId);
+    const uint64_t who = idFrom(r.body["userId"]);
+    if (who == 0) return r.fail(ErrorCode::InvalidUserId);
 
     const QString whoStr = QString::number(who);
     r.echo("userId", whoStr);

@@ -367,7 +367,7 @@ void ReflexHandler::handleEvents(ClientRequest& r) {
         for (size_t i = 0; i < found.size() && i < static_cast<size_t>(reflex::kMaxEventChoices); ++i) listed.append(brief(found[i]));
         answer["more"] = found.size() > static_cast<size_t>(reflex::kMaxEventChoices);
     } else {
-        const auto wanted = reflex::detail::idsOf(ids, reflex::kMaxPickedEvents);
+        const auto wanted = json::idListIn(ids, reflex::kMaxPickedEvents);
         if (!wanted) return r.fail(ErrorCode::InvalidFormat);
 
         // Each is read once; one from another calendar is told no more than one that is gone.

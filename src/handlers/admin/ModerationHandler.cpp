@@ -38,9 +38,8 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
     // Each of these ends in a roster rebuild for everyone.
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    bool ok = false;
-    uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
+    const uint64_t targetUserId = json::idFrom(targetUserIdStr);
+    if (targetUserId == 0) return r.fail(ErrorCode::InvalidUserId);
 
     if (targetUserId == actorId && isSelfLockoutAction(action)) return r.fail(ErrorCode::CannotTargetSelf);
 

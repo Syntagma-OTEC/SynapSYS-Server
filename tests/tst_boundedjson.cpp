@@ -10,7 +10,6 @@
 #include <map>
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/model/Reflex.h"
 #include "src/plexus/link/PlexusWire.h"
 #include "src/model/Media.h"
 #include "src/rules/BoundedJson.h"
@@ -25,7 +24,6 @@ namespace plexus = synapsys::services::plexus;
 namespace plexusdm = synapsys::services::plexusdm;
 namespace plexushub = synapsys::services::plexushub;
 namespace plexuscall = synapsys::services::plexuscall;
-namespace reflex = synapsys::model::reflex::detail;
 namespace json = synapsys::json;
 using synapsys::model::media::kMaxAlbumItems;
 
@@ -61,13 +59,10 @@ const std::map<QString, Value> kValues = {
     { "wholeNumber@PlexusWire", [](const QJsonValue& v) { return O(plexus::wholeNumber(v, -5, 100)); } },
     { "intIn@Reflex", [](const QJsonValue& v) { return O(json::wholeNumber(v, -5, 100)); } },
     { "idFrom@handlers", [](const QJsonValue& v) { return U(json::idFrom(v)); } },
-    { "accountIn@handlers", [](const QJsonValue& v) { return U(json::accountIn(v)); } },
     { "intIn@CallHandler", [](const QJsonValue& v) { return O(json::intIn(v, -5, 100)); } },
     { "wholeNumber@ChatHandler", [](const QJsonValue& v) { const auto n = json::intIn(v, -5, 100); return n ? QString::number(*n) : QStringLiteral("false"); } },
     { "idsFrom@ThreadHandler", [](const QJsonValue& v) { return L(json::idListIn(v, 3)); } },
     { "idsFrom@MediaHandler", [](const QJsonValue& v) { const auto ids = json::idListIn(v, kMaxAlbumItems); return ids ? L(ids) : QStringLiteral("false"); } },
-    { "idOf@Reflex", [](const QJsonValue& v) { return U(reflex::idOf(v)); } },
-    { "idsOf@Reflex", [](const QJsonValue& v) { return L(reflex::idsOf(v, 3)); } },
     { "exactBase64@PlexusWire", [](const QJsonValue& v) { return B(plexus::exactBase64(v, 32)); } },
 };
 

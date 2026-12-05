@@ -38,7 +38,7 @@ namespace {
         return out;
     }
 
-    using synapsys::json::accountIn;
+    using synapsys::json::idFrom;
 }
 
 bool DeviceHandler::handleHello(ClientRequest& r) {
@@ -305,7 +305,7 @@ void DeviceHandler::handleFetch(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
     const uint64_t userId = r.userId;
-    const uint64_t target = accountIn(r.body.value("userId"));
+    const uint64_t target = idFrom(r.body.value("userId"));
 
     // Every refusal names the account asked about (empty when that did not
     // parse), so the asker knows which of its fetches came to nothing.

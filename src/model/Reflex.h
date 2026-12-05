@@ -971,30 +971,9 @@ namespace synapsys::model::reflex {
             return true;
         }
 
-        /** @return A positive id written as a decimal string, or 0. */
-        inline quint64 idOf(const QJsonValue& v) {
-            if (!v.isString()) return 0;
-            static const QRegularExpression digits(QStringLiteral("\\A[0-9]{1,20}\\z"));
-            const QString s = v.toString();
-            if (!digits.match(s).hasMatch()) return 0;
-            bool ok = false;
-            const quint64 id = s.toULongLong(&ok);
-            return ok ? id : 0;
-        }
-
+        using synapsys::json::idFrom;
+        using synapsys::json::idListIn;
         using synapsys::json::wholeNumber;
-
-        /** @return A list of ids, each once, at most @p max; nullopt when it is not one. */
-        inline std::optional<QVector<quint64>> idsOf(const QJsonValue& v, int max) {
-            if (!v.isArray() || v.toArray().size() > max) return std::nullopt;
-            QVector<quint64> out;
-            for (const QJsonValue& e : v.toArray()) {
-                const quint64 id = idOf(e);
-                if (id == 0) return std::nullopt;
-                if (!out.contains(id)) out.append(id);
-            }
-            return out;
-        }
 
         /** @brief Where parse() is, and what it has found wrong. */
         struct Reader {
@@ -1077,7 +1056,7 @@ namespace synapsys::model::reflex {
                     if (!onlyKeys(o, { "kind", "subject", "role" })) return r.refuse("UNKNOWN_FIELD", at);
                     c.subject = o["subject"].toString(QStringLiteral("member"));
                     if (!r.isSubject(c.subject, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".subject"));
-                    c.role = idOf(o["role"]);
+                    c.role = idFrom(o["role"]);
                     if (c.role == 0) return r.refuse("INVALID_ROLE", at + QStringLiteral(".role"));
                     return true;
 
@@ -1098,7 +1077,7 @@ namespace synapsys::model::reflex {
                     if (!onlyKeys(o, { "kind", "channels" })) return r.refuse("UNKNOWN_FIELD", at);
                     // Only what happened in a channel: a command, a message action, a message, a reaction.
                     if (!r.place(d)) return r.refuse("INVALID_CONDITION", at + QStringLiteral(".kind"));
-                    const auto channels = idsOf(o["channels"], kMaxListed);
+                    const auto channels = idListIn(o["channels"], kMaxListed);
                     if (!channels || channels->isEmpty()) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
                     c.channels = *channels;
                     return true;
@@ -1179,7 +1158,7 @@ namespace synapsys::model::reflex {
                 if (button.style != QLatin1String("primary") && button.style != QLatin1String("secondary")
                     && button.style != QLatin1String("danger"))
                     return r.refuse("INVALID_BUTTON", here + QStringLiteral(".style"));
-                const auto roles = b.contains("roles") ? idsOf(b["roles"], kMaxListed) : QVector<quint64>();
+                const auto roles = b.contains("roles") ? idListIn(b["roles"], kMaxListed) : QVector<quint64>();
                 if (!roles) return r.refuse("INVALID_ROLE", here + QStringLiteral(".roles"));
                 button.roles = *roles;
                 if (b.contains("again") && !b["again"].isBool()) return r.refuse("INVALID_BUTTON", here + QStringLiteral(".again"));
@@ -1211,10 +1190,10 @@ namespace synapsys::model::reflex {
             if (m.contains("multiple") && !m["multiple"].isBool()) return r.refuse("INVALID_MENU", at + QStringLiteral(".multiple"));
             menu.multiple = m["multiple"].toBool();
 
-            const auto roles = idsOf(m["roles"], kMaxMenuRoles);
+            const auto roles = idListIn(m["roles"], kMaxMenuRoles);
             if (!roles || roles->isEmpty() || roles->contains(kEveryoneRoleId)) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
             menu.roles = *roles;
-            const auto who = m.contains("who") ? idsOf(m["who"], kMaxListed) : QVector<quint64>();
+            const auto who = m.contains("who") ? idListIn(m["who"], kMaxListed) : QVector<quint64>();
             if (!who) return r.refuse("INVALID_ROLE", at + QStringLiteral(".who"));
             menu.who = *who;
             step.menu = menu;
@@ -1456,7 +1435,7 @@ namespace synapsys::model::reflex {
                     if (!seconds || !model::isSlowModeChoice(static_cast<int>(*seconds)))
                         return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                     step.seconds = static_cast<int>(*seconds);
-                    const auto channels = s.contains("channels") ? idsOf(s["channels"], kMaxListed) : QVector<quint64>();
+                    const auto channels = s.contains("channels") ? idListIn(s["channels"], kMaxListed) : QVector<quint64>();
                     if (!channels) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
                     step.channels = *channels;
                     // Off is off; on lasts a while and then goes back to what it was.
@@ -1473,7 +1452,7 @@ namespace synapsys::model::reflex {
                     if (s.contains("into")) {
                         if (s.contains("channels") || !readPlace(s["into"], d, step, r, at)) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".into"));
                     } else {
-                        const auto channels = idsOf(s["channels"], kMaxListed);
+                        const auto channels = idListIn(s["channels"], kMaxListed);
                         if (!channels || channels->isEmpty()) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
                         step.channels = *channels;
                     }
@@ -1481,7 +1460,7 @@ namespace synapsys::model::reflex {
                         if (s.contains("minutes") || s.contains("roles")) return r.refuse("UNKNOWN_FIELD", at);
                         return true;
                     }
-                    const auto roles = s.contains("roles") ? idsOf(s["roles"], model::kLockMaxExempt) : QVector<quint64>();
+                    const auto roles = s.contains("roles") ? idListIn(s["roles"], model::kLockMaxExempt) : QVector<quint64>();
                     if (!roles) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
                     step.roles = *roles;
                     return readMinutes(s, step, step.place.isEmpty() ? kMinModerationMinutes : 0, kMaxModerationMinutes, r, at);
@@ -1512,7 +1491,7 @@ namespace synapsys::model::reflex {
                 case StepKind::CreateThread: {
                     // On the message it is about, or new in a channel.
                     if (!onlyKeys(s, { "kind", "channel", "title", "text", "private", "roles", "member" })) return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = s.contains("channel") ? idOf(s["channel"]) : 0;
+                    step.channel = s.contains("channel") ? idFrom(s["channel"]) : 0;
                     if (s.contains("channel") ? step.channel == 0 : !hasMessage(d.trigger))
                         return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, kMaxThreadName, false, d, r, at + QStringLiteral(".title"))) return false;
@@ -1526,7 +1505,7 @@ namespace synapsys::model::reflex {
                         if (s.contains("roles") || s.contains("member")) return r.refuse("UNKNOWN_FIELD", at);
                         return true;
                     }
-                    const auto roles = s.contains("roles") ? idsOf(s["roles"], model::kMaxPrivateThreadRoles) : QVector<quint64>();
+                    const auto roles = s.contains("roles") ? idListIn(s["roles"], model::kMaxPrivateThreadRoles) : QVector<quint64>();
                     if (!roles || roles->contains(model::kEveryoneRoleId)) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
                     step.roles = *roles;
                     if (s.contains("member") && !s["member"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".member"));
@@ -1537,7 +1516,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::CreatePoll: {
                     if (!onlyKeys(s, { "kind", "channel", "title", "choices", "multiple", "closesIn" })) return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = idOf(s["channel"]);
+                    step.channel = idFrom(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, cards::kMaxQuestionChars, false, d, r, at + QStringLiteral(".title"))) return false;
                     const QJsonArray choices = s["choices"].toArray();
@@ -1560,7 +1539,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::CreateEvent: {
                     if (!onlyKeys(s, { "kind", "channel", "title", "minutes", "duration" })) return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = idOf(s["channel"]);
+                    step.channel = idFrom(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, 150, false, d, r, at + QStringLiteral(".title"))) return false;
                     if (!readMinutes(s, step, 0, kMaxEventStartMinutes, r, at)) return false;
@@ -1572,13 +1551,13 @@ namespace synapsys::model::reflex {
 
                 case StepKind::CreateListItem:
                     if (!onlyKeys(s, { "kind", "channel", "title" })) return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = idOf(s["channel"]);
+                    step.channel = idFrom(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     return readTemplate(s["title"], step.title, 200, false, d, r, at + QStringLiteral(".title"));
 
                 case StepKind::CreateForumPost:
                     if (!onlyKeys(s, { "kind", "channel", "title", "text" })) return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = idOf(s["channel"]);
+                    step.channel = idFrom(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, kMaxThreadName, false, d, r, at + QStringLiteral(".title"))) return false;
                     return readTemplate(s["text"], step.text, kMaxTextLength, false, d, r, at + QStringLiteral(".text"));
@@ -1590,7 +1569,7 @@ namespace synapsys::model::reflex {
                     // For someone: the member it is about, or whoever pressed. Where it goes and what kind are fixed here,
                     // never taken from anything a member typed.
                     if (!r.user(d)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
-                    step.channel = idOf(s["category"]);
+                    step.channel = idFrom(s["category"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".category"));
                     const auto kind = channelTypeFromKey(s["type"].toString());
                     if (!kind || *kind == ChannelType::Rules) return r.refuse("INVALID_STEP", at + QStringLiteral(".type"));
@@ -1598,7 +1577,7 @@ namespace synapsys::model::reflex {
                     step.target = s["target"].toString(r.inButton ? QStringLiteral("user") : QStringLiteral("member"));
                     if (!r.isSubject(step.target, d) || step.target.startsWith(QLatin1String("option.")))
                         return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
-                    const auto roles = s.contains("roles") ? idsOf(s["roles"], kMaxChannelRoles) : QVector<quint64>();
+                    const auto roles = s.contains("roles") ? idListIn(s["roles"], kMaxChannelRoles) : QVector<quint64>();
                     if (!roles) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
                     step.roles = *roles;
                     const auto each = wholeNumber(s.contains("perMember") ? s["perMember"] : QJsonValue(1), 1, kMaxOpenPerMember);
@@ -1661,7 +1640,7 @@ namespace synapsys::model::reflex {
                     if (s.contains("into")) {
                         if (s.contains("channel") || !readPlace(s["into"], d, step, r, at)) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".into"));
                     } else {
-                        step.channel = idOf(s["channel"]);
+                        step.channel = idFrom(s["channel"]);
                         if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     }
                     return readLook(s, d, step, r, at, depth);
@@ -1688,7 +1667,7 @@ namespace synapsys::model::reflex {
                     const bool give = step.kind == StepKind::GiveRole;
                     if (!onlyKeys(s, give ? QStringList{ "kind", "role", "seconds", "target" } : QStringList{ "kind", "role", "target" }))
                         return r.refuse("UNKNOWN_FIELD", at);
-                    step.role = idOf(s["role"]);
+                    step.role = idFrom(s["role"]);
                     if (step.role == 0) return r.refuse("INVALID_ROLE", at + QStringLiteral(".role"));
                     step.target = s["target"].toString(QStringLiteral("member"));
                     if (!r.isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
@@ -1968,7 +1947,7 @@ namespace synapsys::model::reflex {
             case Trigger::RoleGiven:
             case Trigger::RoleTaken:
                 if (!onlyKeys(t, { "kind", "role", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
-                d.triggerRole = idOf(t["role"]);
+                d.triggerRole = idFrom(t["role"]);
                 if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
                 break;
 
@@ -1977,10 +1956,10 @@ namespace synapsys::model::reflex {
                 // In a Roles channel, by the member themselves: one role or any, in some Roles channels or any.
                 if (!onlyKeys(t, { "kind", "role", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
                 if (t.contains("role")) {
-                    d.triggerRole = idOf(t["role"]);
+                    d.triggerRole = idFrom(t["role"]);
                     if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
                 }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
                 break;
@@ -1989,7 +1968,7 @@ namespace synapsys::model::reflex {
             case Trigger::PostPublished: {
                 // A post that waited, gone out: in some announcement channels or any.
                 if (!onlyKeys(t, { "kind", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
                 break;
@@ -2004,7 +1983,7 @@ namespace synapsys::model::reflex {
                     r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
                     return fail();
                 }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
                 if (moved && t.contains("column")) {
@@ -2081,7 +2060,7 @@ namespace synapsys::model::reflex {
                     r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
                     return fail();
                 }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
 
@@ -2114,7 +2093,7 @@ namespace synapsys::model::reflex {
                     r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
                     return fail();
                 }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
 
@@ -2143,7 +2122,7 @@ namespace synapsys::model::reflex {
                                        : d.trigger == Trigger::Mentions ? QStringList{ "kind", "count", "channels", "cooldown" }
                                                                         : QStringList{ "kind", "seconds", "channels", "cooldown" };
                 if (!onlyKeys(t, keys)) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
 
@@ -2186,12 +2165,12 @@ namespace synapsys::model::reflex {
             case Trigger::EventSoon: {
                 // Before an event in a calendar starts: no cooldown, each occurrence once.
                 if (!onlyKeys(t, { "kind", "channels", "minutes", "events" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
 
                 // Events by id, each once; whether they exist is for the calendar to say when one is due.
-                const auto picked = t.contains("events") ? idsOf(t["events"], kMaxPickedEvents) : QVector<quint64>();
+                const auto picked = t.contains("events") ? idListIn(t["events"], kMaxPickedEvents) : QVector<quint64>();
                 if (!picked) { r.refuse("INVALID_EVENT", QStringLiteral("trigger.events")); return fail(); }
                 d.eventIds = *picked;
 
@@ -2233,7 +2212,7 @@ namespace synapsys::model::reflex {
                     }
                 }
 
-                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                const auto channels = t.contains("channels") ? idListIn(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
                 [[fallthrough]];
@@ -2264,7 +2243,7 @@ namespace synapsys::model::reflex {
                 }
 
                 // Who may use it: one role at least, @everyone for anyone.
-                const auto roles = idsOf(t["roles"], kMaxListed);
+                const auto roles = idListIn(t["roles"], kMaxListed);
                 if (!roles || roles->isEmpty()) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.roles")); return fail(); }
                 d.roles = *roles;
                 break;

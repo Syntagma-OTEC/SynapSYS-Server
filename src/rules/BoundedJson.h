@@ -52,14 +52,6 @@ namespace synapsys::json {
         return ids;
     }
 
-    /** @brief An account id of up to 20 digits, spaces around it ignored; 0 for anything else. */
-    inline uint64_t accountIn(const QJsonValue& v) {
-        const QString s = v.toString().trimmed();
-        bool ok = false;
-        const uint64_t id = s.size() <= 20 ? s.toULongLong(&ok) : 0;
-        return ok ? id : 0;
-    }
-
     /** @brief A whole number in [low, high], as JSON has numbers; nothing for anything else. */
     inline std::optional<qint64> wholeNumber(const QJsonValue& v, qint64 low, qint64 high) {
         if (!v.isDouble()) return std::nullopt;

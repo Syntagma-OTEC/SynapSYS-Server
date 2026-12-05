@@ -34,18 +34,6 @@ namespace {
             && type != QLatin1String("sync_permissions") && type != QLatin1String("detach_permissions");
     }
 
-    /** @brief A real id as the protocol sends ids: decimal text, not zero. @return false for anything else. */
-    bool positiveId(const QJsonValue& value, uint64_t& id) {
-        if (!value.isString()) return false;
-        const QString text = value.toString();
-        if (text.isEmpty() || text.size() > 20) return false;
-        for (const QChar c : text)
-            if (c < u'0' || c > u'9') return false;
-        bool ok = false;
-        id = text.toULongLong(&ok);
-        return ok && id != 0;
-    }
-
     /** @brief Whether a string is a client id as the client makes them for items not created yet. */
     bool isClientId(const QJsonValue& value) {
         static const QRegularExpression shape(QStringLiteral("\\Atemp-[A-Za-z0-9_-]{1,59}\\z"));
@@ -71,8 +59,8 @@ namespace {
             const bool hasClient = op.contains("client_id");
             if (hasId == hasClient) return false;
             if (hasId) {
-                uint64_t id = 0;
-                if (!positiveId(op["id"], id)) return false;
+                const uint64_t id = json::idFrom(op["id"]);
+                if (id == 0) return false;
                 out["id"] = QString::number(id);
                 return true;
             }
@@ -106,9 +94,9 @@ namespace {
             }
 
             const QJsonValue cat = op["category_id"];
-            uint64_t catId = 0;
+            const uint64_t catId = json::idFrom(cat);
             if (isClientId(cat) && made.categories.contains(cat.toString())) out["category_id"] = cat.toString();
-            else if (positiveId(cat, catId)) out["category_id"] = QString::number(catId);
+            else if (catId != 0) out["category_id"] = QString::number(catId);
             else return invalid;
             if (!name() || !fresh(made.channels)) return invalid;
         } else if (type == QLatin1String("update_category") || type == QLatin1String("update_channel")) {
@@ -125,8 +113,8 @@ namespace {
             // About a role or about a member: one of them, never both.
             if (op.contains("roleId") == op.contains("userId")) return invalid;
             const char* subject = op.contains("userId") ? "userId" : "roleId";
-            uint64_t subjectId = 0;
-            if (!positiveId(op[subject], subjectId)) return invalid;
+            const uint64_t subjectId = json::idFrom(op[subject]);
+            if (subjectId == 0) return invalid;
             out[subject] = QString::number(subjectId);
 
             if (!target(kind == QLatin1String("category") ? made.categories : made.channels, true)) return invalid;
@@ -134,8 +122,8 @@ namespace {
                 uint64_t allow = 0, deny = 0;
                 // Zero is a value here, so these take "0" as well.
                 const auto bitsOf = [](const QJsonValue& v, uint64_t& bits) {
-                    if (v.isString() && v.toString() == QLatin1String("0")) { bits = 0; return true; }
-                    return positiveId(v, bits);
+                    bits = json::userIdIn(v).value_or(0);
+                    return bits != 0 || v == QJsonValue(QStringLiteral("0"));
                 };
                 if (!bitsOf(op["allow"], allow) || !bitsOf(op["deny"], deny)) return invalid;
                 out["allow"] = QString::number(allow & kChannelPermissions);
@@ -341,8 +329,8 @@ namespace {
         if (op.contains("sync") && !op["sync"].isArray()) return invalid;
         QSet<QString> following;
         for (const QJsonValue& v : op["sync"].toArray()) {
-            uint64_t id = 0;
-            if (!(v.isString() && v.toString().startsWith(QLatin1String("temp-"))) && !positiveId(v, id)) return invalid;
+            const uint64_t id = json::idFrom(v);
+            if (!(v.isString() && v.toString().startsWith(QLatin1String("temp-"))) && id == 0) return invalid;
             following.insert(id != 0 ? QString::number(id) : v.toString());
         }
         if (following.size() > kMaxLayoutChannels) return invalid;
@@ -358,12 +346,8 @@ namespace {
             const QString targetStr = entry["category"].toString();
             if (targetStr.isEmpty() || !entry["channels"].isArray()) return invalid;
             const bool targetNew = targetStr.startsWith(QLatin1String("temp-"));
-            uint64_t target = 0;
-            if (!targetNew) {
-                bool ok = false;
-                target = targetStr.toULongLong(&ok);
-                if (!ok || target == 0) return invalid;
-            }
+            const uint64_t target = targetNew ? 0 : json::idFrom(targetStr);
+            if (!targetNew && target == 0) return invalid;
             const QString targetKey = targetNew ? targetStr : QString::number(target);
 
             // Nor a category missing from their own tree, even just to order it.
@@ -376,11 +360,8 @@ namespace {
                 if (!chVal.isString()) return invalid;
 
                 const bool channelNew = chVal.toString().startsWith(QLatin1String("temp-"));
-                uint64_t channel = 0;
-                if (!channelNew) {
-                    channel = json::idFrom(chVal);
-                    if (channel == 0) return invalid;
-                }
+                const uint64_t channel = channelNew ? 0 : json::idFrom(chVal);
+                if (!channelNew && channel == 0) return invalid;
                 const QString channelKey = channelNew ? chVal.toString() : QString::number(channel);
                 if (listedChannels.contains(channelKey)) return invalid;
                 listedChannels.insert(channelKey);
@@ -619,7 +600,8 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
         Change c;
 
         // A channel the actor sees and may manage; never a thread, which has no settings of its own.
-        if (!positiveId(op["id"], c.channel)) return r.fail(ErrorCode::InvalidFormat);
+        c.channel = json::idFrom(op["id"]);
+        if (c.channel == 0) return r.fail(ErrorCode::InvalidFormat);
         if (!ctx.channels.channelExists(c.channel) || ctx.channels.parentOf(c.channel) != 0
             || !ctx.channels.canView(actorId, c.channel))
             return r.fail(ErrorCode::Forbidden);
@@ -644,8 +626,8 @@ void ChannelBatchHandler::applyModerationOps(const QJsonArray& ops, ClientReques
                 const QJsonArray roles = exempt.toArray();
                 if (roles.size() > kLockMaxExempt) return r.fail(ErrorCode::TooManyRoles);
                 for (const QJsonValue& given : roles) {
-                    uint64_t role = 0;
-                    if (!positiveId(given, role)) return r.fail(ErrorCode::InvalidFormat);
+                    const uint64_t role = json::idFrom(given);
+                    if (role == 0) return r.fail(ErrorCode::InvalidFormat);
                     const auto def = ctx.roles.role(role);
                     if (!def || def->divider || def->isEveryone()) return r.fail(ErrorCode::RoleNotFound);
                     if (!c.exempt.contains(role)) c.exempt.append(role);
