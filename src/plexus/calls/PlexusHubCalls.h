@@ -79,7 +79,7 @@ namespace synapsys::services {
     class PlexusCalls;
 
     /** @brief The service: hub calls hosted here, and this server's members' sessions of hub calls hosted elsewhere. */
-    class PlexusHubCalls {
+    class PlexusHubCalls : public PlexusService {
     public:
         /** @brief The operator's settings, from the .env. */
         struct Config {
@@ -354,7 +354,7 @@ namespace synapsys::services {
         bool peerRelays(quint64 linkId) const;
 
         // --- Hooks, timers and the thread.
-        void onLinkCut(quint64 linkId);
+        void onLinkCut(quint64 linkId) override;
         void loop();
         void post(Job job);
         void sweep(qint64 now);

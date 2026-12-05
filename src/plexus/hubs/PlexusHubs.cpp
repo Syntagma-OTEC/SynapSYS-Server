@@ -30,17 +30,9 @@ namespace {
 
     /** @brief The error of a refused enqueue, as the client is told. */
     QString enqueueError(PlexusLinks::Enqueued e) {
-        switch (e) {
-            case PlexusLinks::Enqueued::Ok:           return QString();
-            case PlexusLinks::Enqueued::NoSuchLink:
-            case PlexusLinks::Enqueued::Blocked:      return QStringLiteral("NOT_LINKED");
-            case PlexusLinks::Enqueued::QueueFull:    return QStringLiteral("PEER_UNREACHABLE");
-            case PlexusLinks::Enqueued::TooLarge:     return QStringLiteral("TOO_LONG");
-            case PlexusLinks::Enqueued::Stopped:
-            case PlexusLinks::Enqueued::InvalidKind:
-            case PlexusLinks::Enqueued::StorageError: return QStringLiteral("SERVER_ERROR");
-        }
-        return QStringLiteral("SERVER_ERROR");
+        static constexpr EnqueueCodes kCodes = { nullptr, "NOT_LINKED", "NOT_LINKED", "PEER_UNREACHABLE", "TOO_LONG",
+                                                 "SERVER_ERROR", "SERVER_ERROR", "SERVER_ERROR" };
+        return synapsys::services::enqueueError(e, kCodes);
     }
 
     int clampedEnv(const char* name, int fallback, int ceiling, QStringList* warnings) {
@@ -91,9 +83,7 @@ PlexusHubs::PlexusHubs(UserDatabase& database, PlexusLinks& links, const network
 PlexusHubs::~PlexusHubs() = default;
 
 void PlexusHubs::start() {
-    const auto bind = [this](Handled (PlexusHubs::*handler)(const Item&)) {
-        return [this, handler](const Item& item) { return stopped_.load() ? Handled::Retry : (this->*handler)(item); };
-    };
+    const auto bind = [this](Handled (PlexusHubs::*handler)(const Item&)) { return whileRunning(this, handler, stopped_); };
     links_.registerKind(kind::Invite, bind(&PlexusHubs::onInvite));
     links_.registerKind(kind::Answer, bind(&PlexusHubs::onAnswer));
     links_.registerKind(kind::Withdraw, bind(&PlexusHubs::onWithdraw));
@@ -109,12 +99,6 @@ void PlexusHubs::start() {
     startMoves();   // Protocol 68: the move's kinds, the moves under way and the pointers.
 
     links_.setHubLiveHandler([this](quint64 linkId, const QJsonObject& frame) { if (!stopped_.load()) onLive(linkId, frame); });
-    links_.onExpired([this](const PlexusLinks::Expired& e) { if (!stopped_.load()) onExpired(e); });
-    links_.setTickHook([this] { if (!stopped_.load()) tick(); });
-    links_.setPeersListener([this] { if (!stopped_.load()) peersChanged(); });
-    links_.setLinkDroppingHook([this](quint64 linkId) { if (!stopped_.load()) linkDropping(linkId); });
-    links_.setLinkDropHook([this](quint64 linkId, bool removed) { if (!stopped_.load()) linkDropped(linkId, removed); });
-    links_.setLinkCutHook([this](quint64 linkId) { if (!stopped_.load()) linkCut(linkId); });
 
     // This server's own key changed since it last ran: its hosted hubs go under its new fingerprint, its members' cards
     // under its new key.
@@ -156,19 +140,9 @@ void PlexusHubs::stop() {
 std::vector<PlexusHubs::Route> PlexusHubs::routes() const {
     std::vector<Route> out;
     for (const PlexusLinks::Peer& p : links_.peers()) {
-        Route r;
-        r.linkId = p.linkId;
-        r.fp = QString::fromLatin1(p.fingerprint.toHex());
-        r.alias = p.alias;
-        // The key its hellos proved, and only while it is the one the fingerprint pins.
-        if (p.peerKey.size() == crypto_sign_PUBLICKEYBYTES && fpOf(p.peerKey) == r.fp) r.key = p.peerKey;
-        r.name = p.peerName;
-        r.iconHash = p.peerIconHash;
-        r.peerMaxFileMb = p.peerMaxFileMb;
-        r.blocked = p.blocked;
+        Route r(p);
         r.hub = p.features.contains(plexus::kFeatureHub);
         r.cards2 = r.hub && p.features.contains(plexus::kFeatureProfile);
-        r.up = p.up && !r.key.isEmpty();
         out.push_back(std::move(r));
     }
     return out;
@@ -202,7 +176,7 @@ QString PlexusHubs::ownName() const {
 QString PlexusHubs::enqueue(const Route& route, const QString& kind, const QByteArray& body, uint64_t owner, qint64 ttlMs) {
     if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
     const qint64 life = ttlMs > 0 ? ttlMs : links_.queueTtlMs();
-    const auto result = links_.enqueueWithTtl(QByteArray::fromHex(route.fp.toLatin1()), kind, body, life, owner);
+    const auto result = links_.enqueueWithTtl(route.fingerprint, kind, body, life, owner);
     const QString error = enqueueError(result.status);
     if (error.isEmpty() && (kind == kind::Leave || kind == kind::Withdraw)) noteSentAway(route.linkId, kind, body);
     return error;
@@ -403,7 +377,7 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
     if (!taken->mayJoin) return QStringLiteral("JOINS_STOPPED");
     if (movingAt(route->linkId, hub)) return QStringLiteral("MOVING");
 
-    if (route->key.isEmpty()) return QStringLiteral("HOST_OFFLINE");
+    if (route->peerKey.isEmpty()) return QStringLiteral("HOST_OFFLINE");
 
     if (const auto lm = localStore_.member(route->linkId, hub, userId)) {
         // Joined (or joining) already: the card is sent again when it names another key than the member's own now.
@@ -419,7 +393,7 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
     }
 
     Pictures pictures;
-    const auto card = cardFor(userId, hub, route->key, route->cards2, &pictures);
+    const auto card = cardFor(userId, hub, route->peerKey, route->cards2, &pictures);
     if (!card) return QStringLiteral("NOT_ALLOWED");
     const QString error = enqueue(*route, kind::Join, JoinItem{ hub, *card, pictures }.body(), userId);
     if (!error.isEmpty()) return error;
@@ -767,7 +741,7 @@ PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, con
         out.error = QStringLiteral("NOT_MEMBER");
         return out;
     }
-    if (route->key.isEmpty()) {
+    if (route->peerKey.isEmpty()) {
         out.error = QStringLiteral("HOST_OFFLINE");
         return out;
     }
@@ -781,7 +755,7 @@ PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, con
     // leaves this server, and one under a key the host has no card for is never struck there.
     const auto keys = db_.getDmIdentityKeys(userId);
     const QByteArray signPub = QByteArray::fromBase64(keys.signPublicKey.toLatin1());
-    if (!keys.found || signPub != lm->signPub || !act.signedBy(signPub, route->key, hub, ownKey_, userId)) {
+    if (!keys.found || signPub != lm->signPub || !act.signedBy(signPub, route->peerKey, hub, ownKey_, userId)) {
         out.error = QStringLiteral("BAD_SIGNATURE");
         return out;
     }
@@ -872,16 +846,8 @@ QString PlexusHubs::pushWithFiles(const Route& route, uint64_t userId, const std
 
         const AttachmentRecord& f = files[file];
         const int linkChunks = plexusdm::linkChunksFor(f.size);
-        QByteArray data;
-        data.reserve(static_cast<int>(plexusdm::linkChunkSize(f.size, chunk)));
-        for (int local = chunk * plexusdm::kLocalPerLinkChunk; local < std::min(f.chunkCount, (chunk + 1) * plexusdm::kLocalPerLinkChunk); ++local) {
-            const QByteArray piece = attachments_->chunk(f.id, local);
-            if (piece.isEmpty()) {
-                unreadable = true;
-                return false;
-            }
-            data.append(piece);
-        }
+        QByteArray data = attachments_->chunks(f.id, chunk * plexusdm::kLocalPerLinkChunk,
+                                               std::min(f.chunkCount, (chunk + 1) * plexusdm::kLocalPerLinkChunk));
         if (data.size() != plexusdm::linkChunkSize(f.size, chunk)) {
             unreadable = true;
             return false;
@@ -905,16 +871,12 @@ QString PlexusHubs::pushWithFiles(const Route& route, uint64_t userId, const std
     };
 
     const qint64 maxBytes = total + static_cast<qint64>(items) * (plexusdm::kMaxFileHeaderBytes + 6) + opBody.size();
-    const auto queued = links_.enqueueBatch(QByteArray::fromHex(route.fp.toLatin1()), items, maxBytes, testTtlMs_.load(), userId, make);
+    const auto queued = links_.enqueueBatch(route.fingerprint, items, maxBytes, testTtlMs_.load(), userId, make);
     if (queued.status == PlexusLinks::Enqueued::Ok) return QString();
     if (unreadable) return QStringLiteral("NOT_FOUND");
-    switch (queued.status) {
-        case PlexusLinks::Enqueued::QueueFull:
-        case PlexusLinks::Enqueued::TooLarge:   return QStringLiteral("PEER_UNREACHABLE");
-        case PlexusLinks::Enqueued::NoSuchLink:
-        case PlexusLinks::Enqueued::Blocked:    return QStringLiteral("NOT_LINKED");
-        default:                                return QStringLiteral("SERVER_ERROR");
-    }
+    static constexpr EnqueueCodes kBatchCodes = { nullptr, "NOT_LINKED", "NOT_LINKED", "PEER_UNREACHABLE", "PEER_UNREACHABLE",
+                                                  "SERVER_ERROR", "SERVER_ERROR", "SERVER_ERROR" };
+    return enqueueError(queued.status, kBatchCodes);
 }
 
 QString PlexusHubs::unsend(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId) {
@@ -997,7 +959,7 @@ PlexusHubs::UploadCheck PlexusHubs::uploadAllowed(uint64_t userId, const QString
     if (!route->hub) return fail("NOT_SUPPORTED");
     const auto lm = localStore_.member(route->linkId, hub, userId);
     if (!lm || lm->state != QLatin1String("joined")) return fail("NOT_MEMBER");
-    if (route->key.isEmpty()) return fail("HOST_OFFLINE");
+    if (route->peerKey.isEmpty()) return fail("HOST_OFFLINE");
     if (movingAt(route->linkId, hub)) return fail("MOVING");
     const int cap = plexusdm::remoteFileLimitMb(links_.ownMaxAttachmentMb(), route->peerMaxFileMb, links_.queueMaxBytes());
     if (cap <= 0) return fail("HOST_OFFLINE");
@@ -1784,13 +1746,13 @@ void PlexusHubs::leaveAll(const LeavePlan& plan, const QString& reason, bool rem
 // --- Cards and keys -----------------------------------------------------------------------------------------
 
 QString PlexusHubs::cardKeysFor(const Route& route) const {
-    return QString::fromLatin1(payloadHash(ownKey_ + route.key).toHex());
+    return QString::fromLatin1(payloadHash(ownKey_ + route.peerKey).toHex());
 }
 
 QString PlexusHubs::reissue(const Route& route, const LocalMember& member) {
-    if (route.key.isEmpty()) return QStringLiteral("HOST_OFFLINE");
+    if (route.peerKey.isEmpty()) return QStringLiteral("HOST_OFFLINE");
     Pictures pictures;
-    const auto card = cardFor(member.userId, member.hub, route.key, route.cards2, &pictures);
+    const auto card = cardFor(member.userId, member.hub, route.peerKey, route.cards2, &pictures);
     if (!card) return QStringLiteral("NOT_ALLOWED");
     dropWaitingFor(route.linkId, member.userId, kind::Join, member.hub);
     const QString error = enqueue(route, kind::Join, JoinItem{ member.hub, *card, pictures }.body(), member.userId);
@@ -1835,7 +1797,7 @@ void PlexusHubs::cardChanged(uint64_t userId) {
 void PlexusHubs::checkCardKeys() {
     std::map<quint64, Route> byId;
     for (Route& r : routes())
-        if (!r.blocked && r.hub && !r.key.isEmpty()) byId[r.linkId] = r;
+        if (!r.blocked && r.hub && !r.peerKey.isEmpty()) byId[r.linkId] = r;
 
     for (Taken t : localStore_.taken()) {
         if (t.state != QLatin1String("member")) continue;

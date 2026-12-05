@@ -256,7 +256,6 @@ void PlexusCalls::start() {
     links_.setCallsFeature(hosts() || relays());
     links_.setLiveHandler([this](quint64 linkId, const QJsonObject& frame) { onLive(linkId, frame); });
     links_.setLiveResetHook([this](quint64 linkId) { onLiveReset(linkId); });
-    links_.setLinkCutHook([this](quint64 linkId) { onLinkCut(linkId); });
     if (!config_.turnDb.isEmpty()) links_.setMediaListener([this](const QStringList& allowlist) { onAllowlist(allowlist); });
 
     // The media known without a lookup, so the first announcement is right; a host name is looked up on the thread.
@@ -399,7 +398,7 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
         const QString identity = LiveKit::identityForDevice(member, deviceId);
         const quint8 sources = LiveKit::Microphone | LiveKit::ScreenShare | LiveKit::CameraVideo;
         out.payload = QJsonObject{
-            {"status", "success"}, {"toServer", route.server}, {"peerId", QString::number(remote)}, {"callId", callId},
+            {"status", "success"}, {"toServer", route.fp}, {"peerId", QString::number(remote)}, {"callId", callId},
             {"url", liveKit_.clientUrl()}, {"token", liveKit_.joinToken(roomFor(route.linkId, member, remote), identity, sources, true, seconds)},
             {"expiresAt", (seconds + LiveKit::kTicketSeconds) * 1000}, {"deviceId", deviceId}, {"identity", identity},
         };
@@ -457,7 +456,7 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
         p.member = member;
         p.remote = remote;
         p.deviceId = deviceId;
-        p.server = route.server;
+        p.server = route.fp;
         p.deadlineMs = now + kTicketAnswerMs;
         pending_[key] = p;
     }

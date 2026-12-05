@@ -107,7 +107,6 @@ bool PlexusHubCalls::hosts() const { return liveKit_.enabled(); }
 void PlexusHubCalls::start() {
     if (running_.exchange(true)) return;
     hubs_.setCalls(this);
-    links_.setLinkCutHook([this](quint64 linkId) { if (!stopped_.load()) onLinkCut(linkId); });
     thread_ = std::thread([this] { loop(); });
 }
 
@@ -730,7 +729,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
     if (!opsPerServer_.take(route.fp)) return send(QStringLiteral("RATE_LIMITED"));
 
     const QString channel = frame.value(QLatin1String("channel")).toString();
-    Who who{ route.fp, *userId, route.linkId, QString(), QString(), route.key };
+    Who who{ route.fp, *userId, route.linkId, QString(), QString(), route.peerKey };
     const bool needsChannel = op != QLatin1String("callList");
     if (needsChannel && !plexushub::isId(channel)) return send(QStringLiteral("INVALID_FORMAT"));
 
@@ -1203,7 +1202,7 @@ void PlexusHubCalls::takeAnswer(const PlexusHubs::Route& route, const QJsonObjec
         const auto members = participantsIn(frame.value(QLatin1String("members")));
         const QString sig = frame.value(QLatin1String("keySig")).toString();
         if (!sealed || !keyIndex || !members
-            || !keySigned(route.key, p.hub, p.channel, p.callId, *keyIndex, QByteArray::fromBase64(sealed->toLatin1()),
+            || !keySigned(route.peerKey, p.hub, p.channel, p.callId, *keyIndex, QByteArray::fromBase64(sealed->toLatin1()),
                           QByteArray::fromBase64(sig.left(128).toLatin1())))
             return respond(p.reply, named, QStringLiteral("CALL_UNAVAILABLE"));
         return respond(p.reply, named, QString(), { {"sealedKey", *sealed}, {"keyIndex", *keyIndex}, {"keySig", sig},
@@ -1269,7 +1268,7 @@ void PlexusHubCalls::onKey(const PlexusHubs::Route& route, const QJsonObject& fr
             const auto sealed = sealedIn(o.value(QLatin1String("sealedKey")));
             const QString sig = o.value(QLatin1String("keySig")).toString();
             if (!userId || !callId || !sealed
-                || !keySigned(route.key, hub, channel, *callId, *keyIndex, QByteArray::fromBase64(sealed->toLatin1()),
+                || !keySigned(route.peerKey, hub, channel, *callId, *keyIndex, QByteArray::fromBase64(sealed->toLatin1()),
                               QByteArray::fromBase64(sig.left(128).toLatin1())))
                 continue;
             const auto it = homes_.find(std::make_pair(route.linkId, *callId));
@@ -1354,6 +1353,7 @@ void PlexusHubCalls::onLive(quint64 linkId, const QJsonObject& frame) {
 }
 
 void PlexusHubCalls::onLinkCut(quint64 linkId) {
+    if (stopped_.load()) return;
     // Removed, blocked, paused or another server now: its people's sessions here end at once (nobody there to tell), and this
     // server's members' sessions of calls hosted there.
     removeWhere([linkId](const Call&, const Person& p) { return p.linkId == linkId; }, QStringLiteral("link"), false);

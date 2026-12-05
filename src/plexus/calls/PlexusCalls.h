@@ -58,7 +58,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/rules/plexus/PlexusCallRules.h"
 #include "src/plexus/dm/PlexusDm.h"
-#include "src/plexus/link/PlexusLinks.h"
+#include "src/plexus/link/PlexusService.h"
 #include "src/services/RateLimiter.h"
 
 #include <QByteArray>
@@ -83,7 +83,7 @@ namespace synapsys::services {
     class LiveKit;
 
     /** @brief The service: both sides of a call across a link. */
-    class PlexusCalls {
+    class PlexusCalls : public PlexusService {
     public:
         /** @brief The operator's settings, from the .env. */
         struct Config {
@@ -280,7 +280,7 @@ namespace synapsys::services {
 
         // On the tick thread and the operator's.
         void onLiveReset(quint64 linkId);
-        void onLinkCut(quint64 linkId);
+        void onLinkCut(quint64 linkId) override;
         void onAllowlist(const QStringList& allowlist);
 
         // The service's own thread.

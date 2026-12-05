@@ -59,10 +59,6 @@ using namespace plexusdm;
 namespace {
     using synapsys::utils::steadyMs;
 
-    /** @brief How many refused files are remembered for the message that names them, and for how long. */
-    constexpr int kRefusedKept = 4096;
-    constexpr qint64 kRefusedFileMs = 30 * 60 * 1000;
-
     /** @brief A held control or live frame's mailbox row, as PlexusDm.cpp tells clients. */
     QJsonObject withControlRow(QJsonObject payload, quint64 id) {
         payload.insert(QStringLiteral("mailboxId"), QString::number(id));
@@ -159,16 +155,7 @@ QString PlexusDm::pushWithFiles(const Route& route, const Send& send, const QByt
         if (file >= files.size()) return false;
 
         const Pushed& f = files[file];
-        QByteArray data;
-        data.reserve(static_cast<int>(linkChunkSize(f.size, chunk)));
-        for (int local = chunk * kLocalPerLinkChunk; local < std::min(f.localChunks, (chunk + 1) * kLocalPerLinkChunk); ++local) {
-            const QByteArray piece = attachments_->chunk(f.id, local);
-            if (piece.isEmpty()) {
-                failed = QStringLiteral("ATTACHMENT_INVALID");
-                return false;
-            }
-            data.append(piece);
-        }
+        QByteArray data = attachments_->chunks(f.id, chunk * kLocalPerLinkChunk, std::min(f.localChunks, (chunk + 1) * kLocalPerLinkChunk));
         if (data.size() != linkChunkSize(f.size, chunk)) {
             failed = QStringLiteral("ATTACHMENT_INVALID");
             return false;
@@ -198,14 +185,9 @@ QString PlexusDm::pushWithFiles(const Route& route, const Send& send, const QByt
     const auto queued = links_.enqueueBatch(route.fingerprint, items, maxBytes, test > 0 ? test : 0, send.fromUserId, make);
     if (queued.status != PlexusLinks::Enqueued::Ok) {
         if (!failed.isEmpty()) return failed;
-        switch (queued.status) {
-            case PlexusLinks::Enqueued::QueueFull:
-            case PlexusLinks::Enqueued::TooLarge:   return QStringLiteral("PEER_UNREACHABLE");
-            case PlexusLinks::Enqueued::NoSuchLink:
-            case PlexusLinks::Enqueued::Blocked:    return QStringLiteral("NOT_LINKED");
-            case PlexusLinks::Enqueued::Stopped:    return QStringLiteral("SERVER_BUSY");
-            default:                                return QStringLiteral("SERVER_ERROR");
-        }
+        static constexpr EnqueueCodes kBatchCodes = { nullptr, "NOT_LINKED", "NOT_LINKED", "PEER_UNREACHABLE", "PEER_UNREACHABLE",
+                                                      "SERVER_ERROR", "SERVER_BUSY", "SERVER_ERROR" };
+        return enqueueError(queued.status, kBatchCodes);
     }
 
     // Kept for the sender's own devices, and for a Retry until a delivery of a send that carried them is heard of.
@@ -215,29 +197,6 @@ QString PlexusDm::pushWithFiles(const Route& route, const Send& send, const QByt
 }
 
 // --- Files: the recipient's server -------------------------------------------------------------------------
-
-void PlexusDm::refuseFile(const QString& parkedId, const QString& why) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (refusedFiles_.contains(parkedId)) return;
-    refusedFiles_.insert(parkedId, { why, steadyMs() });
-    refusedOrder_.push_back(parkedId);
-    while (refusedOrder_.size() > static_cast<std::size_t>(kRefusedKept)) {
-        refusedFiles_.remove(refusedOrder_.front());
-        refusedOrder_.pop_front();
-    }
-}
-
-QString PlexusDm::takeRefusal(const QString& parkedId, bool take) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = refusedFiles_.find(parkedId);
-    if (it == refusedFiles_.end()) return {};
-
-    // Past its half hour the note is gone: the budget has refilled, a Retry may push it again.
-    const QString why = it->first;
-    const bool stale = steadyMs() - it->second >= kRefusedFileMs;
-    if (stale || take) refusedFiles_.erase(it);
-    return stale ? QString() : why;
-}
 
 PlexusDm::Handled PlexusDm::onFile(const Item& item) {
     const auto r = routeOf(item);
@@ -250,7 +209,7 @@ PlexusDm::Handled PlexusDm::onFile(const Item& item) {
 
     const QString id = parkedFileId(r->fingerprint, c->fileId);
     const QString who = QStringLiteral("%1:%2").arg(r->linkId).arg(c->fromUserId);
-    if (!takeRefusal(id, false).isEmpty()) return Handled::Dropped;
+    if (!refusedFiles_.why(id).isEmpty()) return Handled::Dropped;
 
     // Parked only for a member who accepted the conversation and collects it; else nothing. A member who blocked the
     // sender is answered exactly as one who did not (the message decides, and drops it then); the operator's block is not.
@@ -273,7 +232,7 @@ PlexusDm::Handled PlexusDm::onFile(const Item& item) {
     if ((!known && (attachments_->parkedLocalCountForRecipient(to) + usage.recipientFiles >= kMaxParkedPerRecipient
                     || usage.remoteFiles >= kMaxParkedPerRemoteSender))
         || usage.linkBytes + c->data.size() > filesMaxBytes_) {
-        refuseFile(id, QStringLiteral("MAILBOX_FULL"));
+        refusedFiles_.note(id, QStringLiteral("MAILBOX_FULL"));
         if (known) attachments_->discard(id);
         return Handled::Dropped;
     }
@@ -281,7 +240,7 @@ PlexusDm::Handled PlexusDm::onFile(const Item& item) {
     // Bytes an hour per person there and per link; past them the file is refused whole, its chunks so far let go.
     const double units = std::ceil(static_cast<double>(c->data.size()) / kFileBudgetUnit);
     if (!fileBytesPerRemote_.trySpend(who, units) || !fileBytesPerLink_.trySpend(QString::number(r->linkId), units)) {
-        refuseFile(id, QStringLiteral("MAILBOX_FULL"));
+        refusedFiles_.note(id, QStringLiteral("MAILBOX_FULL"));
         attachments_->discard(id);
         return Handled::Dropped;
     }
@@ -305,7 +264,7 @@ QString PlexusDm::checkFiles(const Route& route, const MessageItem& m, QStringLi
         if (f.size > blobLimit) return QStringLiteral("FILE_TOO_LARGE");
 
         // Refused over a cap: this message is refused for it, once; a Retry may push it again.
-        if (const QString why = takeRefusal(id, true); !why.isEmpty()) return why;
+        if (const QString why = refusedFiles_.why(id, true); !why.isEmpty()) return why;
 
         // Whole already (the message again, after a lost acknowledgement): it must be the same file for the same people.
         if (const auto record = attachments_->find(id)) {
@@ -544,7 +503,7 @@ PlexusDm::Handled PlexusDm::onProfile(const Item& item) {
 
     if (host_.toAccounts) {
         QJsonObject changed = shownProfile(kept);
-        changed.insert(QStringLiteral("server"), r->server);
+        changed.insert(QStringLiteral("server"), r->fp);
         changed.insert(QStringLiteral("alias"), r->alias);
         host_.toAccounts(members, MAGIC_PLEXUS_PROFILE_CHANGED, changed);
     }
@@ -725,7 +684,7 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
             Route kept;
             kept.linkId = p.linkId;
             kept.fingerprint = p.fingerprint;
-            kept.server = serverHex(p.fingerprint);
+            kept.fp = serverHex(p.fingerprint);
             kept.alias = p.alias;
             forgetPerson(kept, QByteArray(), userId, QStringLiteral("server"));
         }
@@ -757,7 +716,7 @@ QJsonArray PlexusDm::blockedUsersJson() const {
 PlexusDm::Handled PlexusDm::forgetPerson(const Route& route, const QByteArray& itemId, uint64_t remoteUserId, const QString& why) {
     // Each device of each member who had a conversation with them hears it ended, and why; from no device of theirs
     // (an empty from_device_id, never NULL: the column is NOT NULL).
-    QJsonObject payload{ {"fromServer", route.server}, {"alias", route.alias}, {"fromUserId", QString::number(remoteUserId)} };
+    QJsonObject payload{ {"fromServer", route.fp}, {"alias", route.alias}, {"fromUserId", QString::number(remoteUserId)} };
     if (why == QLatin1String("server")) payload.insert(QStringLiteral("by"), QStringLiteral("server"));
     else payload.insert(QStringLiteral("forgotten"), true);
 

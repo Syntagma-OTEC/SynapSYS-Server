@@ -108,7 +108,7 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     const auto row = hostStore_.server(j->hub, route->fp);
     if (!row || row->state != QLatin1String("member")) return refuse(QStringLiteral("NOT_FOUND"));
     if (!joinsPerServer_.take(route->fp)) return refuse(QStringLiteral("RATE_LIMITED"));
-    if (route->key.isEmpty() || j->card.fp != route->fp || !j->card.signedBy(ownKey_, j->hub, route->key)) {
+    if (route->peerKey.isEmpty() || j->card.fp != route->fp || !j->card.signedBy(ownKey_, j->hub, route->peerKey)) {
         links_.strikeLink(route->linkId, "it sent a hub member card that fails its signature");
         return refuse(QStringLiteral("BAD_SIGNATURE"));
     }
@@ -149,7 +149,7 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     m.hub = j->hub;
     m.card = j->card;
     // Kept with the card: once the server leaves the hub, its members' posts still verify for every other server.
-    m.card.serverKey = route->key;
+    m.card.serverKey = route->peerKey;
     Pictures kept{ controller::picture::rebuilt(j->pictures.avatar), controller::picture::rebuilt(j->pictures.banner, controller::picture::banner()) };
     if (model::User::avatarHashOf(kept.avatar) != m.card.avatarHash) kept.avatar.clear();
     if (model::User::avatarHashOf(kept.banner) != m.card.bannerHash) kept.banner.clear();
@@ -232,9 +232,9 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
     const auto row = hostStore_.server(o->hub, route->fp);
     if (!row || row->state != QLatin1String("member")) return refuse(QStringLiteral("NOT_FOUND"));
     if (!actTimeOk(o->act.time, nowMs())) return refuse(QStringLiteral("INVALID_FORMAT"));
-    if (route->key.isEmpty()) return Handled::Retry;
+    if (route->peerKey.isEmpty()) return Handled::Retry;
 
-    const Applied a = apply(o->hub, route->fp, o->userId, route->key, o->act);
+    const Applied a = apply(o->hub, route->fp, o->userId, route->peerKey, o->act);
     if (!a.error.isEmpty()) {
         // Forged only when it fails under the key the home server says it checked too: one signed under the member's
         // newer key (its new card still on the way) is refused without a strike. Only a few times, and never under the key
@@ -242,7 +242,7 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
         if (a.error == QLatin1String("BAD_SIGNATURE")) {
             const auto held = hostStore_.member(o->hub, route->fp, o->userId);
             const bool newerKey = !o->signPub.isEmpty() && (!held || held->card.signPub != o->signPub)
-                               && o->act.signedBy(o->signPub, ownKey_, o->hub, route->key, o->userId);
+                               && o->act.signedBy(o->signPub, ownKey_, o->hub, route->peerKey, o->userId);
             if (!newerKey || !newKeyRefusals_.take(route->fp + QLatin1Char(':') + QString::number(o->userId)))
                 links_.strikeLink(route->linkId, "it sent a hub act that fails its signature");
         }
@@ -290,7 +290,7 @@ PlexusHubs::Handled PlexusHubs::onFile(const Item& item) {
         QString hub, fileId;
         uint64_t userId = 0;
         if (tooLarge && FileChunk::header(item.body, &hub, &fileId, &userId)) {
-            refuseFile(plexusdm::parkedFileId(QByteArray::fromHex(route->fp.toLatin1()), plexusdm::fileIdOf(fileId)), QStringLiteral("FILE_TOO_LARGE"));
+            refusedFiles_.note(plexusdm::parkedFileId(route->fingerprint, plexusdm::fileIdOf(fileId)), QStringLiteral("FILE_TOO_LARGE"));
             return Handled::Dropped;
         }
         links_.strikeLink(route->linkId, "it sent a hub file chunk that does not read");
@@ -307,15 +307,15 @@ PlexusHubs::Handled PlexusHubs::onFile(const Item& item) {
 
     // Parked under the id both ends derive; refused once, the rest of it is dropped too. A file whole already is not written
     // again (pushed again after a lost acknowledgement).
-    const QString id = plexusdm::parkedFileId(QByteArray::fromHex(route->fp.toLatin1()), plexusdm::fileIdOf(c->fileId));
+    const QString id = plexusdm::parkedFileId(route->fingerprint, plexusdm::fileIdOf(c->fileId));
     if (id.isEmpty()) return Handled::Dropped;
-    if (!refusalOf(id).isEmpty()) return Handled::Dropped;
+    if (!refusedFiles_.why(id).isEmpty()) return Handled::Dropped;
     if (attachments_->find(id)) return Handled::Taken;
 
     // One size for every chunk of a file: the first chunk stored pins it; a chunk that says otherwise refuses the file (its
     // home server would never send one) and its chunks so far go.
     const auto discard = [&](const QString& why) {
-        refuseFile(id, why);
+        refusedFiles_.note(id, why);
         attachments_->removeHubFiles(c->hub, { id });
         forgetLoose(c->hub);
         return Handled::Dropped;
@@ -1899,7 +1899,7 @@ void PlexusHubs::sendInfo(const QString& hubId) {
     info.moving = movingJson(hubId, 0);   // Protocol 68.
     // The target's own name, for the servers that have no link to it.
     if (!info.moving.isEmpty())
-        if (const auto to = routeByFp(info.moving.value(QLatin1String("to")).toString())) info.moving.insert(QStringLiteral("name"), to->name);
+        if (const auto to = routeByFp(info.moving.value(QLatin1String("to")).toString())) info.moving.insert(QStringLiteral("name"), to->peerName);
 
     const QByteArray body = info.body();
     for (const ServerRow& r : rows) {
@@ -1985,9 +1985,9 @@ QJsonObject PlexusHubs::hostServerJson(const ServerRow& r, int members, const st
     }
     const auto it = byFp.find(r.fp);
     s.insert(QStringLiteral("alias"), it != byFp.end() ? it->second.alias : QString());
-    s.insert(QStringLiteral("name"), it != byFp.end() ? it->second.name : QString());
-    s.insert(QStringLiteral("serverKey"), it != byFp.end() ? b64(it->second.key) : QString());
-    s.insert(QStringLiteral("iconHash"), it != byFp.end() ? it->second.iconHash : QString());
+    s.insert(QStringLiteral("name"), it != byFp.end() ? it->second.peerName : QString());
+    s.insert(QStringLiteral("serverKey"), it != byFp.end() ? b64(it->second.peerKey) : QString());
+    s.insert(QStringLiteral("iconHash"), it != byFp.end() ? it->second.peerIconHash : QString());
     return s;
 }
 
@@ -2003,10 +2003,10 @@ QJsonObject PlexusHubs::seenHere(const Route& host, QJsonObject s, const std::ma
         s.insert(QStringLiteral("viaHost"), false);
         return s;
     }
-    if (const auto it = byFp.find(fp); it != byFp.end() && !it->second.key.isEmpty()) {
+    if (const auto it = byFp.find(fp); it != byFp.end() && !it->second.peerKey.isEmpty()) {
         s.insert(QStringLiteral("alias"), it->second.alias);
-        s.insert(QStringLiteral("serverKey"), b64(it->second.key));
-        s.insert(QStringLiteral("iconHash"), it->second.iconHash);
+        s.insert(QStringLiteral("serverKey"), b64(it->second.peerKey));
+        s.insert(QStringLiteral("iconHash"), it->second.peerIconHash);
         s.insert(QStringLiteral("viaHost"), false);
     } else {
         s.insert(QStringLiteral("alias"), plexusdm::cleanServerName(s.value(QLatin1String("alias")).toString()));
@@ -2058,6 +2058,7 @@ void PlexusHubs::takenGone(quint64 linkId, const QString& hub) {
 // --- Timers and hooks -------------------------------------------------------------------------------------------
 
 void PlexusHubs::onExpired(const PlexusLinks::Expired& e) {
+    if (stopped_.load()) return;
     const QString hostFp = hexOf(e.link);
 
     // An act that waited its whole life: the author's devices are told.
@@ -2096,7 +2097,8 @@ void PlexusHubs::onExpired(const PlexusLinks::Expired& e) {
     }
 }
 
-void PlexusHubs::tick() {
+void PlexusHubs::onTick() {
+    if (stopped_.load()) return;
     const qint64 now = steadyMs();
 
     // Live requests past their ten seconds: the host is offline as far as the member can tell.
@@ -2176,7 +2178,8 @@ void PlexusHubs::tick() {
     if (dropped) adminChanged();
 }
 
-void PlexusHubs::peersChanged() {
+void PlexusHubs::onPeersChanged() {
+    if (stopped_.load()) return;
     // A link with hub/v1 that came up or went down: members see the host's state in their list.
     const qint64 now = nowMs();
     bool changed = false;
@@ -2198,7 +2201,8 @@ void PlexusHubs::peersChanged() {
     }
 }
 
-void PlexusHubs::linkDropping(quint64 linkId) {
+void PlexusHubs::onLinkDropping(quint64 linkId) {
+    if (stopped_.load()) return;
     for (const Route& r : routes())
         if (r.linkId == linkId) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2206,7 +2210,8 @@ void PlexusHubs::linkDropping(quint64 linkId) {
         }
 }
 
-void PlexusHubs::linkDropped(quint64 linkId, bool removed) {
+void PlexusHubs::onLinkDropped(quint64 linkId, bool removed) {
+    if (stopped_.load()) return;
     QString oldFp;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2245,7 +2250,8 @@ void PlexusHubs::linkDropped(quint64 linkId, bool removed) {
     adminChanged();
 }
 
-void PlexusHubs::linkCut(quint64 linkId) {
+void PlexusHubs::onLinkCut(quint64 linkId) {
+    if (stopped_.load()) return;
     // A server blocked leaves every hub at both ends, as an unlinked one does; a pause or a new key keeps them.
     for (const PlexusLinks::Peer& p : links_.peers()) {
         if (p.linkId != linkId || !p.blocked) continue;
@@ -2264,10 +2270,6 @@ void PlexusHubs::linkCut(quint64 linkId) {
 // --- Files and search on the host (protocol 66) ----------------------------------------------------------------
 
 namespace {
-    /** @brief How long a parked file's refusal is kept for the act naming it, and how many are kept. */
-    constexpr qint64 kRefusedFileMs = 30 * 60 * 1000;
-    constexpr std::size_t kRefusedKept = 4096;
-
     /** @brief Chunks kept in memory for the pieces asked for one after another. */
     constexpr std::size_t kCachedChunks = 8;
 }
@@ -2280,35 +2282,13 @@ qint64 PlexusHubs::hostBlobLimit(const QString& fp) const {
     return fileBlobLimit(mb);
 }
 
-void PlexusHubs::refuseFile(const QString& id, const QString& why) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (refusedFiles_.count(id)) return;
-    refusedFiles_[id] = { why, steadyMs() };
-    refusedOrder_.push_back(id);
-    while (refusedOrder_.size() > kRefusedKept) {
-        refusedFiles_.erase(refusedOrder_.front());
-        refusedOrder_.pop_front();
-    }
-}
-
-QString PlexusHubs::refusalOf(const QString& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = refusedFiles_.find(id);
-    if (it == refusedFiles_.end()) return {};
-    if (steadyMs() - it->second.second >= kRefusedFileMs) {
-        refusedFiles_.erase(it);
-        return {};
-    }
-    return it->second.first;
-}
-
 QString PlexusHubs::checkFiles(const QString& hub, const QString& fp, uint64_t userId, const std::vector<FileRef>& files,
                                std::vector<FileRef>* out) {
     if (!attachments_) return QStringLiteral("SERVER_ERROR");
     const qint64 limit = hostBlobLimit(fp);
     for (const FileRef& f : files) {
         // Refused while it was parked (too large, the hub full, past the hour's bytes): the act is refused for it.
-        if (const QString why = refusalOf(f.id); !why.isEmpty()) return why;
+        if (const QString why = refusedFiles_.why(f.id); !why.isEmpty()) return why;
 
         // Whole here (a record is written only then), this author's for this hub, on no post yet.
         const auto record = attachments_->find(f.id);

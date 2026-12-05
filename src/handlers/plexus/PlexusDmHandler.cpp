@@ -322,7 +322,7 @@ void PlexusDmHandler::blockSet(ClientRequest& r) {
 
     // Every device of the account hides them, or shows them again, at once.
     deliverToAccounts(ctx, QSet<uint64_t>{ by }, MAGIC_BLOCKS_CHANGED,
-                      {{"server", route->server}, {"alias", route->alias}, {"userId", QString::number(*who)}, {"blocked", blocked},
+                      {{"server", route->fp}, {"alias", route->alias}, {"userId", QString::number(*who)}, {"blocked", blocked},
                        {"at", QString::number(atMs)}});
 }
 

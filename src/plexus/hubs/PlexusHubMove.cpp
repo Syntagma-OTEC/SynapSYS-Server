@@ -47,9 +47,7 @@ namespace {
 // --- State ------------------------------------------------------------------------------------------------------
 
 void PlexusHubs::startMoves() {
-    const auto bind = [this](Handled (PlexusHubs::*handler)(const Item&)) {
-        return [this, handler](const Item& item) { return stopped_.load() ? Handled::Retry : (this->*handler)(item); };
-    };
+    const auto bind = [this](Handled (PlexusHubs::*handler)(const Item&)) { return whileRunning(this, handler, stopped_); };
     links_.registerKind(hm::kind::Ask, bind(&PlexusHubs::onMoveAsk));
     links_.registerKind(hm::kind::Answer, bind(&PlexusHubs::onMoveAnswer));
     links_.registerKind(hm::kind::Ready, bind(&PlexusHubs::onMoveReady));
@@ -748,7 +746,7 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
         return Handled::Taken;
     }
     const auto hub = hostStore_.hub(r->hub);
-    if (!hub || route->key.isEmpty()) {
+    if (!hub || route->peerKey.isEmpty()) {
         back();
         return Handled::Retry;
     }
@@ -761,7 +759,7 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
     link.key = ownKey_;
     link.next = route->fp;
     link.time = nowMs();
-    link.sig = identity_.sign(hm::movedMessage(ownKey_, r->hub, route->key, link.time));
+    link.sig = identity_.sign(hm::movedMessage(ownKey_, r->hub, route->peerKey, link.time));
     if (link.sig.size() != crypto_sign_BYTES) {
         back();
         return Handled::Retry;
@@ -772,7 +770,7 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
     hm::MovedItem moved;
     moved.hub = r->hub;
     moved.newFp = route->fp;
-    moved.newKey = route->key;
+    moved.newKey = route->peerKey;
     moved.time = link.time;
     moved.sig = link.sig;
     moved.hosts = chain;
@@ -902,7 +900,7 @@ PlexusHubs::Handled PlexusHubs::onMoved(const Item& item) {
         links_.strikeLink(route->linkId, "it sent a hub move that does not read");
         return Handled::Dropped;
     }
-    if (route->key.isEmpty()) return Handled::Retry;
+    if (route->peerKey.isEmpty()) return Handled::Retry;
     return m->newFp == ownFp_ ? openMoved(*route, *m) : followMoved(*route, *m);
 }
 
@@ -918,7 +916,7 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
     }
 
     // Signed by the old host for this server's key, and a chain that leads here.
-    if (m.newKey != ownKey_ || !m.signedBy(oldHost.key) || !hm::chainValid(m.hosts, m.hub, ownKey_)) {
+    if (m.newKey != ownKey_ || !m.signedBy(oldHost.peerKey) || !hm::chainValid(m.hosts, m.hub, ownKey_)) {
         links_.strikeLink(oldHost.linkId, "it sent a hub move that fails its signature");
         return Handled::Dropped;
     }
@@ -994,12 +992,12 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
     if (!taken) {
         // Withdrawn from the hub meanwhile: the new host learns it too, if this server has a link there.
         const auto next = routeByFp(m.newFp);
-        if (next && next->hub && !sentAway.empty() && m.signedBy(oldHost.key))
+        if (next && next->hub && !sentAway.empty() && m.signedBy(oldHost.peerKey))
             for (const auto& [k, body] : sentAway)
                 if (k == kind::Withdraw) enqueue(*next, kind::Withdraw, body);
         return Handled::Dropped;
     }
-    if (!m.signedBy(oldHost.key)) {
+    if (!m.signedBy(oldHost.peerKey)) {
         links_.strikeLink(oldHost.linkId, "it sent a hub move that fails its signature");
         return Handled::Dropped;
     }
@@ -1252,7 +1250,7 @@ QJsonArray PlexusHubs::exportPage(const QString& hub, const MoveRow& row, const 
     std::map<QString, QByteArray> keys;
     if (section == QLatin1String("cards") || section == QLatin1String("members")) {
         for (const Route& r : routes())
-            if (!r.key.isEmpty()) keys[r.fp] = r.key;
+            if (!r.peerKey.isEmpty()) keys[r.fp] = r.peerKey;
         keys[ownFp_] = ownKey_;
     }
     const auto withKey = [&keys](Card c) {
@@ -1495,7 +1493,7 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
 
         // Its former hosts lead to the old host; the frozen counts within this server's limits (M9).
         const auto route = routeByFp(exporter);
-        if (!route || !hm::chainValid(meta->hosts, hub, route->key)) return QStringLiteral("invalid");
+        if (!route || !hm::chainValid(meta->hosts, hub, route->peerKey)) return QStringLiteral("invalid");
         int incoming = 0;
         {
             std::lock_guard<std::mutex> lock(moveMutex_);
@@ -1547,7 +1545,7 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
         if (c.fp != ownFp_) return true;
         QByteArray hostKey;
         if (c.host == exporter) {
-            if (const auto route = routeByFp(exporter)) hostKey = route->key;
+            if (const auto route = routeByFp(exporter)) hostKey = route->peerKey;
         } else {
             if (!chain)
                 if (const auto staged = hostStore_.hub(hub, nullptr, true)) chain = hm::chainIn(staged->hosts);

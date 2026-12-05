@@ -1,6 +1,7 @@
 #include "src/plexus/link/PlexusLinks.h"
 
 #include "src/plexus/link/PlexusAddress.h"
+#include "src/plexus/link/PlexusService.h"
 #include "src/plexus/link/PlexusWire.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/model/AuditEntry.h"
@@ -181,8 +182,8 @@ PlexusLinks::PlexusLinks(UserDatabase& database, const network::ServerIdentity& 
     dials_->ownKey = ownKey_;
     dials_->finish = [this](quint64 linkId, DialOutcome outcome) { finishDial(linkId, std::move(outcome)); };
 
-    // Test hooks: a kind that keeps what it receives, and every expiry, for the test to read.
-    if (config_.testHooks) {
+    // Test hooks: a kind that keeps what it receives for the test to read (keepExpired() keeps every expiry).
+    if (config_.testHooks)
         registerKind(QStringLiteral("test/echo"), [this](const Item& item) {
             std::lock_guard<std::mutex> lock(testMutex_);
             testReceived_.push_back(QJsonObject{ {"from", formatFingerprint(item.link)}, {"seq", static_cast<double>(item.seq)},
@@ -190,18 +191,6 @@ PlexusLinks::PlexusLinks(UserDatabase& database, const network::ServerIdentity& 
             while (testReceived_.size() > kTestKept) testReceived_.pop_front();
             return Handled::Taken;
         });
-        onExpired([this](const Expired& e) {
-            QString alias;
-            if (const auto link = byFingerprint(e.link)) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                alias = link->row.alias;
-            }
-            std::lock_guard<std::mutex> lock(testMutex_);
-            testExpired_.push_back(QJsonObject{ {"alias", alias}, {"seq", static_cast<double>(e.seq)}, {"kind", e.kind},
-                                                {"body", QString::fromLatin1(e.body.toBase64())} });
-            while (testExpired_.size() > kTestKept) testExpired_.pop_front();
-        });
-    }
 }
 
 PlexusLinks::~PlexusLinks() {
@@ -237,21 +226,11 @@ void PlexusLinks::setAuditSink(AuditSink sink) { audit_ = std::move(sink); }
 
 void PlexusLinks::setChangeListener(std::function<void()> listener) { changeListener_ = std::move(listener); }
 
-void PlexusLinks::setPeersListener(std::function<void()> listener) { peersListeners_.push_back(std::move(listener)); }
-
-void PlexusLinks::setTickHook(std::function<void()> hook) { tickHooks_.push_back(std::move(hook)); }
-
-void PlexusLinks::setLinkDropHook(std::function<void(quint64, bool)> hook) { linkDropHooks_.push_back(std::move(hook)); }
-
-void PlexusLinks::setLinkDroppingHook(std::function<void(quint64)> hook) { linkDroppingHooks_.push_back(std::move(hook)); }
-
-void PlexusLinks::setLinkCutHook(std::function<void(quint64)> hook) { linkCutHooks_.push_back(std::move(hook)); }
-
 void PlexusLinks::linkCut(quint64 linkId) {
     if (linkId == 0) return;
-    for (const auto& hook : linkCutHooks_) {
+    for (PlexusService* service : services_) {
         try {
-            hook(linkId);
+            service->onLinkCut(linkId);
         } catch (const std::exception& e) {
             qWarning() << "plexus: a link cut hook failed:" << e.what();
         }
@@ -375,12 +354,12 @@ QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
     // What is kept for the server behind it is looked at before it goes, outside every lock.
     const auto named = byAlias(normalizedAlias(aliasText));
     if (named)
-        for (const auto& hook : linkDroppingHooks_) hook(named->row.id);
+        for (PlexusService* service : services_) service->onLinkDropping(named->row.id);
 
     quint64 droppedId = 0;
     const QString error = removeLocked(aliasText, actor, &droppedId);
     if (droppedId != 0)
-        for (const auto& hook : linkDropHooks_) hook(droppedId, true);
+        for (PlexusService* service : services_) service->onLinkDropped(droppedId, true);
     linkCut(droppedId);
     return error;
 }
@@ -478,12 +457,12 @@ QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprin
                    && !sameFingerprint(named->row.fingerprint, *parsed);
     }
     if (takesNewKey)
-        for (const auto& hook : linkDroppingHooks_) hook(named->row.id);
+        for (PlexusService* service : services_) service->onLinkDropping(named->row.id);
 
     quint64 droppedId = 0;
     const QString error = approveLocked(aliasText, fingerprintText, actor, &droppedId);
     if (droppedId != 0)
-        for (const auto& hook : linkDropHooks_) hook(droppedId, false);
+        for (PlexusService* service : services_) service->onLinkDropped(droppedId, false);
     linkCut(droppedId);
     return error;
 }
@@ -982,11 +961,6 @@ QByteArray PlexusLinks::peerIcon(quint64 linkId, const QString& hash) {
 void PlexusLinks::registerKind(const QString& kind, Handler handler) {
     std::lock_guard<std::mutex> lock(handlersMutex_);
     handlers_.insert(kind, std::move(handler));
-}
-
-void PlexusLinks::onExpired(ExpiryHook hook) {
-    std::lock_guard<std::mutex> lock(handlersMutex_);
-    expiryHooks_.push_back(std::move(hook));
 }
 
 std::vector<PlexusLinks::Peer> PlexusLinks::peers() const {
@@ -2102,7 +2076,7 @@ void PlexusLinks::tickOnce() {
     }
     if (tell && changeListener_) changeListener_();
     if (tellPeers)
-        for (const auto& listener : peersListeners_) listener();
+        for (PlexusService* service : services_) service->onPeersChanged();
 
     // The relay's allowlist, once at the first tick and whenever it changed.
     if (mediaListener_ && !gone_.load()) {
@@ -2118,10 +2092,10 @@ void PlexusLinks::tickOnce() {
     }
 
     // The DM side's own timers (heads, answers waited for), outside every lock, as the listeners are.
-    for (const auto& hook : tickHooks_) {
+    for (PlexusService* service : services_) {
         if (gone_.load()) break;
         try {
-            hook();
+            service->onTick();
         } catch (const std::exception& e) {
             qWarning() << "plexus: a tick hook failed:" << e.what();
         }
@@ -2239,12 +2213,6 @@ void PlexusLinks::sweepExpired(qint64 nowWall) {
         for (auto& [id, link] : links_) all.push_back(link);
     }
 
-    std::vector<ExpiryHook> hooks;
-    {
-        std::lock_guard<std::mutex> lock(handlersMutex_);
-        hooks = expiryHooks_;
-    }
-
     for (const auto& link : all) {
         quint64 after = 0;
         quint64 id = 0;
@@ -2281,9 +2249,10 @@ void PlexusLinks::sweepExpired(qint64 nowWall) {
 
             for (const QueueItem& item : expired) {
                 const Expired e{ fingerprint, item.seq, item.kind, item.body, item.createdAtMs };
-                for (const ExpiryHook& hook : hooks) {
+                if (config_.testHooks) keepExpired(e);
+                for (PlexusService* service : services_) {
                     try {
-                        hook(e);
+                        service->onExpired(e);
                     } catch (const std::exception& ex) {
                         qWarning() << "plexus: an expiry hook failed:" << ex.what();
                     }
@@ -2393,6 +2362,18 @@ qint64 PlexusLinks::backoffCapMs() const { return config_.testHooks ? kTestBacko
 qint64 PlexusLinks::sweepEveryMs() const { return config_.testHooks ? kTestSweepEveryMs : kSweepEveryMs; }
 
 // --- Test hooks --------------------------------------------------------------------------------------
+
+void PlexusLinks::keepExpired(const Expired& e) {
+    QString alias;
+    if (const auto link = byFingerprint(e.link)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        alias = link->row.alias;
+    }
+    std::lock_guard<std::mutex> lock(testMutex_);
+    testExpired_.push_back(QJsonObject{ {"alias", alias}, {"seq", static_cast<double>(e.seq)}, {"kind", e.kind},
+                                        {"body", QString::fromLatin1(e.body.toBase64())} });
+    while (testExpired_.size() > kTestKept) testExpired_.pop_front();
+}
 
 PlexusLinks::EnqueueResult PlexusLinks::testEnqueue(const QString& alias, const QString& kind, const QByteArray& body, qint64 ttlMs) {
     EnqueueResult result;

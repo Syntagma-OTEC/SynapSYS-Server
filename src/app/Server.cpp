@@ -335,7 +335,7 @@ int Server::run(QCoreApplication& app) {
         plexus_->setChangeListener([ctx] { synapsys::controller::plexusLinksChanged(*ctx); });
         serverContext_->plexus = plexus_.get();
 
-        // Cross-server DMs ride on the links: their item kinds and hooks are in place before any link comes up.
+        // Cross-server DMs ride on the links: their item kinds are in place before any link comes up.
         plexusDm_ = std::make_unique<synapsys::services::PlexusDm>(userDatabase_, *plexus_, keyLog_.get(), *serverIdentity_,
                                                                    (*limiters_)[synapsys::app::Limit::Chat], synapsys::controller::plexusDmHost(*ctx));
         plexusDm_->setFiles(&messageController_->attachments());
@@ -343,7 +343,7 @@ int Server::run(QCoreApplication& app) {
         plexusDm_->start();
         serverContext_->plexusDm = plexusDm_.get();
 
-        // Plexus Hubs: their item kinds, the hub lane and hooks, before any link comes up.
+        // Plexus Hubs: their item kinds and the hub lane, before any link comes up.
         QStringList hubWarnings;
         const auto hubConfig = synapsys::services::PlexusHubs::Config::fromEnv(&hubWarnings);
         for (const QString& warning : hubWarnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";
@@ -427,6 +427,11 @@ int Server::run(QCoreApplication& app) {
             synapsys::services::PlexusHubCalls::Host{ dmHost.toDevice, hubHost.toAccounts, hubHost.audit });
         plexusHubCalls_->start();
         serverContext_->plexusHubCalls = plexusHubCalls_.get();
+
+        // Every link hook reaches the services in this order, before any link is up.
+        for (synapsys::services::PlexusService* service : std::initializer_list<synapsys::services::PlexusService*>{
+                 plexusDm_.get(), plexusHubs_.get(), plexusCalls_.get(), plexusHubCalls_.get() })
+            plexus_->addService(service);
     }
 
     QThread* statusThread = new QThread();

@@ -23,7 +23,7 @@
  * are up, the one dialed by the server with the lower fingerprint stays.
  *
  * Each link has a persistent queue of items {seq, kind, body}, bounded in
- * items and bytes and dropped after a time to live, with an expiry hook. The
+ * items and bytes and dropped after a time to live, the services told. The
  * sender sends in order from the oldest unacknowledged after every connect,
  * within a window and paced to its own inbound limits; the receiver takes an
  * item only as the next in order (or after a jump the sender marks: the items
@@ -73,9 +73,8 @@
  * (hub frames whose op is file or fileAnswer, plexus::hubFileFrame())
  * count against a budget of their own beside it (kHubFileFramesPerSecond,
  * kHubFileBytesPerMinute), and a frame whose op disagrees with its lane is
- * malformed. The hooks a
- * service sets (peers, tick, link drop, link cut) take several listeners: each
- * set...() adds one, told in the order they were added.
+ * malformed. Each PlexusService added is told of every hook, in the order
+ * they were added.
  */
 
 #pragma once
@@ -112,6 +111,7 @@ namespace synapsys::network { class ServerIdentity; class SecureLayer; class Out
 namespace synapsys::services {
 
     class UserDatabase;
+    class PlexusService;
 
     /** @brief The links, their connections and their queues. */
     class PlexusLinks {
@@ -178,9 +178,6 @@ namespace synapsys::services {
             qint64 createdAtMs = 0;
         };
 
-        /** @brief Told of each expired item, on the tick thread. */
-        using ExpiryHook = std::function<void(const Expired&)>;
-
         /**
          * @brief Hands a dialed connection to the reactor. Called on a dial thread.
          * @return false when it could not be taken; the descriptor is then the adopter's to close.
@@ -208,42 +205,8 @@ namespace synapsys::services {
         /** @brief Called on the tick thread, at most once a tick, after anything shown on the page changed. */
         void setChangeListener(std::function<void()> listener);
 
-        /**
-         * @brief Adds a listener called on the tick thread, at most once a tick, after what members see of the links changed.
-         *
-         * A link added, removed or given a new key, or one whose state
-         * changed (up or down): what peers() says, not the queue counts.
-         * At start, before start().
-         */
-        void setPeersListener(std::function<void()> listener);
-
-        /** @brief Adds a hook called on the tick thread at every tick, after sending. At start, before start(). */
-        void setTickHook(std::function<void()> hook);
-
-        /**
-         * @brief Adds a hook told when a link goes or its key is replaced: what was kept for the server behind it is no longer its.
-         *
-         * Called after the change is written, outside every lock, on the
-         * thread of the operator's action. At start, before start().
-         */
-        void setLinkDropHook(std::function<void(quint64 linkId, bool removed)> hook);
-
-        /**
-         * @brief Adds a hook told just before a link is removed or takes a new key, while what is kept for it is still there.
-         *
-         * Outside every lock, on the operator's thread; the change may still
-         * be refused after it. At start, before start().
-         */
-        void setLinkDroppingHook(std::function<void(quint64 linkId)> hook);
-
-        /**
-         * @brief Adds a hook told when a link is removed, blocked, paused or takes another key.
-         *
-         * Called after the change, outside every lock, on the thread of the
-         * operator's action (or the receiving worker, for a link paused by
-         * its strikes). At start, before start().
-         */
-        void setLinkCutHook(std::function<void(quint64 linkId)> hook);
+        /** @brief Adds a service told of every hook (PlexusService), in the order added; at start, before start(). */
+        void addService(PlexusService* service) { services_.push_back(service); }
 
         /** @brief Announces call/v1 in every hello from now on; at start, before start(). */
         void setCallsFeature(bool on) { callsFeature_.store(on); }
@@ -414,9 +377,6 @@ namespace synapsys::services {
         /** @brief Sets the handler of @p kind; at start, before any link is up. */
         void registerKind(const QString& kind, Handler handler);
 
-        /** @brief Adds a hook told of every expired item; at start. */
-        void onExpired(ExpiryHook hook);
-
         /** @return The largest file the server at @p link takes, as its last hello said; 0 before one. */
         int peerMaxAttachmentMb(const QByteArray& link) const;
 
@@ -473,6 +433,8 @@ namespace synapsys::services {
         void tickOnce();
         void pump(const std::shared_ptr<Link>& link);
         void sweepExpired(qint64 nowWall);
+        /** @brief Under test hooks: keeps an expired item for testObserved(). */
+        void keepExpired(const Expired& e);
         void saveDirty();
         void wake();
 
@@ -517,7 +479,7 @@ namespace synapsys::services {
         /** @brief Audits a link's media as taken: its flags, the addresses it announced and those the relay does not take. */
         void auditMedia(const QString& alias, const QByteArray& fingerprint, const plexuscall::Media& media, const QStringList& refused);
 
-        /** @brief Tells whom it concerns that @p linkId was cut (setLinkCutHook()). Outside every lock. */
+        /** @brief Tells the services that @p linkId was cut. Outside every lock. */
         void linkCut(quint64 linkId);
         FrameResult receiveAck(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
         FrameResult confirm(const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
@@ -561,18 +523,13 @@ namespace synapsys::services {
 
         std::mutex handlersMutex_;
         QHash<QString, Handler> handlers_;
-        std::vector<ExpiryHook> expiryHooks_;
         QSet<QString> unknownKindsLogged_;
 
         std::mutex opMutex_;   ///< Operator actions, one at a time.
 
         AuditSink audit_;
         std::function<void()> changeListener_;
-        std::vector<std::function<void()>> peersListeners_;
-        std::vector<std::function<void()>> tickHooks_;
-        std::vector<std::function<void(quint64, bool)>> linkDropHooks_;
-        std::vector<std::function<void(quint64)>> linkDroppingHooks_;
-        std::vector<std::function<void(quint64)>> linkCutHooks_;
+        std::vector<PlexusService*> services_;   ///< Added at start, read without a lock after.
         LiveHandler liveHandler_;
         LiveHandler hubLiveHandler_;
         std::function<void(quint64)> liveResetHook_;

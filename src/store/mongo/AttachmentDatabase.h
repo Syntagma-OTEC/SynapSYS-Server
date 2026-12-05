@@ -135,6 +135,9 @@ namespace synapsys::services {
          */
         QByteArray chunk(const QString& id, int index);
 
+        /** @return Chunks [@p from, @p to) of an attachment joined; empty when one is missing. */
+        QByteArray chunks(const QString& id, int from, int to);
+
         /**
          * @brief Whether every id names one of this user's unsent channel uploads.
          * @param ids The attachments a message is about to name.

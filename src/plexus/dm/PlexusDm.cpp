@@ -37,17 +37,9 @@ namespace {
 
     /** @brief The error of a refused enqueue, as the client is told. */
     QString enqueueError(PlexusLinks::Enqueued e) {
-        switch (e) {
-            case PlexusLinks::Enqueued::Ok:           return QString();
-            case PlexusLinks::Enqueued::NoSuchLink:
-            case PlexusLinks::Enqueued::Blocked:      return QStringLiteral("NOT_LINKED");
-            case PlexusLinks::Enqueued::QueueFull:    return QStringLiteral("PEER_UNREACHABLE");
-            case PlexusLinks::Enqueued::TooLarge:     return QStringLiteral("MESSAGE_TOO_LONG");
-            case PlexusLinks::Enqueued::Stopped:      return QStringLiteral("SERVER_BUSY");
-            case PlexusLinks::Enqueued::InvalidKind:
-            case PlexusLinks::Enqueued::StorageError: return QStringLiteral("SERVER_ERROR");
-        }
-        return QStringLiteral("SERVER_ERROR");
+        static constexpr EnqueueCodes kCodes = { nullptr, "NOT_LINKED", "NOT_LINKED", "PEER_UNREACHABLE", "MESSAGE_TOO_LONG",
+                                                 "SERVER_ERROR", "SERVER_BUSY", "SERVER_ERROR" };
+        return synapsys::services::enqueueError(e, kCodes);
     }
 
     /** @brief The lookup's status word for an error code. */
@@ -126,9 +118,7 @@ void PlexusDm::start() {
             forked_.insert(p.linkId);
         }
 
-    const auto bind = [this](Handled (PlexusDm::*handler)(const Item&)) {
-        return [this, handler](const Item& item) { return stopped_.load() ? Handled::Retry : (this->*handler)(item); };
-    };
+    const auto bind = [this](Handled (PlexusDm::*handler)(const Item&)) { return whileRunning(this, handler, stopped_); };
     links_.registerKind(kind::Keys, bind(&PlexusDm::onKeys));
     links_.registerKind(kind::KeysAns, bind(&PlexusDm::onKeysAnswer));
     links_.registerKind(kind::Request, bind(&PlexusDm::onRequest));
@@ -154,16 +144,6 @@ void PlexusDm::start() {
         std::lock_guard<std::mutex> lock(blockedMutex_);
         for (const Store::BlockedUser& b : blocked) blockedUsers_[{ b.fingerprint, b.remoteUserId }] = b;
     }
-
-    links_.onExpired([this](const PlexusLinks::Expired& e) { if (!stopped_.load()) onExpired(e); });
-    links_.setLinkDroppingHook([this](quint64 linkId) { if (!stopped_.load()) linkDropping(linkId); });
-    links_.setTickHook([this] { if (!stopped_.load()) tick(); });
-    links_.setPeersListener([this] { if (!stopped_.load()) peersChanged(); });
-    links_.setLinkDropHook([this](quint64 linkId, bool removed) {
-        // Removed: the database dropped its rows with the link's. A new key: dropped here.
-        if (!removed && !store_.dropLink(linkId)) qWarning() << "plexus dm: what was kept for link" << linkId << "could not be dropped";
-        linkDropped(linkId, removed);
-    });
 }
 
 void PlexusDm::stop() {
@@ -177,22 +157,11 @@ std::optional<PlexusDm::Route> PlexusDm::route(const QByteArray& fingerprint) co
         if (!plexus::sameFingerprint(p.fingerprint, fingerprint)) continue;
         if (p.blocked) return std::nullopt;
 
-        Route r;
-        r.linkId = p.linkId;
-        r.fingerprint = p.fingerprint;
-        r.server = serverHex(p.fingerprint);
-        r.alias = p.alias;
-        // The key its hellos proved, and only while it is the one the fingerprint pins.
-        if (p.peerKey.size() == crypto_sign_PUBLICKEYBYTES && plexus::sameFingerprint(plexus::fingerprintOf(p.peerKey), p.fingerprint))
-            r.peerKey = p.peerKey;
-        r.up = p.up && !r.peerKey.isEmpty();
+        Route r(p);
         r.dm = p.features.contains(plexus::kFeatureDm);
         r.dm2 = r.dm && p.features.contains(plexus::kFeatureDm2);
         r.friends = r.dm && p.features.contains(plexus::kFeatureFriend);
         r.profiles = r.dm2 && p.features.contains(plexus::kFeatureProfile);
-        r.peerMaxFileMb = p.peerMaxFileMb;
-        r.calls = p.calls;
-        r.media = p.media;
         std::lock_guard<std::mutex> lock(mutex_);
         r.forked = forked_.contains(p.linkId) || unproven_.contains(p.linkId);
         return r;
@@ -216,7 +185,7 @@ QJsonArray PlexusDm::peersJson() const {
         // what a member may send there, and the server as it names itself (its icon fetched like an avatar).
         // how a call with someone there can go: hosted there (host) or here (relay).
         const plexuscall::Ways ways = plexuscall::waysWith(own, p.media, p.calls);
-        out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->server}, {"serverKey", b64(r->peerKey)},
+        out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->fp}, {"serverKey", b64(r->peerKey)},
                                 {"up", r->up}, {"dm", r->dm}, {"friends", r->friends}, {"logForked", r->forked},
                                 {"maxFileMb", r->up ? fileLimitMb(*r) : 0}, {"name", p.peerName}, {"iconHash", p.peerIconHash},
                                 {"calls", QJsonObject{ {"host", ways.host}, {"relay", ways.relay} }} });
@@ -258,7 +227,7 @@ QString PlexusDm::ask(const Route& route, const Question& question) {
 
     Pending p;
     p.linkId = route.linkId;
-    p.server = route.server;
+    p.server = route.fp;
     p.alias = route.alias;
     p.question = question;
     p.witness = held;
@@ -295,7 +264,7 @@ QString PlexusDm::askConsistency(const Route& route, uint64_t userId, const QStr
 
     Pending p;
     p.linkId = route.linkId;
-    p.server = route.server;
+    p.server = route.fp;
     p.alias = route.alias;
     p.consistency = true;
     p.question.userId = userId;
@@ -432,7 +401,7 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
             held.keyNonce = key.nonce;
             held.keyCiphertext = key.ciphertext;
 
-            QJsonObject frame = remoteCopyFrame(route.server, route.alias, item.toUserId, item.fromDeviceId, held.timestampMs,
+            QJsonObject frame = remoteCopyFrame(route.fp, route.alias, item.toUserId, item.fromDeviceId, held.timestampMs,
                                                 item.first->envelope.bodyJson(), key.toJson(), held.sendId);
             quint64 rowId = 0;
             if (db_.queueDmMessageMailbox(from, key.deviceId, held, kMaxMessagesPerDevice, kMaxMessagesPerSender, &rowId)
@@ -502,7 +471,7 @@ QString PlexusDm::end(const Route& route, uint64_t fromUserId, const QString& fr
     }
 
     // Every other device of the sender is told whose conversation ended.
-    const QJsonObject toUs{ {"toServer", route.server}, {"alias", route.alias}, {"fromUserId", QString::number(fromUserId)},
+    const QJsonObject toUs{ {"toServer", route.fp}, {"alias", route.alias}, {"fromUserId", QString::number(fromUserId)},
                             {"fromDeviceId", fromDeviceId}, {"toUserId", QString::number(toUserId)} };
     for (const QString& device : db_.deviceList(fromUserId).devices)
         if (device != fromDeviceId) holdOwn(fromUserId, device, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toUs);
@@ -556,7 +525,7 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     if (!send.edit.isEmpty()) {
         for (const Key& key : send.envelope.keys) {
             if (!key.own) continue;
-            QJsonObject copy = remoteCopyFrame(route.server, route.alias, send.toUserId, send.fromDeviceId, send.timestampMs,
+            QJsonObject copy = remoteCopyFrame(route.fp, route.alias, send.toUserId, send.fromDeviceId, send.timestampMs,
                                                send.envelope.bodyJson(), key.toJson(), sendId);
             copy.insert(QStringLiteral("edit"), send.edit);
             holdOwn(send.fromUserId, key.deviceId, send.fromDeviceId, QStringLiteral("COPY"), MAGIC_DM_MESSAGE_SENT_COPY, copy);
@@ -581,7 +550,7 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
         held.keyNonce = key.nonce;
         held.keyCiphertext = key.ciphertext;
 
-        QJsonObject frame = remoteCopyFrame(route.server, route.alias, send.toUserId, send.fromDeviceId, send.timestampMs,
+        QJsonObject frame = remoteCopyFrame(route.fp, route.alias, send.toUserId, send.fromDeviceId, send.timestampMs,
                                             send.envelope.bodyJson(), key.toJson(), sendId);
         quint64 rowId = 0;
         if (db_.queueDmMessageMailbox(send.fromUserId, key.deviceId, held, kMaxMessagesPerDevice, kMaxMessagesPerSender, &rowId)
@@ -629,7 +598,7 @@ void PlexusDm::holdOwn(uint64_t userId, const QString& deviceId, const QString& 
 
 void PlexusDm::status(const Route& route, uint64_t fromUserId, uint64_t toUserId, const QByteArray& sendId, const QString& state,
                       const QString& error, std::optional<quint32> listVersion) {
-    QJsonObject payload{ {"toServer", route.server}, {"alias", route.alias}, {"toUserId", QString::number(toUserId)},
+    QJsonObject payload{ {"toServer", route.fp}, {"alias", route.alias}, {"toUserId", QString::number(toUserId)},
                          {"sendId", b64(sendId)}, {"state", state} };
     if (!error.isEmpty()) payload.insert(QStringLiteral("error"), error);
     if (listVersion) payload.insert(QStringLiteral("listVersion"), static_cast<qint64>(*listVersion));
@@ -904,7 +873,7 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
         return Handled::Taken;
     }
 
-    QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
+    QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
                          {"fromName", req->fromName}, {"fromDeviceId", req->fromDeviceId}, {"toDeviceId", req->toDeviceId},
                          {"device", req->device},
                          {"ephemeralPublicKey", req->ephemeralPublicKey}, {"spkKeyId", req->spkKeyId},
@@ -958,7 +927,7 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
     if (blockedEitherWay(*r, c->toUserId, c->fromUserId)) return Handled::Dropped;
 
-    const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
+    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
                                {"fromName", c->fromName}, {"fromDeviceId", c->fromDeviceId} };
     std::vector<RemoteControl> controls{ RemoteControl{ c->toUserId, c->toDeviceId, c->fromDeviceId, QStringLiteral("ACCEPT"), payload, 0 } };
     std::vector<RemoteMessage> none;
@@ -990,7 +959,7 @@ PlexusDm::Handled PlexusDm::onReject(const Item& item) {
     if (!rejectsPerRemote_.take(QStringLiteral("%1:%2").arg(r->linkId).arg(c->fromUserId))) return Handled::Dropped;
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
 
-    const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
+    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
                                {"fromDeviceId", c->fromDeviceId}, {"reason", QStringLiteral("KEYS")} };
     std::vector<RemoteControl> controls{ RemoteControl{ c->toUserId, c->toDeviceId, c->fromDeviceId, QStringLiteral("REJECT"), payload, 0 } };
     std::vector<RemoteMessage> none;
@@ -1011,7 +980,7 @@ PlexusDm::Handled PlexusDm::onEnd(const Item& item) {
     if (!c || !r) return Handled::Dropped;
 
     // On every device of the member, held: the conversation ends everywhere.
-    const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
+    const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
                                {"fromDeviceId", c->fromDeviceId} };
     std::vector<RemoteControl> controls;
     for (const QString& device : db_.deviceList(c->toUserId).devices)
@@ -1113,7 +1082,7 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     std::vector<RemoteMessage> messages;
     for (const Key& k : m->envelope.keys) {
         if (!m->edit.isEmpty()) {
-            const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
+            const QJsonObject payload{ {"fromServer", r->fp}, {"alias", r->alias}, {"fromUserId", QString::number(from)},
                                        {"fromDeviceId", m->fromDeviceId}, {"messageId", m->edit},
                                        {"timestamp", QString::number(m->timestampMs)}, {"body", m->envelope.bodyJson()},
                                        {"key", k.toJson()}, {"sendId", sendId} };
@@ -1175,7 +1144,7 @@ bool PlexusDm::pushControl(const RemoteControl& c, quint32 magic) {
 
 bool PlexusDm::pushMessage(const Route& route, uint64_t fromUserId, const RemoteMessage& m) {
     if (!host_.toDevice) return false;
-    QJsonObject frame = remoteReceiveFrame(route.server, route.alias, fromUserId, m.fromDeviceId, m.timestampMs,
+    QJsonObject frame = remoteReceiveFrame(route.fp, route.alias, fromUserId, m.fromDeviceId, m.timestampMs,
                                            QJsonObject{ {"ciphertext", m.ciphertext}, {"nonce", m.nonce} }, m.key.toJson(), m.sendId);
     if (m.rowId != 0) frame = withMailboxRow(frame, m.rowId, "messages");
     return host_.toDevice(m.toUserId, m.toDeviceId, MAGIC_DM_MESSAGE_RECEIVE, 0, frame);
@@ -1243,7 +1212,7 @@ PlexusDm::Handled PlexusDm::onDevChange(const Item& item) {
     for (const uint64_t member : d->toUserIds)
         if (partners.contains(member)) told.insert(member);
     if (!told.isEmpty() && host_.toAccounts)
-        host_.toAccounts(told, MAGIC_DEVICE_LIST_CHANGED, QJsonObject{ {"server", r->server}, {"alias", r->alias},
+        host_.toAccounts(told, MAGIC_DEVICE_LIST_CHANGED, QJsonObject{ {"server", r->fp}, {"alias", r->alias},
                                                                       {"userId", QString::number(d->fromUserId)},
                                                                       {"version", static_cast<qint64>(d->version)} });
     return Handled::Taken;
@@ -1418,6 +1387,7 @@ PlexusDm::Handled PlexusDm::onConsAnswer(const Item& item) {
 // --- Timers ---------------------------------------------------------------------------------------------
 
 void PlexusDm::onExpired(const PlexusLinks::Expired& e) {
+    if (stopped_.load()) return;
     const auto r = route(e.link);
 
     // A key or consistency question: its asker is told the other server did not answer.
@@ -1459,7 +1429,8 @@ std::optional<std::tuple<uint64_t, uint64_t, QByteArray>> PlexusDm::sendOf(const
     return std::nullopt;
 }
 
-void PlexusDm::linkDropping(quint64 linkId) {
+void PlexusDm::onLinkDropping(quint64 linkId) {
+    if (stopped_.load()) return;
     // Noted while they are still there: told of once the link went or took its new key, under the server they were sent to.
     const auto shown = label(linkId);
     if (!shown) return;
@@ -1468,7 +1439,8 @@ void PlexusDm::linkDropping(quint64 linkId) {
     dropping_[linkId] = { *shown, std::move(sends) };
 }
 
-void PlexusDm::tick() {
+void PlexusDm::onTick() {
+    if (stopped_.load()) return;
     const qint64 now = steadyMs();
 
     // Questions past their wait: the other server did not answer in time.
@@ -1567,11 +1539,13 @@ void PlexusDm::tick() {
     }
 }
 
-void PlexusDm::peersChanged() {
-    if (host_.peersChanged) host_.peersChanged();
+void PlexusDm::onPeersChanged() {
+    if (!stopped_.load() && host_.peersChanged) host_.peersChanged();
 }
 
-void PlexusDm::linkDropped(quint64 linkId, bool removed) {
+void PlexusDm::onLinkDropped(quint64 linkId, bool removed) {
+    // Removed: the database dropped its rows with the link's. A new key: dropped here.
+    if (!removed && !store_.dropLink(linkId)) qWarning() << "plexus dm: what was kept for link" << linkId << "could not be dropped";
     std::vector<Pending> gone;
     std::optional<std::pair<std::pair<QString, QString>, std::vector<Store::Sent>>> sends;
     {
@@ -1608,7 +1582,7 @@ void PlexusDm::linkDropped(quint64 linkId, bool removed) {
     // Every send that had no answer yet: refused, under the server it was sent to.
     if (!sends) return;
     Route old;
-    old.server = sends->first.first;
+    old.fp = sends->first.first;
     old.alias = sends->first.second;
     const QString error = removed ? QStringLiteral("NOT_LINKED") : QStringLiteral("KEY_CHANGED");
     for (const Store::Sent& sent : sends->second)

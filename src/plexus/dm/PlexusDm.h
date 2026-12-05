@@ -43,7 +43,7 @@
  * people on linked servers, and forgetting an account that is gone.
  *
  * Threads: item handlers run on the link's receiving worker, the expiry hook
- * and tick() on the link layer's tick thread, the home-side calls on client
+ * and onTick() on the link layer's tick thread, the home-side calls on client
  * workers. Memory state is under one mutex, never held across a database
  * call, an enqueue or a send.
  */
@@ -54,7 +54,8 @@
 #include "src/rules/plexus/PlexusDmRules.h"
 #include "src/plexus/dm/PlexusDmStore.h"
 #include "src/rules/plexus/PlexusPeopleRules.h"
-#include "src/plexus/link/PlexusLinks.h"
+#include "src/plexus/link/PeerRoute.h"
+#include "src/plexus/link/PlexusService.h"
 #include "src/services/RateLimiter.h"
 
 #include <QByteArray>
@@ -84,7 +85,7 @@ namespace synapsys::services {
     class ServerProfile;
 
     /** @brief The service: the item kinds, the home side's sends and questions, heads, waits. */
-    class PlexusDm {
+    class PlexusDm : public PlexusService {
     public:
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
         struct Host {
@@ -111,19 +112,11 @@ namespace synapsys::services {
         };
 
         /** @brief One linked server as a frame is routed to it. */
-        struct Route {
-            quint64 linkId = 0;
-            QByteArray fingerprint;   ///< Raw.
-            QString server;           ///< As the wire names it: 64 lower-case hex digits.
-            QString alias;
-            QByteArray peerKey;       ///< Pinned by the fingerprint; empty before the first hello.
-            bool up = false;
+        struct Route : PeerRoute {
+            using PeerRoute::PeerRoute;
             bool dm = false;          ///< The link agreed on dm/v1.
             bool forked = false;      ///< Its key log contradicted itself.
             bool dm2 = false;         ///< The link agreed on dm/v2: files, profiles, blocks, forgetting.
-            int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
-            bool calls = false;       ///< The link agreed on call/v1.
-            plexuscall::Media media;  ///< What it announced of its calls.
             bool friends = false;     ///< The link agreed on friend/v1: its people understand friend requests.
             bool profiles = false;    ///< The link agreed on profile/v1: banner, bio and status go with a profile.
         };
@@ -372,12 +365,6 @@ namespace synapsys::services {
         /** @brief Writes the records of @p fresh for @p m's recipient, with an orphan's life until the message is held. */
         QString parkFiles(const Route& route, const plexusdm::MessageItem& m, const QStringList& fresh);
 
-        /** @brief Notes a pushed file refused over a cap or a budget, for the message that names it (30 minutes at most). */
-        void refuseFile(const QString& parkedId, const QString& why);
-
-        /** @return Why a pushed file was refused, taking the note (the message naming it is refused once); empty for none. */
-        QString takeRefusal(const QString& parkedId, bool take);
-
         /** @brief Sends a member's profile over @p route to @p toUserIds there (a request, an acceptance, or a change). */
         void sendProfile(const Route& route, uint64_t userId, const QList<uint64_t>& toUserIds, bool always);
 
@@ -396,17 +383,17 @@ namespace synapsys::services {
         /** @brief Logged once per link: a peer with only dm/v1 gets no files, profiles or forgets. */
         void noDm2(const Route& route, const char* what);
 
-        void onExpired(const PlexusLinks::Expired& expired);
+        void onExpired(const PlexusLinks::Expired& expired) override;
 
         /** @brief A link is about to go or take a new key: its sends waiting for an answer are noted, to be told of after. */
-        void linkDropping(quint64 linkId);
+        void onLinkDropping(quint64 linkId) override;
 
         /** @brief The send an item of ours was, if it was one: {from, to, sendId}. */
         static std::optional<std::tuple<uint64_t, uint64_t, QByteArray>> sendOf(const QString& kind, const QByteArray& body);
-        void tick();
+        void onTick() override;
         void tickPeople(qint64 nowSteadyMs);
-        void peersChanged();
-        void linkDropped(quint64 linkId, bool removed);
+        void onPeersChanged() override;
+        void onLinkDropped(quint64 linkId, bool removed) override;
 
         /** @brief The answer B gives to a key question it answers: B's signed answer, as the local one, or empty. */
         QJsonObject keysAnswer(plexusdm::Want want, uint64_t target, bool spendOneTimeKeys);
@@ -508,8 +495,7 @@ namespace synapsys::services {
         RateLimiter serverProfilesPerLink_;
         RateLimiter forgetsPerLink_;
         qint64 filesMaxBytes_ = 0;                          ///< PLEXUS_FILES_MAX_MB: parked bytes one link may hold.
-        QHash<QString, std::pair<QString, qint64>> refusedFiles_;  ///< Parked id -> (why, steady ms): chunks dropped over a cap.
-        std::deque<QString> refusedOrder_;
+        RefusedFiles refusedFiles_;                         ///< Pushed files refused over a cap or a budget, for the message naming them.
         std::map<std::pair<quint64, uint64_t>, qint64> profileDue_;   ///< (link, member) -> steady ms a changed profile may go.
         std::map<std::pair<quint64, uint64_t>, qint64> profileSentAt_;///< (link, member) -> steady ms one went.
         std::map<quint64, std::pair<QByteArray, qint64>> serverProfileSent_;  ///< link -> (hash, steady ms) of the last sent.

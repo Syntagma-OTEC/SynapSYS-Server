@@ -85,7 +85,8 @@
 #include "src/rules/plexus/PlexusHubRules.h"
 #include "src/plexus/hubs/PlexusHubSearch.h"
 #include "src/plexus/hubs/PlexusHubStore.h"
-#include "src/plexus/link/PlexusLinks.h"
+#include "src/plexus/link/PeerRoute.h"
+#include "src/plexus/link/PlexusService.h"
 #include "src/services/RateLimiter.h"
 
 #include <QByteArray>
@@ -117,7 +118,7 @@ namespace synapsys::services {
     class PlexusHubCalls;
 
     /** @brief The service: hosted hubs, hubs taken part in, the item kinds, the live lane, the members' and operators' requests. */
-    class PlexusHubs {
+    class PlexusHubs : public PlexusService {
     public:
         /** @brief The operator's limits, from the .env. */
         struct Config {
@@ -393,18 +394,10 @@ namespace synapsys::services {
         using Handled = PlexusLinks::Handled;
 
         /** @brief One linked server as hubs route to it. */
-        struct Route {
-            quint64 linkId = 0;
-            QString fp;              ///< 64 lower-case hex digits.
-            QString alias;
-            QByteArray key;          ///< Its identity key as its hellos proved it; empty before one.
-            QString name;            ///< Its own name for itself, cleaned.
-            QString iconHash;
-            int peerMaxFileMb = 0;   ///< The largest file it takes, as its hello said.
-            bool up = false;
+        struct Route : PeerRoute {
+            using PeerRoute::PeerRoute;
             bool hub = false;        ///< The link agreed on hub/v1.
             bool cards2 = false;     ///< And profile/v1: it takes version 2 cards.
-            bool blocked = false;
         };
 
         /** @brief A live request waiting for the host's answer. */
@@ -613,12 +606,12 @@ namespace synapsys::services {
         void takeAnswer(const Route& route, const QJsonObject& frame);
         void forwardEvent(const Route& route, const QJsonObject& frame);
 
-        void onExpired(const PlexusLinks::Expired& expired);
-        void tick();
-        void peersChanged();
-        void linkDropping(quint64 linkId);
-        void linkDropped(quint64 linkId, bool removed);
-        void linkCut(quint64 linkId);
+        void onExpired(const PlexusLinks::Expired& expired) override;
+        void onTick() override;
+        void onPeersChanged() override;
+        void onLinkDropping(quint64 linkId) override;
+        void onLinkDropped(quint64 linkId, bool removed) override;
+        void onLinkCut(quint64 linkId) override;
 
         /** @brief Queues a post's or reply's files (hub/file) and the act itself for @p route in one batch, all or nothing. */
         QString pushWithFiles(const Route& route, uint64_t userId, const std::vector<AttachmentRecord>& files, const QByteArray& opBody);
@@ -683,10 +676,6 @@ namespace synapsys::services {
         qint64 hubFileBytes(const QString& hub, bool withReserved = true);
         void looseChanged(const QString& hub, qint64 delta);
         void forgetLoose(const QString& hub);
-
-        /** @brief Notes why a parked file was refused, for the act that names it (a half hour, at most 4096). */
-        void refuseFile(const QString& id, const QString& why);
-        QString refusalOf(const QString& id);
 
         /** @return A hub's file a member may read: in the hub, on a post (or their own upload), the member joined and not banned. */
         std::optional<AttachmentRecord> readableFile(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId);
@@ -917,8 +906,7 @@ namespace synapsys::services {
         RateLimiter parkBytesPerLink_;      ///< Host: file bytes parked per link an hour.
         RateLimiter newKeyRefusals_;        ///< Host: acts refused under a key not held yet, per (server, member), before a strike.
         std::atomic<int> pushing_{0};       ///< Home: pushes of files being queued now.
-        std::map<QString, std::pair<QString, qint64>> refusedFiles_;   ///< Host: parked id -> (why, steady ms); under mutex_.
-        std::deque<QString> refusedOrder_;
+        RefusedFiles refusedFiles_;         ///< Host: why parked files were refused, for the act naming them.
         std::mutex cacheMutex_;
         std::deque<std::pair<QString, QByteArray>> chunkCache_;       ///< Host: "id:index" -> chunk, the last few.
         qint64 lastInviteSweepMs_ = 0;   ///< Tick thread: when invites past their 30 days were last dropped.

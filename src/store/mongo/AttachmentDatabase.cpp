@@ -323,6 +323,16 @@ QByteArray AttachmentDatabase::chunk(const QString& id, int index) {
     return QByteArray(reinterpret_cast<const char*>(bin.bytes), static_cast<qsizetype>(bin.size));
 }
 
+QByteArray AttachmentDatabase::chunks(const QString& id, int from, int to) {
+    QByteArray out;
+    for (int index = from; index < to; ++index) {
+        const QByteArray piece = chunk(id, index);
+        if (piece.isEmpty()) return {};
+        out.append(piece);
+    }
+    return out;
+}
+
 bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, uint64_t owner) {
     if (ids.isEmpty()) return true;
 
