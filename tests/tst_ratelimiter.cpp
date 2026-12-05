@@ -11,6 +11,10 @@
 #include <QtTest>
 #include "src/services/RateLimiter.h"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 using synapsys::services::RateLimiter;
 
 class TestRateLimiter : public QObject {
@@ -33,6 +37,7 @@ private slots:
     void aBudgetBackToFullIsForgotten();
     void aBudgetSpendsAnAmountOrNothing();
     void keysAreClearedByAPart();
+    void racingTakesGetTheLastOneOnce();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -271,6 +276,30 @@ void TestRateLimiter::keysAreClearedByAPart() {
     QVERIFY(limiter.isAllowed(QStringLiteral("10.0.0.1|alice")));
     QVERIFY(limiter.isAllowed(QStringLiteral("10.0.0.2|alice")));
     QVERIFY(!limiter.isAllowed(QStringLiteral("10.0.0.1|bob")));
+}
+
+void TestRateLimiter::racingTakesGetTheLastOneOnce() {
+    // A budget's last token and a counter's last attempt each go to exactly one of the threads that race for it.
+    constexpr int kThreads = 16, kRounds = 200;
+    RateLimiter budget = RateLimiter::refilling(1, 3600);
+    RateLimiter counter(1, 3600, 3600);
+
+    for (RateLimiter* limiter : { &budget, &counter }) {
+        for (int round = 0; round < kRounds; ++round) {
+            const QString key = QString::number(round);
+            std::atomic<bool> go{ false };
+            std::atomic<int> won{ 0 };
+            std::vector<std::thread> threads;
+            for (int t = 0; t < kThreads; ++t)
+                threads.emplace_back([&] {
+                    while (!go.load()) std::this_thread::yield();
+                    if (limiter->take(key)) ++won;
+                });
+            go = true;
+            for (std::thread& t : threads) t.join();
+            QCOMPARE(won.load(), 1);
+        }
+    }
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)

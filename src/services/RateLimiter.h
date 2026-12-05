@@ -74,17 +74,35 @@ namespace synapsys::services {
             maxLockoutSeconds_ = std::max(lockoutSeconds_, maxLockoutSeconds);
         }
 
-        /**
-         * @return true if `key` is currently allowed to attempt (not locked out).
-         */
+        /** @return true if `key` is currently allowed to attempt (not locked out). */
         bool isAllowed(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
+            return allowedLocked(key);
+        }
+
+        /** @brief Spends one request, checked and counted under one lock. @return false when none is left. */
+        bool take(const QString& key) {
+            if (refilling_) return trySpend(key, 1.0);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!allowedLocked(key)) return false;
+            countLocked(key);
+            return true;
+        }
+
+        /** Records a failed attempt for `key`. Locks the key out if the threshold is now reached. */
+        void recordFailure(const QString& key) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            countLocked(key);
+        }
+
+    private:
+        /** @brief isAllowed()'s body. Caller holds the lock. */
+        bool allowedLocked(const QString& key) {
             prune(key);
 
             auto it = entries_.find(key);
             if (it == entries_.end()) {
-                // Not tracked while the table is full of keys that still
-                // count: it answers as the share of such keys it falls in does.
+                // Untracked with the table full: it answers as its overflow share does.
                 if (refilling_ || entries_.size() < maxEntries_) return true;
                 const auto shared = entries_.find(overflowKeyFor(key));
                 if (shared == entries_.end() || !lockedNow(*shared)) return true;
@@ -102,31 +120,15 @@ namespace synapsys::services {
             return true;
         }
 
-        /** @brief isAllowed(), then recordFailure() when it is: spends one request. @return false when none is left. */
-        bool take(const QString& key) {
-            if (!isAllowed(key)) return false;
-            recordFailure(key);
-            return true;
-        }
-
-        /** Records a failed attempt for `key`. Locks the key out if the threshold is now reached. */
-        void recordFailure(const QString& key) {
-            std::lock_guard<std::mutex> lock(mutex_);
+        /** @brief recordFailure()'s body. Caller holds the lock. */
+        void countLocked(const QString& key) {
             auto now = QDateTime::currentDateTimeUtc();
 
-            // Keys are whatever peers send, names and addresses among them, so
-            // their number is the peers' to choose. Bounded here: a key whose
-            // window and lockout are over makes room. A lockout, or the memory
-            // of one, is never dropped for a newcomer: a flood of made-up
-            // names must not wipe the lock on a real one. With no room, the
-            // newcomer is counted with the others that found none and fall
-            // in the same of kOverflowBuckets shares: a flood locks out its
-            // own share of newcomers, never all of them.
+            // Peers choose the keys: a spent key makes room, a lockout or its memory never does; else a newcomer counts in its share.
             auto it = trackLocked(key, false);
             if (it == entries_.end()) it = trackLocked(overflowKeyFor(key), true);
 
-            // A shared count never escalates: it speaks for keys that are
-            // not one guesser's, and only while the table is full.
+            // A shared count never escalates: it speaks for many keys, and only while the table is full.
             const bool shared = isOverflowKey(it.key());
             Entry& entry = *it;
 
@@ -160,6 +162,7 @@ namespace synapsys::services {
             }
         }
 
+    public:
         /**
          * @brief Spends @p amount of a refilling budget at once, if it holds that much now.
          *
