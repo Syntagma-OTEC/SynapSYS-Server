@@ -191,10 +191,10 @@ expect exactBase64@PlexusWire a_nums none
 expect exactBase64@PlexusWire a_four none
 expect exactBase64@PlexusWire a_bad none
 expect idFrom@handlers s_7 7
-expect idFrom@handlers s_007 7
-expect idFrom@handlers s_plus5 5
-expect idFrom@handlers s_space5 5
-expect idFrom@handlers s_5space 5
+expect idFrom@handlers s_007 0
+expect idFrom@handlers s_plus5 0
+expect idFrom@handlers s_space5 0
+expect idFrom@handlers s_5space 0
 expect idFrom@handlers s_minus1 0
 expect idFrom@handlers s_0 0
 expect idFrom@handlers s_1dot0 0
@@ -1419,7 +1419,7 @@ expect unsignedIn@PlexusDmRules a_nums none
 expect unsignedIn@PlexusDmRules a_four none
 expect unsignedIn@PlexusDmRules a_bad none
 expect userIdIn@PlexusDmRules s_7 7
-expect userIdIn@PlexusDmRules s_007 7
+expect userIdIn@PlexusDmRules s_007 none
 expect userIdIn@PlexusDmRules s_plus5 none
 expect userIdIn@PlexusDmRules s_space5 none
 expect userIdIn@PlexusDmRules s_5space none

@@ -395,7 +395,7 @@ void ReflexHandler::handleValueDelete(ClientRequest& r) {
 void ReflexHandler::handleValueSet(ClientRequest& r) {
     if (!allowed(r, true)) return;
     const uint64_t id = idFrom(r.body["id"]);
-    const uint64_t member = r.body["user"].toString().toULongLong();
+    const uint64_t member = idFrom(r.body["user"]);
     const QString error = id ? ctx.reflexes->setValue(r.userId, id, member, r.body) : text(ErrorCode::NotFound);
     if (!error.isEmpty()) return r.fail(error);
     r.ok({{"status", "success"}, {"id", QString::number(id)}, {"user", QString::number(member)}});

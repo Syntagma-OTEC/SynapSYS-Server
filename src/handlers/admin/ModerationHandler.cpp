@@ -61,7 +61,7 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
         case UserAction::AddRole:
         case UserAction::RemoveRole: {
             const uint64_t checkedAt = ctx.roles.generation();
-            const quint64 roleId = r.body.value("roleId").toString().toULongLong();
+            const quint64 roleId = json::idFrom(r.body.value("roleId"));
             if (!ctx.roles.role(roleId)) return r.fail(ErrorCode::RoleNotFound);
             const bool give = action == UserAction::AddRole;
             if (const QString refusal = roleChangeRefusal(ctx, actorId, targetUserId, roleId, give); !refusal.isEmpty())

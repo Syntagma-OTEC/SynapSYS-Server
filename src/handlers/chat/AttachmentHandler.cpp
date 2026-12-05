@@ -219,9 +219,8 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
     } else if (scope == QLatin1String("dm") && r.body.contains(QLatin1String("toServer"))) {
         if (!beginRemote(r, upload)) return;
     } else if (scope == QLatin1String("dm")) {
-        bool ok = false;
-        const uint64_t to = r.body["toUserId"].toString().toULongLong(&ok);
-        if (!ok || to == 0 || to == userId) return r.fail(ErrorCode::InvalidUserId);
+        const uint64_t to = json::idFrom(r.body["toUserId"]);
+        if (to == 0 || to == userId) return r.fail(ErrorCode::InvalidUserId);
 
         // The same conditions a DM's text meets: a file nobody could ever
         // collect should not be taken in the first place.

@@ -271,7 +271,7 @@ void ChatHandler::handleChat(ClientRequest& r) {
     const bool mayPingAny = hasPermission(perms, MentionEveryone) && !forwarding;
     for (const QJsonValue& v : forwarding ? QJsonArray() : obj["mentionRoles"].toArray()) {
         if (mentionRoles.size() >= kMaxRoleMentions) break;
-        const quint64 id = v.toString().toULongLong();
+        const quint64 id = json::idFrom(v);
         if (id == 0 || mentionRoles.contains(id)) continue;
         const auto role = ctx.roles.role(id);
         if (!role || role->isEveryone()) continue;

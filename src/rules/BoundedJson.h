@@ -23,11 +23,21 @@
 
 namespace synapsys::json {
 
-    /** @brief A positive id as a decimal string, read leniently (sign, spaces and leading zeros pass); 0 for anything else. */
-    inline uint64_t idFrom(const QJsonValue& v) {
+    /** @brief An id as a server writes it (the client's isDecimalId): a string of 1 to 20 digits, no leading zero, not 0. */
+    inline std::optional<uint64_t> userIdIn(const QJsonValue& v) {
+        const QString text = v.toString();
+        if (!v.isString() || text.isEmpty() || text.size() > 20 || text.at(0) == u'0') return std::nullopt;
+        for (const QChar c : text)
+            if (c < u'0' || c > u'9') return std::nullopt;
         bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
+        const uint64_t id = text.toULongLong(&ok);
+        return ok ? std::optional<uint64_t>(id) : std::nullopt;
+    }
+
+    /** @brief userIdIn() within a qint64, as the handlers read ids; 0 for anything else. */
+    inline uint64_t idFrom(const QJsonValue& v) {
+        const auto id = userIdIn(v);
+        return id && *id <= static_cast<uint64_t>(std::numeric_limits<qint64>::max()) ? *id : 0;
     }
 
     /** @brief The ids idFrom() reads from a JSON array of at most @p max, each once; nothing if one is not an id. */
@@ -48,19 +58,6 @@ namespace synapsys::json {
         bool ok = false;
         const uint64_t id = s.size() <= 20 ? s.toULongLong(&ok) : 0;
         return ok ? id : 0;
-    }
-
-    /** @brief A user id as the wire carries one: 1 to 20 decimal digits as a string, not zero, nothing else. */
-    inline std::optional<uint64_t> userIdIn(const QJsonValue& v) {
-        if (!v.isString()) return std::nullopt;
-        const QString text = v.toString();
-        if (text.isEmpty() || text.size() > 20) return std::nullopt;
-        for (const QChar c : text)
-            if (c < QLatin1Char('0') || c > QLatin1Char('9')) return std::nullopt;
-        bool ok = false;
-        const uint64_t id = text.toULongLong(&ok);
-        if (!ok || id == 0) return std::nullopt;
-        return id;
     }
 
     /** @brief A whole number in [low, high], as JSON has numbers; nothing for anything else. */

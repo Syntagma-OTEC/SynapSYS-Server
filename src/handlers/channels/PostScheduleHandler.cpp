@@ -77,7 +77,7 @@ namespace {
         const QJsonArray roles = o["mentionRoles"].toArray();
         if (roles.size() > 20) return std::nullopt;
         for (const QJsonValue& r : roles)
-            if (const quint64 id = r.toString().toULongLong(); id != 0 && !c.mentionRoles.contains(id)) c.mentionRoles << id;
+            if (const quint64 id = idFrom(r); id != 0 && !c.mentionRoles.contains(id)) c.mentionRoles << id;
         return c;
     }
 

@@ -136,7 +136,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
                          {"color", static_cast<qint64>(def.color)}, {"hoist", def.hoist}, {"mentionable", def.mentionable} };
         if (def.divider) auditDetails["divider"] = true;
     } else if (action == QLatin1String("update")) {
-        const quint64 roleId = obj["roleId"].toString().toULongLong();
+        const quint64 roleId = json::idFrom(obj["roleId"]);
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return r.fail(ErrorCode::RoleNotFound);
         // The owner role is nobody's to manage, but its holder may give it
@@ -178,7 +178,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
             auditDetails["role"] = def.name;
         }
     } else if (action == QLatin1String("delete")) {
-        const quint64 roleId = obj["roleId"].toString().toULongLong();
+        const quint64 roleId = json::idFrom(obj["roleId"]);
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return r.fail(ErrorCode::RoleNotFound);
         if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
@@ -191,7 +191,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
         audited = AuditAction::RoleDelete;
         auditDetails = { {"name", existing->name} };
     } else if (action == QLatin1String("to_divider")) {
-        const quint64 roleId = obj["roleId"].toString().toULongLong();
+        const quint64 roleId = json::idFrom(obj["roleId"]);
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return r.fail(ErrorCode::RoleNotFound);
         if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
@@ -207,7 +207,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
     } else if (action == QLatin1String("reorder")) {
         QVector<quint64> order;
         for (const QJsonValue& v : obj["order"].toArray()) {
-            const quint64 id = v.toString().toULongLong();
+            const quint64 id = json::idFrom(v);
             if (id == 0 || order.contains(id)) return r.fail(ErrorCode::InvalidFormat);
             const auto existing = ctx.roles.role(id);
             if (!existing) return r.fail(ErrorCode::RoleNotFound);
@@ -561,7 +561,7 @@ void RoleHandler::handleExpressionRename(ClientRequest& r) {
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) return r.fail(ErrorCode::Forbidden);
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const quint64 id = r.body.value("id").toString().toULongLong();
+    const quint64 id = json::idFrom(r.body.value("id"));
     const QString name = r.body.value("name").toString();
     if (id == 0) return r.fail(ErrorCode::MissingFields);
     if (!ex::isValidName(name)) return r.fail(ErrorCode::InvalidName);
@@ -594,7 +594,7 @@ void RoleHandler::handleExpressionDelete(ClientRequest& r) {
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) return r.fail(ErrorCode::Forbidden);
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    const quint64 id = r.body.value("id").toString().toULongLong();
+    const quint64 id = json::idFrom(r.body.value("id"));
     if (id == 0) return r.fail(ErrorCode::MissingFields);
 
     ex::Expression removed;

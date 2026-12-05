@@ -160,9 +160,9 @@ namespace {
     QString checkSight(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms) {
         const QString forbidden = text(ErrorCode::Forbidden);
         const QString type = op["type"].toString();
-        const uint64_t id = op["id"].toString().toULongLong();
+        const uint64_t id = json::idFrom(op["id"]);
         if (type == QLatin1String("create_channel")) {
-            const uint64_t cat = op["category_id"].toString().toULongLong();
+            const uint64_t cat = json::idFrom(op["category_id"]);
             if (!op["category_id"].toString().startsWith(QLatin1String("temp-"))
                 && !ctx.channels.showsCategory(actorId, cat)) return forbidden;
             return {};
@@ -378,9 +378,8 @@ namespace {
                 const bool channelNew = chVal.toString().startsWith(QLatin1String("temp-"));
                 uint64_t channel = 0;
                 if (!channelNew) {
-                    bool ok = false;
-                    channel = chVal.toString().toULongLong(&ok);
-                    if (!ok || channel == 0) return invalid;
+                    channel = json::idFrom(chVal);
+                    if (channel == 0) return invalid;
                 }
                 const QString channelKey = channelNew ? chVal.toString() : QString::number(channel);
                 if (listedChannels.contains(channelKey)) return invalid;
@@ -540,7 +539,7 @@ void ChannelBatchHandler::handleChannelUpdates(ClientRequest& r) {
         // they outrank, whose account is there.
         Overwrite entry;
         entry.member = op.contains("userId");
-        entry.id = op[entry.member ? "userId" : "roleId"].toString().toULongLong();
+        entry.id = json::idFrom(op[entry.member ? "userId" : "roleId"]);
         if (entry.member) {
             if (ctx.userDatabase.getUserAnyStatus(entry.id).userId() == 0) return r.fail(ErrorCode::UserNotFound);
             if (!ctx.roles.canTarget(actorId, entry.id)) return r.fail(ErrorCode::Forbidden);
