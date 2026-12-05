@@ -131,7 +131,6 @@ void PlexusDm::start() {
     links_.registerKind(kind::ServerProfile, bind(&PlexusDm::onServerProfile));
     links_.registerKind(kind::Forget, bind(&PlexusDm::onForget));
 
-    // The people on other servers the operator blocked.
     std::vector<Store::BlockedUser> blocked;
     if (!store_.loadBlockedUsers(&blocked, kMaxOperatorBlockedUsers)) qWarning() << "plexus dm: the blocked people could not be read";
     {
@@ -176,8 +175,7 @@ QJsonArray PlexusDm::peersJson() const {
         const auto r = route(p.fingerprint);
         if (!r || r->peerKey.isEmpty()) continue;
 
-        // what a member may send there, and the server as it names itself (its icon fetched like an avatar).
-        // how a call with someone there can go: hosted there (host) or here (relay).
+        // The file limit, the server as it names itself (icon fetched like an avatar), and how a call can go: hosted there (host) or here (relay).
         const plexuscall::Ways ways = plexuscall::waysWith(own, p.media, p.calls);
         out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->fp}, {"serverKey", b64(r->peerKey)},
                                 {"up", r->up}, {"dm", r->dm}, {"friends", r->friends}, {"logForked", r->forked},
@@ -340,7 +338,7 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
 
     const uint64_t from = item.fromUserId;
 
-    // a person the member blocked is not written to; one the operator blocked is asked silently, and nothing goes.
+    // Not to a person the member blocked; one the operator blocked is asked silently, and nothing goes.
     if (store_.memberBlocked(from, route.linkId, item.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
     if (operatorBlockedRoute(route, item.toUserId)) return {};
 
@@ -412,15 +410,14 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
     if (stopped_.load()) return QStringLiteral("SERVER_BUSY");
     if (!route.dm) return QStringLiteral("NOT_SUPPORTED");
 
-    // Not to someone the member blocked; and one the operator blocked has no request left to answer, even one
-    // kept from while their server was blocked too.
+    // Not to someone the member blocked; one the operator blocked has no request left to answer, not even an older one.
     if (store_.memberBlocked(fromUserId, route.linkId, toUserId)) return QStringLiteral("BLOCKED_BY_YOU");
     if (operatorBlockedRoute(route, toUserId)) return QStringLiteral("NO_REQUEST");
 
     // Only the person asked accepts, and only once: their other devices learn of it from this one.
     if (!store_.accept(fromUserId, route.linkId, toUserId, false)) {
-        // Accepted already (another device of the member was first): silent. No request left (canceled, or the person
-        // forgotten; protocol 62): NO_REQUEST, so the device drops it quietly.
+        // Accepted already by another device: silent. No request left (canceled, or the person forgotten): NO_REQUEST,
+        // which the device drops quietly.
         if (store_.acceptedMembers(route.linkId, toUserId).contains(fromUserId)) return QString();
         qWarning() << "plexus dm: an accept from" << fromUserId << "with no request to answer";
         return QStringLiteral("NO_REQUEST");
@@ -464,7 +461,6 @@ QString PlexusDm::end(const Route& route, uint64_t fromUserId, const QString& fr
             qWarning() << "plexus dm: an ending could not be queued:" << enqueueError(queued);
     }
 
-    // Every other device of the sender is told whose conversation ended.
     const QJsonObject toUs{ {"toServer", route.fp}, {"alias", route.alias}, {"fromUserId", QString::number(fromUserId)},
                             {"fromDeviceId", fromDeviceId}, {"toUserId", QString::number(toUserId)} };
     for (const QString& device : db_.deviceList(fromUserId).devices)
@@ -476,8 +472,7 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     if (stopped_.load()) return { QStringLiteral("SERVER_BUSY"), {} };
     if (!route.dm) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
-    // Only between two people who agreed to talk, and never to someone the operator blocked (as if their
-    // conversation had ended, which it does when the block is made); not to someone the member blocked.
+    // Only between two who agreed to talk; never to one the operator blocked (the block ended it), nor one the member blocked.
     if (!messagesAllowed(store_.pair(send.fromUserId, route.linkId, send.toUserId)) || operatorBlockedRoute(route, send.toUserId))
         return { QStringLiteral("NO_DM_SESSION"), {} };
     if (store_.memberBlocked(send.fromUserId, route.linkId, send.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
@@ -567,7 +562,6 @@ void PlexusDm::announceDeviceList(uint64_t userId, quint32 version) {
         const auto r = route(p.fingerprint);
         if (!r || !r->dm) continue;
 
-        // In pieces of kMaxNamedUsers, each its own item.
         for (qsizetype at = 0; at < it->size(); at += kMaxNamedUsers) {
             DevChangeItem d;
             d.id = newId();
@@ -758,9 +752,8 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
     const uint64_t to = req->toUserId;
     const uint64_t from = req->fromUserId;
 
-    // The member's gate: one there to answer, and their setting; else dropped without a word, as if nobody were there.
-    // One the operator blocked is dropped too. One the member blocked is answered as an unblocked member would answer,
-    // and nothing is held or pushed.
+    // The member's gate (someone there, their setting) and the operator's blocks: else dropped silently, as if nobody were
+    // there. One the member blocked is answered as an unblocked member would answer, and nothing is held or pushed.
     const bool exists = db_.userExists(to);
     const PairRow row = store_.pair(to, r->linkId, from);
     const bool byOperator = operatorBlockedRoute(*r, from);
@@ -776,9 +769,8 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
                && requestsPerLink_.take(QString::number(r->linkId));
     if (!allowed) return Handled::Dropped;
 
-    // To a device the member's list holds, and a first message keyed to exactly the member's devices. Without a
-    // conversation yet a mismatch is dropped like the gate, so made-up devices tell nothing about who exists; with
-    // one, the sender is told the list changed.
+    // To a device on the member's list, a first message keyed to exactly their devices. Without a conversation a mismatch
+    // drops like the gate, so made-up devices tell nothing about who exists; with one, the sender learns the list changed.
     const UserDatabase::DeviceList theirs = db_.deviceList(to, true);
     const Key* firstKey = nullptr;
     bool fits = theirs.found && theirs.devices.contains(req->toDeviceId);
@@ -1326,8 +1318,7 @@ void PlexusDm::onExpired(const PlexusLinks::Expired& e) {
 
     if (!r) return;
 
-    // A send: "not sent", held for its sender, and kept as one waiting for an answer: a later done (an acknowledgement
-    // lost on the way) clears it.
+    // A send: "not sent", held for its sender, and kept waiting: a late done (an acknowledgement lost) clears it.
     if (const auto send = sendOf(e.kind, e.body); send && store_.hasSent(r->linkId, std::get<2>(*send), std::get<0>(*send), std::get<1>(*send))) {
         // Its files keep waiting for it: a done that comes late (an acknowledgement lost) still lets them go.
         status(*r, std::get<0>(*send), std::get<1>(*send), std::get<2>(*send), QStringLiteral("expired"));
@@ -1358,7 +1349,6 @@ void PlexusDm::onTick() {
     if (stopped_.load()) return;
     const qint64 now = steadyMs();
 
-    // Questions past their wait: the other server did not answer in time.
     std::vector<Pending> late;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1431,7 +1421,7 @@ void PlexusDm::onTick() {
         links_.enqueueWithTtl(p.fingerprint, kind::Head, headBody(newId(), sth), kHeadTtlMs);
     }
 
-    // profiles that changed and waited for their link's five minutes; the server's own profile to a link that came up.
+    // Changed profiles that waited out their link's five minutes; the server's own profile to a link that came up.
     tickPeople(now);
 
     // Item ids older than any queue keeps an item, once an hour.
@@ -1449,7 +1439,6 @@ void PlexusDm::onTick() {
         store_.pruneSeen(before);
         store_.pruneSent(before);
 
-        // Requests from other servers nobody answered in kPendingRemoteRequestMs.
         store_.pruneRemoteRequests(nowMs() - kPendingRemoteRequestMs);
     }
 }

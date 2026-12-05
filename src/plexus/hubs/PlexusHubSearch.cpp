@@ -140,7 +140,6 @@ HubSearch::Found HubSearch::search(const QString& hub, const SearchQuery& query,
     }
     out.ok = true;
 
-    // Where: one channel, or every channel the hub has now; by whom; what it holds; when.
     SearchIndex::Query q;
     q.text = query.text;
     for (const QString& c : channels) {
@@ -330,7 +329,6 @@ qint64 HubSearch::indexedPosts() const {
 void HubSearch::evict(const QString& keep) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (;;) {
-        // The indexes there are, with their sizes and when each was last searched.
         struct Seen {
             QString hub;
             qint64 lastUsed = 0;

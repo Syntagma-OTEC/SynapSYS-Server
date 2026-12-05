@@ -2,55 +2,14 @@
  * @file PlexusCalls.h
  * @brief DM calls across links: tickets, the host's sessions, tunnels and the relay's allowlist.
  *
- * A call between a member here and a person on a linked server lives on one
- * server's LiveKit, the host's; which one is the caller's choice, carried in
- * the ring inside the conversation (the server never sees it). Both sides
- * keep their own gate: a conversation both accepted, no block by the member
- * or the operator, a linked device, the caps.
- *
- * Here (this server hosts): its member gets an ordinary ticket for the room
- * x<linkId>_<member>_<remote>. The other server asks over the live lane for
- * its member (ticket {fromUserId, toUserId, slot}); once answered, its
- * member's signal connections come over the lane one by one (open, data,
- * close), and this server opens each to its own LiveKit as a plain
- * connection, lets only GET /rtc and /rtc/validate through, takes out what
- * says which device it is, writes the connection's own headers, and puts in
- * a token it mints right then for r<serverTag>-<remote>.<slot>, valid a
- * minute. The token never leaves this server. Nothing more of the client's
- * reaches LiveKit until LiveKit switched the connection to a WebSocket (101);
- * any other answer, and every /rtc/validate answer, closes it. A sweep every
- * kSweepMs ends a session whose member stayed away, whose link stayed down,
- * whose conversation or a block changed, or that ran past
- * PLEXUS_CALL_MAX_HOURS, and tells the other side (end); it also takes out
- * every r... participant of its x... rooms (and of those it ended lately)
- * that no session holds, as a token LiveKit refreshed through the tunnel
- * would bring back. At its start and every kRoomListMs it lists LiveKit's
- * rooms and does the same in every x... room (at most kMaxListedRooms a
- * pass): a restart forgets every call, not the people LiveKit still has.
- *
- * There (the other server hosts): its member's device gets TURN credentials
- * for this server's relay and the call goes through its tunnel: what the
- * device sends as PLEXUS_CALL_TUNNEL goes over the lane, what comes back
- * goes to that device, for a call id this device holds a ticket for and no
- * other. PLEXUS_CALL_ENDED tells it the call is gone: the link stayed down,
- * the host ended it, the server was cut off, a block came between them (the
- * sweep checks), or the credentials ran out. One device holds one such call:
- * a new ticket from it ends the one before. A member gets kRelayTicketBurst
- * relay tickets, then kRelayTicketsPerHour, and holds kMaxHomesPerMember at
- * once; a device sends its tunnel frames within a budget of its own.
- *
- * The relay: coturn with use-auth-secret (TURN_SECRET), its userdb a SQLite
- * file shared with this server (TURN_DB), whose allowed_peer_ip rows are kept
- * to the media addresses announced by linked servers that host, never this
- * server's own. Every end of a member's call hosted elsewhere cancels its
- * relay sessions with TURN_CLI (coturn's cs, on a worker of its own).
- *
- * Threads: live frames on the link's receiving worker, tickets and tunnel
- * frames on client workers, the live reset and allowlist hooks on the link
- * layer's tick thread, a thread of its own for the sweep, the timers, the
- * relay database, detached workers for the coturn console and the lookups,
- * and one Qt thread for the sockets to LiveKit. One mutex guards the memory
- * state, never held across a send, a LiveKit call, a socket or a database.
+ * A call lives on the host's LiveKit, chosen in the ring (the server never sees it); each side keeps its own gate.
+ * The other server's member reaches LiveKit through the tunnel, GET /rtc and /rtc/validate only, with a token minted
+ * here per connection that never leaves this server. A sweep ends calls whose member or link stayed away, whose
+ * conversation or blocks changed, or that ran past PLEXUS_CALL_MAX_HOURS.
+ * The relay is coturn with use-auth-secret; its allowlist holds only linked hosts' media addresses, never this server's.
+ * Threads: live frames on the link's receiving worker, tickets and tunnel frames on client workers, hooks on the tick
+ * thread, sweep and relay database on the service thread, coturn console and lookups on detached workers, LiveKit
+ * sockets on one Qt thread. mutex_ is never held across a send, a LiveKit call, a socket or a database.
  */
 
 #pragma once
@@ -146,11 +105,8 @@ namespace synapsys::services {
         QJsonObject ownCallsJson() const { return QJsonObject{ {"host", hosts()}, {"relay", relays()} }; }
 
         /**
-         * @brief A member's ticket for a call with @p remote over @p route (CALL_DM_TICKET with toServer).
-         * @param here Whether this server hosts it; else the other does, and the answer comes later to the device.
-         * @return The answer, pending, or an error: NOT_SUPPORTED, PEER_UNREACHABLE, CALL_UNAVAILABLE, RELAY_UNAVAILABLE,
-         *         RATE_LIMITED (the member's relay tickets), INVALID_FORMAT (a call id another call holds), CALLS_FULL or
-         *         SERVER_BUSY. The caller checked the login, the budget and the linked device.
+         * @brief A member's ticket for a call with @p remote over @p route. @p here: this server hosts; else the answer comes later.
+         * The caller checked the login, the budget and the linked device.
          */
         Answer ticket(const PlexusDm::Route& route, uint64_t member, const QString& deviceId, uint64_t remote, const QString& callId,
                       bool here);
@@ -158,32 +114,20 @@ namespace synapsys::services {
         /** @brief One PLEXUS_CALL_TUNNEL frame from a member's device; nothing is answered but what the tunnel itself says. */
         void tunnel(uint64_t member, const QString& deviceId, const QJsonObject& frame);
 
-        /**
-         * @brief Spends one of @p member's relay credentials: kRelayTicketBurst, then kRelayTicketsPerHour (DM and hub
-         *        calls hosted elsewhere share it, as SECURITY.md promises). Any thread.
-         * @return false when the budget is spent: the caller answers RATE_LIMITED.
-         */
+        /** @brief Spends one of @p member's relay credentials; DM and hub calls share it, as SECURITY.md promises. Any thread. */
         bool spendRelayTicket(uint64_t member);
 
         /**
-         * @brief A member banned or deleted: their DM calls across links end at once, hosted here or elsewhere, as a
-         *        block ends them: the other side told, their relay sessions cut, tickets waiting dropped. Hub calls are
-         *        PlexusHubCalls' (its leave of every hub). Any thread, outside every lock of the caller's.
+         * @brief A member banned or deleted: their DM calls across links end at once, as a block ends them. Hub calls are
+         * PlexusHubCalls'. Any thread, outside every lock of the caller's.
          */
         void memberGone(uint64_t member);
 
         // --- Hub calls -------------------------------------------------------------
-        //
-        // A hub call's participant of another server reaches this server's LiveKit through the same tunnel as a DM
-        // call's, and a member here reaches a hub call hosted elsewhere through it too. Who is in which hub call, and
-        // when a session ends, is PlexusHubCalls' to say: these sessions are never swept, timed out or ended here,
-        // and a LIVE end never names one.
+        // Hub calls use the DM calls' tunnel both ways; PlexusHubCalls decides their sessions: never swept, timed out or
+        // ended here, and no LIVE end names one.
 
-        /**
-         * @brief Host: lets @p linkId's tunnel connections of @p callId reach LiveKit as @p identity in @p room, each with a
-         *        token minted at its open for @p sources (LiveKit::Source bits).
-         * @return false when the call id is taken on that link (by a DM call or another session).
-         */
+        /** @brief Host: @p callId's tunnel connections reach LiveKit as @p identity in @p room, tokens minted per open. @return false when the id is taken. */
         bool openHubSlot(quint64 linkId, const QString& callId, const QString& room, const QString& identity, quint8 sources);
 
         /** @brief Host: what the tokens of a hub session's next connections let it send (its live permissions are the caller's). */
@@ -192,12 +136,7 @@ namespace synapsys::services {
         /** @brief Host: a hub session's connections closed and the session gone; taking its participant out of LiveKit is the caller's. */
         void closeHubSlot(quint64 linkId, const QString& callId);
 
-        /**
-         * @brief Home: a member's device may tunnel @p callId of a hub call hosted at @p linkId, with this server's relay.
-         * @param relay Set to the relay's {urls, username, credential} for the call (kRelayCredentialSeconds).
-         * @param expiresAtMs Set to when those credentials run out (wall clock).
-         * @return false when the call id is taken on that link, or there is no relay.
-         */
+        /** @brief Home: a member's device may tunnel @p callId of a hub call hosted at @p linkId. @return false when the id is taken or no relay. */
         bool openHubHome(quint64 linkId, uint64_t member, const QString& deviceId, const QString& callId, const QString& server,
                          QJsonObject* relay, qint64* expiresAtMs);
 
@@ -354,8 +293,8 @@ namespace synapsys::services {
         std::map<std::pair<quint64, uint64_t>, Hosted> hosted_;   ///< By (link, person there).
         std::map<CallKey, Home> home_;
         std::map<CallKey, Pending> pending_;
-        std::map<CallKey, Hosted> hubHosted_;   ///< Hub sessions hosted here for people of linked servers (protocol 67).
-        std::map<CallKey, Home> hubHome_;       ///< Hub calls of members here hosted elsewhere (protocol 67).
+        std::map<CallKey, Hosted> hubHosted_;   ///< Hub sessions hosted here for people of linked servers.
+        std::map<CallKey, Home> hubHome_;       ///< Hub calls of members here hosted elsewhere.
         std::map<uint64_t, plexus::TokenBucket> relayTickets_;    ///< Each member's relay tickets.
         std::map<std::pair<uint64_t, QString>, TunnelBudget> tunnelBudgets_;   ///< By (member, device).
         std::map<QString, std::pair<quint64, qint64>> recentRooms_;            ///< Rooms of calls ended here: their link and when (steady clock).

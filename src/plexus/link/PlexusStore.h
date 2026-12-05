@@ -1,15 +1,10 @@
 /**
  * @file PlexusStore.h
- * @brief The three Plexus tables (migration 47): links, their queues, blocked servers.
+ * @brief The three Plexus tables: links, their queues, blocked servers.
  *
- * Every row is sealed (RowSeal.h) in the transaction that writes it, and
- * every read checks the seal: a row the server did not write is treated as
- * not there. A queue item's body is sealed by its hash, which is checked when
- * the body is read. Nothing here decides anything; PlexusLinks does, and holds
- * the links in memory, so a link row is always written whole from there.
- *
- * Thread-safe as the pool is: each call borrows a connection. Calls return
- * false on any failure, a pool that stays busy included, and never throw.
+ * Every row is sealed (RowSeal.h) in the transaction that writes it; a row that fails its seal is treated as not
+ * there, and a queue body is checked against its sealed hash when read. PlexusLinks decides and writes link rows
+ * whole. Thread-safe as the pool is; calls return false on any failure, a busy pool included, and never throw.
  */
 
 #pragma once
@@ -83,7 +78,7 @@ namespace synapsys::services {
         public:
             explicit Store(ConnectionPool& pool);
 
-            /** @brief Every link row that holds its seal. @return false if the table could not be read. */
+            /** @brief Every link row that holds its seal; false if the table could not be read. */
             bool loadLinks(std::vector<LinkRow>* out);
 
             /** @brief Every blocked server whose row holds its seal. */
@@ -107,23 +102,13 @@ namespace synapsys::services {
             /** @brief Adds @p item to the queue of @p link and writes @p link (its tx_next_seq moved on) in one transaction. */
             bool enqueue(const LinkRow& link, const QueueItem& item);
 
-            /**
-             * @brief Makes the next item of a batch, inside the batch's transaction; false aborts the batch.
-             *
-             * Called once per item, in order; the item's seq, times and owner are set by enqueueBatch().
-             */
+            /** @brief Makes the next item of a batch, in order inside its transaction; false aborts it. enqueueBatch() sets seq, times and owner. */
             using ItemMaker = std::function<bool(int index, QString* kind, QByteArray* body)>;
 
             /**
-             * @brief Adds @p count items made by @p make to the queue of @p link, all or none, and writes @p link.
-             *
-             * Each body is made just before it is written, so a batch of
-             * file chunks holds one chunk in memory at a time. The batch is
-             * refused whole when it would hold more than @p maxBytes of
-             * bodies, or when any body is over @p maxItemBytes.
-             *
-             * @param link The link row with tx_next_seq already moved past the batch.
-             * @param firstSeq The seq of the first item.
+             * @brief Adds @p count items made by @p make to @p link's queue, all or none, and writes @p link (tx_next_seq already past the batch).
+             * Each body is made just before it is written, so file chunks are held one at a time. Refused whole over
+             * @p maxBytes of bodies or with any body over @p maxItemBytes.
              */
             bool enqueueBatch(const LinkRow& link, quint64 firstSeq, int count, qint64 createdAtMs, qint64 expiresAtMs,
                               quint64 ownerUserId, qint64 maxBytes, int maxItemBytes, const ItemMaker& make, qint64* bytes);
@@ -131,11 +116,7 @@ namespace synapsys::services {
             /** @brief Deletes the items of @p linkId queued for @p ownerUserId whose kind starts with one of @p prefixes. */
             bool deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes, int* deleted);
 
-            /**
-             * @brief Deletes every item of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body
-             *        @p match takes.
-             * @param deleted Set to how many went.
-             */
+            /** @brief Deletes every item of @p kind on @p linkId for @p ownerUserId (0: owned by nobody) whose body @p match takes. */
             bool deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QString& kind,
                                      const std::function<bool(const QByteArray&)>& match, int* deleted);
 
@@ -150,10 +131,7 @@ namespace synapsys::services {
 
             /**
              * @brief The items of @p linkId after @p afterSeq, in order, at most @p limit.
-             *
-             * An item whose row or body fails its seal is left out, as not there;
-             * its number goes to @p broken when given (the sender drops it
-             * with dropBroken(), so it cannot stop the queue behind it).
+             * An item failing its seal is left out and its number goes to @p broken, for dropBroken(), so it cannot stop the queue behind it.
              */
             bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out,
                            std::vector<quint64>* broken = nullptr);
@@ -161,28 +139,18 @@ namespace synapsys::services {
             /** @brief Deletes the items of @p linkId numbered @p seqs that failed their seal when read. */
             bool dropBroken(quint64 linkId, const std::vector<quint64>& seqs);
 
-            /**
-             * @brief The numbers and body sizes of the items of @p linkId after @p afterSeq, in order, at most @p limit;
-             *        bodies are not read (the sender picks what fits its window first).
-             */
+            /** @brief Seqs and body sizes after @p afterSeq, at most @p limit, bodies unread: the sender picks what fits its window first. */
             bool readQueueSizes(quint64 linkId, quint64 afterSeq, int limit, std::vector<std::pair<quint64, qint64>>* out);
 
-            /**
-             * @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes.
-             * @param prefixes A few short ASCII prefixes of kinds, such as "dm/".
-             */
+            /** @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes (a few short ASCII ones, such as "dm/"). */
             bool deleteKinds(quint64 linkId, const QStringList& prefixes);
 
             /** @brief Deletes every item of @p linkId up to @p upTo: the other side took them. */
             bool deleteUpTo(quint64 linkId, quint64 upTo);
 
             /**
-             * @brief Takes out the items of @p linkId that expired by @p nowMs, those after @p afterSeq only.
-             *
-             * Read (bodies too, for the expiry hook) and deleted in one
-             * transaction, at most @p limit of them, oldest first. A row that
-             * fails its seal or its body's hash is deleted too but not given
-             * out: @p removed counts every row deleted.
+             * @brief Reads (bodies too, for the expiry hook) and deletes in one transaction the items after @p afterSeq expired by @p nowMs, oldest first.
+             * A row failing its seal or body hash is deleted but not given out; @p removed counts every row deleted.
              */
             bool takeExpired(quint64 linkId, qint64 nowMs, quint64 afterSeq, int limit, std::vector<QueueItem>* out, int* removed);
 

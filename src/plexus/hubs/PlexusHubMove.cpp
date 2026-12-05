@@ -37,7 +37,7 @@ namespace {
     /** @brief What a page may hold beside its items: the frame's own fields. */
     constexpr int kPageOverhead = 512;
 
-    /** @brief The pieces of a file's chunk: as the protocol 66 file op cuts them. */
+    /** @brief The pieces of a file's chunk, as the file op cuts them. */
     int piecesOf(qint64 size, int index) {
         const qint64 chunkBytes = std::min<qint64>(plexusdm::kLocalChunkBytes, size - static_cast<qint64>(index) * plexusdm::kLocalChunkBytes);
         return chunkBytes <= 0 ? 0 : static_cast<int>((chunkBytes + kFilePieceBytes - 1) / kFilePieceBytes);
@@ -221,7 +221,7 @@ void PlexusHubs::startMove(const QString& hubId, const QString& target, const QS
     if (!hub) return done(QStringLiteral("NOT_FOUND"), {});
     if (target == ownFp_) return done(QStringLiteral("INVALID_FORMAT"), {});
 
-    // One move per hub and per link at a time (M9); a chain at its bound moves no more.
+    // One move per hub and per link at a time; a chain at its bound moves no more.
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
         if (moves_.count(hubId)) return done(QStringLiteral("MOVE_PENDING"), {});
@@ -232,7 +232,7 @@ void PlexusHubs::startMove(const QString& hubId, const QString& target, const QS
     }
     if (hub->hosts.size() + 1 >= hm::kMaxChain) return done(QStringLiteral("NOT_ALLOWED"), {});
 
-    // The target: linked, with hub/v1, up; for the owner, one of the hub's servers (M1).
+    // The target: linked, with hub/v1, up; for the owner, one of the hub's servers.
     const auto route = routeByFp(target);
     if (!route) return done(QStringLiteral("NOT_LINKED"), {});
     if (!route->hub) return done(QStringLiteral("NOT_SUPPORTED"), {});
@@ -287,8 +287,7 @@ void PlexusHubs::answerProbe(const Route& route, const QJsonObject& frame) {
     };
     if (!servers) return send(QStringLiteral("INVALID_FORMAT"));
 
-    // Within the asking link's budget: as many as an owner may start moves, so the answers do not map this server's
-    // links and hub ids for anyone who asks.
+    // Within the asking link's budget (as many as an owner may start), so answers cannot map this server's links and hub ids.
     if (!moveProbes_.take(route.fp)) {
         answer.insert(QStringLiteral("retryAfterSeconds"), 60);
         return send(QStringLiteral("RATE_LIMITED"));
@@ -582,7 +581,7 @@ QString PlexusHubs::answerMove(uint64_t actor, const QString& hostFp, const QStr
 
     if (row.state != QLatin1String("asked")) return QStringLiteral("NOT_ALLOWED");
 
-    // The limits here, against the old host's estimate (M9); checked again against the copy before the switch.
+    // The limits here, against the old host's estimate; checked again against the copy before the switch.
     int incoming = 0;
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
@@ -653,8 +652,7 @@ PlexusHubs::Handled PlexusHubs::onMoveAnswer(const Item& item) {
         return Handled::Taken;
     }
 
-    // Accepted: read-only from now on (M3), the counts the copy is held to frozen with it, under the act lock so no act gets
-    // in between; the calls end (M10).
+    // Accepted: read-only and the counts frozen under the act lock, so no act gets in between; the calls end.
     {
         std::lock_guard<std::mutex> acts(opMutex_);
         {
@@ -738,7 +736,7 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
         }
     };
 
-    // Every count as frozen, or the copy is not this hub (M5).
+    // Every count as frozen, or the copy is not this hub.
     const auto frozen = hm::Counts::parse(row.counts);
     if (!frozen || *frozen != r->counts) {
         back();
@@ -835,7 +833,7 @@ void PlexusHubs::finishSwitch(MoveRow row) {
                 if (const auto route = routeByFp(fp)) enqueue(*route, hm::kind::Moved, body);
     }
 
-    // This server takes part from now on, for its own members who joined (M6): their cards stay as they were signed.
+    // This server takes part from now on, for its own members who joined: their cards stay as they were signed.
     QSet<uint64_t> own;
     if (hub && target) {
         bool mayJoin = true;
@@ -864,7 +862,7 @@ void PlexusHubs::finishSwitch(MoveRow row) {
         }
     }
 
-    // Nothing of the hub stays here but the pointer (M5).
+    // Nothing of the hub stays here but the pointer.
     keepPointer(ownFp_, row.hub, moved->newFp);
     if (hub) {
         std::lock_guard<std::mutex> acts(opMutex_);
@@ -1010,7 +1008,7 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
     const std::vector<LocalMember> members = localStore_.members(oldHost.linkId, m.hub);
 
     // What waited for the old host for this hub: acts answered MOVED (their authors sign them again for the new host), joins
-    // and files dropped (a joining member's card goes to the new host below), leaves sent on to the new host (M7).
+    // and files dropped (a joining member's card goes to the new host below), leaves sent on to the new host.
     for (const LocalMember& lm : members) {
         QStringList opIds;
         links_.deleteOwnedItem(oldHost.linkId, lm.userId, kind::Op, [&](const QByteArray& waiting) {
@@ -1449,8 +1447,7 @@ void PlexusHubs::takeExport(const Route& route, const QJsonObject& frame) {
             else
                 failure = stagePage(hub, p, p.section, items.toArray());
             if (failure.isEmpty()) {
-                // A page in: on to the next one, the next section when this one is done. The files' pages list files, each
-                // fetched before the next page is asked for; the section is done with the last of the last page.
+                // A page in: on to the next page or section. Files are fetched before the next files page; the last ends the section.
                 p.cursor = next;
                 if (p.section == QLatin1String("files")) {
                     if (next.isEmpty()) p.filesListed = true;
@@ -1491,7 +1488,7 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
         const auto meta = hm::Meta::parse(items.first());
         if (!meta || meta->hub != hub) return QStringLiteral("invalid");
 
-        // Its former hosts lead to the old host; the frozen counts within this server's limits (M9).
+        // Its former hosts lead to the old host; the frozen counts within this server's limits.
         const auto route = routeByFp(exporter);
         if (!route || !hm::chainValid(meta->hosts, hub, route->peerKey)) return QStringLiteral("invalid");
         int incoming = 0;
@@ -1537,9 +1534,8 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
     }
     if (!p.haveMeta) return QStringLiteral("invalid");
 
-    // A card of this server's own member is this server's own signature: it must verify under this server's key for
-    // the host it names (the exporter, or a former host in the staged chain), so an old host cannot hand one of its making in.
-    // One that does not is left out (a card signed for a key the host had before is counted, never kept), never the move.
+    // This server's own member's card must verify under its key for the host it names (exporter or a former host), so an
+    // old host cannot hand in one of its making. One that does not (one for a host key since replaced) is counted but never kept; the move goes on.
     std::optional<std::vector<hm::HostLink>> chain;
     const auto ownCardHolds = [&](const Card& c) {
         if (c.fp != ownFp_) return true;
@@ -1760,7 +1756,7 @@ QString PlexusHubs::storeChunk(const QString& hub, Pull& p) {
 }
 
 QString PlexusHubs::pullDone(const QString& hub, Pull& p) {
-    // Every count exactly as frozen (M4), and this server's limits once more against what came (M9).
+    // Every count exactly as frozen, and this server's limits once more against what came.
     if (p.got != p.want) return QStringLiteral("invalid");
     const auto counts = hostStore_.counts(hub);
     if (!counts) return QStringLiteral("invalid");
@@ -1808,7 +1804,7 @@ void PlexusHubs::moveTick() {
             it = probes_.erase(it);
         }
 
-        // Copies with no page or chunk for the stall window fail at both ends (M4); a target that asked for the switch waits
+        // Copies with no page or chunk for the stall window fail at both ends; a target that asked for the switch waits
         // for the old host, which decides. A switch whose queueing failed is tried again.
         for (auto& [hub, m] : moves_) {
             if (m.row.state == QLatin1String("switched") && now - m.progressMs >= 5000) {

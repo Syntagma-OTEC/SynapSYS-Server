@@ -2,15 +2,8 @@
  * @file PlexusAddress.h
  * @brief A linked server's address as its operator typed it, and the order its DNS service records are tried in.
  *
- * The same rules as the client's connect-by-name (client src/network/ServerAddress.h):
- * one field, `name`, `name:port`, an IPv4 address or an IPv6 one with or
- * without brackets. Without a port, a name is looked up for a _synapsys._tcp
- * service record, which names the host and port to dial, and falls back to
- * the name itself on kDefaultPort; an IP address goes straight to it.
- *
- * DNS is never trusted for who the server is: the dialer checks the identity
- * key it reaches against the fingerprint pinned for the link, wherever DNS
- * pointed it. The address is kept as typed and resolved at every dial.
+ * Same rules as the client's connect-by-name. DNS is never trusted for who the server is: the dialer checks the key
+ * it reaches against the link's pinned fingerprint. The address is kept as typed and resolved at every dial.
  */
 
 #pragma once
@@ -56,48 +49,30 @@ namespace synapsys::services::plexus {
         QString host;     ///< A hostname in lower case ASCII, or an IP address without brackets.
         quint16 port = 0; ///< The port, or 0 for automatic.
 
-        /**
-         * @brief Reads what the operator typed.
-         * @return The address, or nothing when the text is not one (a scheme, a path or a space included).
-         */
+        /** @brief Reads what the operator typed; nothing when the text is not an address (a scheme, a path or a space included). */
         static std::optional<Address> parse(const QString& text);
 
-        /** @return Whether the host is an IP address rather than a name. */
+        /** @brief Whether the host is an IP address rather than a name. */
         bool isIpAddress() const;
     };
 
-    /**
-     * @brief A hostname checked and in the form it is looked up in.
-     * @return The name in lower case ASCII, or nothing when it is not one.
-     */
+    /** @brief A hostname checked, in lower case ASCII as it is looked up; nothing when it is not one. */
     std::optional<QString> normalizedHostName(const QString& name);
 
     /** @return `_synapsys._tcp.` followed by @p host. */
     QString serviceRecordName(const QString& host);
 
     /**
-     * @brief Puts service records in the order they are tried (RFC 2782).
-     *
-     * Only the first kMaxServiceRecords records are read and kMaxEndpoints
-     * kept, so a hostile answer cannot make the server dial without end.
-     *
-     * @param uniform A random number in [0, bound) for a bound given; QRandomGenerator when empty.
+     * @brief Puts service records in the order they are tried (RFC 2782); @p uniform: a draw in [0, bound), empty for QRandomGenerator.
+     * Only kMaxServiceRecords are read and kMaxEndpoints kept, so a hostile answer cannot make the server dial without end.
      */
     ServiceAnswer orderServiceRecords(const QList<ServiceRecord>& records,
                                       const std::function<quint32(quint32)>& uniform = {});
 
     /**
-     * @brief Whether @p address is one of this machine or a private network: loopback, RFC 1918, link-local,
-     *        unique-local, unspecified, multicast, this network (0/8), shared (100.64/10), benchmarking (198.18/15),
-     *        reserved (240/4); IPv4-mapped, NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses judged as the IPv4
-     *        address they carry, local-use NAT64 (64:ff9b:1::/48) always.
-     *
-     * A service record that points a name at one of these is refused: it
-     * would make this server dial into its own network on the word of
-     * whoever runs the domain (the domain's owner too, since they set
-     * both records), unless the operator allows it (PLEXUS_ALLOW_PRIVATE=1).
-     * The operator may still type such an address, or a name that resolves to
-     * one, themselves.
+     * @brief Whether @p address is of this machine or a private, reserved or special network; mapped IPv4 judged as what it carries.
+     * A service record pointing at one is refused unless PLEXUS_ALLOW_PRIVATE=1: the domain's owner would make this
+     * server dial into its own network. The operator may still type such an address, or a name resolving to one.
      */
     bool isInternalAddress(const QString& address);
 

@@ -2,27 +2,12 @@
  * @file PlexusHubStore.h
  * @brief Where Plexus Hubs are kept: the host's hubs in MongoDB, and what a taking-part server keeps in MariaDB.
  *
- * HostStore: the hubs this server hosts, with everything in them, in sealed
- * MongoDB collections (DocSeal.h): hubs, hub_servers, hub_members,
- * hub_channels, hub_posts, hub_reactions, hub_avatars, hub_cards (every card
- * a member had, by its signing key, so posts signed under a superseded key
- * still verify), and since protocol 65 hub_roles (admins and moderators),
- * hub_bans and hub_modacts (the opIds of acts on a hub, kept nine days so a
- * replay is refused). Replies keep their root in `thread` with a seq of their
- * own; a root counts them in `replies`. Post and edit texts are
- * sealed as channel message texts are (ContentCipher.h), bound to their post.
- * History is read by (hub, ch, seq) descending. A document that fails its seal
- * is treated as not there.
- *
- * LocalStore: the hubs hosted elsewhere this server takes part in or is
- * invited to (plexus_hubs: hub id, name, description, counts, channels, state,
- * mayJoin), and which of its own members joined (plexus_hub_members). Rows
- * are sealed (RowSeal.h); a link removed takes its rows with it, an account
- * deleted takes its member rows (both by ON DELETE CASCADE, migration 50).
- *
- * Neither decides anything (services/PlexusHubs.h does). Every call returns
- * false or an empty result on failure, a database out of reach included, and
- * never throws.
+ * HostStore: sealed collections (DocSeal.h); post and edit texts are sealed as channel texts are (ContentCipher.h),
+ * bound to their post, and a document that fails its seal is not there. hub_cards keeps every card a member had, so
+ * posts signed under a superseded key still verify; hub_modacts keeps acts' opIds nine days so a replay is refused.
+ * LocalStore: sealed rows (RowSeal.h) of hubs hosted elsewhere and this server's members in them; a removed link or a
+ * deleted account takes its rows by ON DELETE CASCADE.
+ * Neither decides anything (PlexusHubs.h does). Every call returns false or empty on failure and never throws.
  */
 
 #pragma once
@@ -62,7 +47,7 @@ namespace synapsys::services {
             uint64_t creator = 0;    ///< The member who created it, its owner; 0 once that account is gone.
             qint64 createdAt = 0;
 
-            // Protocol 68: moving a hub.
+            // Moving a hub.
             QString creatorFp;       ///< The creator's server; empty for this one (a hub created here, or moved back).
             QJsonArray hosts;        ///< The former hosts, oldest first, as pages carry them (hosts:[{fp, key, next, time, sig}]).
             bool staged = false;     ///< Copied in by a move that has not switched yet: no read path sees it.
@@ -118,7 +103,7 @@ namespace synapsys::services {
             QByteArray delSig;
             QByteArray delSignPub;
 
-            // Protocol 65.
+            // Threads, pins, removal.
             QString thread;          ///< A reply's root post; empty for a post of the channel.
             int replyCount = 0;      ///< A root: its replies still there.
             qint64 replyLast = 0;    ///< A root: when its newest reply was stored (ms).
@@ -134,13 +119,12 @@ namespace synapsys::services {
             QByteArray removedSig;   ///< Only when one moderator removed this one post.
             QByteArray removedSignPub;
 
-            // Protocol 68: the fingerprint of the former host each signature was made for; empty = the current host.
+            // The former host each signature was made for; empty: the current host.
             QString hostFp;          ///< The post's own signature.
             QString editHostFp;
             QString delHostFp;
             QString removedHostFp;
 
-            // Protocol 66.
             std::vector<FileRef> files;       ///< As posted (signed with the post); a dropped one stays named here.
             std::vector<FileRef> editFiles;   ///< As the latest edit kept them (signed with the edit).
 
@@ -151,7 +135,7 @@ namespace synapsys::services {
             bool gone() const { return deleted || removed; }
         };
 
-        /** @brief A member's role in a hosted hub (protocol 65): admin or moderator; nobody else has a row. */
+        /** @brief A member's role in a hosted hub: admin or moderator; nobody else has a row. */
         struct RoleRow {
             QString hub;
             QString fp;
@@ -162,7 +146,6 @@ namespace synapsys::services {
             qint64 at = 0;
         };
 
-        /** @brief A ban in a hosted hub (protocol 65). */
         struct BanRow {
             QString hub;
             QString fp;
@@ -172,7 +155,7 @@ namespace synapsys::services {
             qint64 at = 0;
         };
 
-        /** @brief A move of a hosted hub to another host, or of one hosted elsewhere to this server (protocol 68). */
+        /** @brief A move of a hosted hub to another host, or of one hosted elsewhere to this server. */
         struct MoveRow {
             QString hub;
             QString role;            ///< old (this server hosts it) or target (it comes here).
@@ -195,7 +178,7 @@ namespace synapsys::services {
             QByteArray moved;        ///< The old host's hub/moved body once switched (sent again after a restart).
         };
 
-        /** @brief Where a hub that left a host lives now: (oldFp, hub) -> newFp, for 30 days (protocol 68). */
+        /** @brief Where a hub that left a host lives now: (oldFp, hub) -> newFp, for 30 days. */
         struct Pointer {
             QString oldFp;           ///< The host it left (64 hex; this server's own for a hub it hosted).
             QString hub;
@@ -212,7 +195,7 @@ namespace synapsys::services {
             QByteArray data;         ///< Base64 of the picture, as the host rebuilt it.
         };
 
-        /** @brief How much of each kind a hosted hub holds, as a move counts it (protocol 68). */
+        /** @brief How much of each kind a hosted hub holds, as a move counts it. */
         struct HubCounts {
             qint64 channels = 0, servers = 0, cards = 0, members = 0, roles = 0, bans = 0, posts = 0, replies = 0, pins = 0, reactions = 0,
                    avatars = 0;
@@ -221,10 +204,7 @@ namespace synapsys::services {
         /** @brief A card as one key of a member named it: (server, account, signing key). */
         using CardKey = std::tuple<QString, uint64_t, QByteArray>;
 
-        /**
-         * @return @p p as clients see it (the header's post object), its reactions counted and @p viewer's marked mine.
-         * @param viewerFp The viewer's server, empty for nobody (mine all false).
-         */
+        /** @return @p p as clients see it, reactions counted and the viewer's marked mine; @p viewerFp: empty for nobody. */
         QJsonObject postJson(const Post& p, const std::vector<Reaction>& reactions, const QString& viewerFp, uint64_t viewerUserId);
 
         /** @brief The hosted hubs, in MongoDB. */
@@ -241,17 +221,13 @@ namespace synapsys::services {
             bool ready() const { return ready_; }
 
             // Hubs.
-            /**
-             * @param ok When given, set to whether the database answered (an empty answer then means none, not a failure).
-             * @param withStaged Hubs a move is copying in too (protocol 68); every read path leaves them out.
-             */
+            /** @brief @p ok: whether the database answered (then empty means none); @p withStaged: hubs a move copies in, which every read path leaves out. */
             std::vector<Hub> hubs(bool* ok = nullptr, bool withStaged = false);
             std::optional<Hub> hub(const QString& id, bool* ok = nullptr, bool withStaged = false);
             bool createHub(const Hub& hub, const ServerRow& host, const Channel& lobby);
             /**
-             * @brief Deletes the hub and everything in it.
-             * @param keepActs The opIds of acts on it stay until they age out: a hub that moved away, or a copy of one
-             *        that failed here, may come back within their nine days, and an act on it then is still a replay.
+             * @brief Deletes the hub and everything in it. @p keepActs: its acts' opIds stay until they age out, as a hub that moved
+             *        away or a failed copy may come back within nine days, and an act on it then is still a replay.
              */
             bool deleteHub(const QString& id, bool keepActs = false);
 
@@ -263,10 +239,7 @@ namespace synapsys::services {
             bool removeServer(const QString& hub, const QString& fp);
             /** @return Every hub a server is in (any state). */
             std::vector<ServerRow> serverIn(const QString& fp);
-            /**
-             * @brief A server took a new key: its rows, members, posts, reactions and pictures go under
-             *        its new fingerprint. The caller holds the service's op lock.
-             */
+            /** @brief A server took a new key: everything of it goes under its new fingerprint. The caller holds the service's op lock. */
             bool renameServer(const QString& oldFp, const QString& newFp);
 
             // Channels.
@@ -302,16 +275,9 @@ namespace synapsys::services {
             bool deleteAvatar(const QString& hub, const QString& fp, uint64_t userId);
             /** @return How many member documents server @p fp has in @p hub, left ones too; -1 on failure. */
             int memberDocsOf(const QString& hub, const QString& fp);
-            /**
-             * @brief Deletes up to @p max left members of server @p fp in @p hub that left no trace (no post, reaction, removal or
-             *        ban): document, cards and picture.
-             * @return How many went; -1 on failure.
-             */
+            /** @brief Deletes up to @p max left members of @p fp in @p hub with no post, reaction, removal or ban. @return How many; -1 on failure. */
             int pruneLeft(const QString& hub, const QString& fp, int max);
-            /**
-             * @brief Keeps at most @p max cards of a member: beyond that, the oldest that signed no post, edit, deletion or removal
-             *        still kept go; the card with key @p keep always stays. A card that signed one is never dropped.
-             */
+            /** @brief Keeps at most @p max cards of a member, dropping the oldest unused; @p keep and any card that signed something stay. */
             bool trimCards(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& keep, int max);
             /** @return A member's picture or banner, the one kept under @p hash; nothing otherwise. */
             std::optional<QByteArray> avatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash);
@@ -326,34 +292,22 @@ namespace synapsys::services {
             bool insertPost(const Post& post, bool* duplicate);
             /** @brief Writes a post's edit, deletion, removal and pin as @p post has them. */
             bool savePost(const Post& post);
-            /**
-             * @return Up to @p limit posts of a channel below @p before (0: the newest), newest first; with @p thread, that
-             *         thread's replies instead (the channel's own history never holds a reply).
-             */
+            /** @return Up to @p limit posts of a channel below @p before (0: newest), newest first; with @p thread, its replies instead. */
             std::vector<Post> history(const QString& hub, const QString& channel, qint64 before, int limit, const QString& thread = QString());
             /** @return The posts of @p hub with these ids (at most 100), in no order; those not there or failing their seal left out. */
             std::vector<Post> posts(const QString& hub, const std::vector<QString>& postIds);
-            /**
-             * @brief Calls @p visit for the newest @p limit posts and replies of @p hub still there, oldest of them first, words
-             *        opened (the search index's build, protocol 66).
-             * @return false when the store could not be read.
-             */
+            /** @brief For the search index: @p visit gets the newest @p limit posts and replies still there, oldest first, words opened. */
             bool eachPostForIndex(const QString& hub, int limit, const std::function<void(const Post&)>& visit);
             /**
-             * @brief Deletes every post of an author in @p hub (and the reactions on them); a root others replied under stays as an
-             *        unsigned removed stub (by @p hostFp, account 0), so its thread stays readable; threads they replied in are
-             *        counted again.
-             * @return The channels that lost one.
+             * @brief Deletes an author's posts in @p hub with their reactions; a root others replied under stays as an unsigned removed
+             *        stub (by @p hostFp, account 0) so its thread stays readable. @return The channels that lost one.
              */
             QSet<QString> deletePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& hostFp);
 
-            // Threads and pins (protocol 65).
-            /**
-             * @brief Takes a root's next reply seq: its replies' seq, count and last move on (a checked compare-and-set).
-             * @param root Set to the root as written.
-             */
+            // Threads and pins.
+            /** @brief Takes a root's next reply seq (a checked compare-and-set); @p root: the root as written. */
             std::optional<qint64> takeReplySeq(const QString& hub, const QString& rootPostId, qint64 storedMs, Post* root);
-            /** @brief Counts a root's replies that are still there again (after one went). @param root Set to the root as written. */
+            /** @brief Counts a root's remaining replies again (after one went); @p root: the root as written. */
             bool recountReplies(const QString& hub, const QString& rootPostId, Post* root);
             /** @return Roots of a channel with replies, newest reply first, below @p before (replies.last ms; 0: the newest). */
             std::vector<Post> threads(const QString& hub, const QString& channel, qint64 before, int limit);
@@ -368,21 +322,18 @@ namespace synapsys::services {
                 std::vector<Post> roots;    ///< The roots of threads they replied in, counted again.
             };
 
-            /**
-             * @brief Marks every post of an author in @p hub removed (a ban's removePosts), in batches, without opening their words:
-             *        words, pins, the reactions on them and the author's reactions on others' posts go.
-             */
+            /** @brief A ban's removePosts: an author's posts marked removed in batches, unopened; words, pins and their reactions go. */
             Removal removePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& byFp, uint64_t byUserId,
                                             qint64 time);
 
-            // Roles, bans, acts on hubs (protocol 65).
+            // Roles, bans, acts on hubs.
             std::vector<RoleRow> roles(const QString& hub);
             std::optional<RoleRow> role(const QString& hub, const QString& fp, uint64_t userId);
             bool putRole(const RoleRow& row);
             bool deleteRole(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Drops the roles of every member of server @p fp in @p hub (the server left). */
             bool deleteRolesOf(const QString& hub, const QString& fp);
-            /** @return The hub's bans, newest first, at most @p limit from @p offset (protocol 69: the roles answer's bansOffset). */
+            /** @return The hub's bans, newest first, at most @p limit from @p offset (the roles answer's bansOffset). */
             std::vector<BanRow> bans(const QString& hub, int limit, int offset = 0);
             /** @return How many bans the hub holds; -1 on failure. */
             int banCount(const QString& hub);
@@ -394,11 +345,7 @@ namespace synapsys::services {
             bool deleteBan(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Drops every ban of (fp, userId) in every hub hosted here (the account is deleted). */
             bool deleteBansOf(const QString& fp, uint64_t userId);
-            /**
-             * @brief Looks up an act's opId and, with @p keep, keeps it (with the hash of its signature) for kModActLifeMs.
-             * @return 1 when it is new (kept, with @p keep), 0 when the same act was kept already, -1 when the opId was taken by
-             *         another act, -2 on failure.
-             */
+            /** @return An act's opId looked up (kept with @p keep for kModActLifeMs): 1 new, 0 same act, -1 taken by another act, -2 failure. */
             int modAct(const QString& hub, const QString& opId, const QByteArray& sig, qint64 at, bool keep);
             /** @brief Drops kept opIds older than @p before (ms). */
             void sweepModActs(qint64 before);
@@ -420,7 +367,7 @@ namespace synapsys::services {
             /** @brief Deletes every reaction on a post (a deleted post keeps none). */
             bool deleteReactionsOn(const Post& post);
 
-            // Moving a hub (protocol 68).
+            // Moving a hub.
             std::vector<MoveRow> moves(bool* ok = nullptr);
             bool putMove(const MoveRow& row);
             bool deleteMove(const QString& hub);
@@ -435,18 +382,14 @@ namespace synapsys::services {
             /** @return The documents a hub keeps for its files' estimate: posts and replies. -1 on failure. */
             qint64 postCount(const QString& hub);
 
-            /**
-             * @brief One page of a hub's documents in their id order, after @p after (empty: from the first), for a move's copy.
-             * @param last Set to the id of the last one read (the next page's @p after), empty when none was.
-             * @return false when the store could not be read.
-             */
+            /** @brief A move's copy: one page of a hub's documents in id order after @p after (empty: first); @p last: the next @p after. */
             bool cardsPage(const QString& hub, const QString& after, int limit, std::vector<Card>* out, QString* last);
             bool membersPage(const QString& hub, const QString& after, int limit, std::vector<Member>* out, QString* last);
             bool bansPage(const QString& hub, const QString& after, int limit, std::vector<BanRow>* out, QString* last);
             bool postsPage(const QString& hub, const QString& after, int limit, std::vector<Post>* out, QString* last);
             /** @param out (postId, reaction) pairs, taken back ones too. */
             bool reactionsPage(const QString& hub, const QString& after, int limit, std::vector<std::pair<QString, Reaction>>* out, QString* last);
-            /** @return The first picture of @p hub whose id is @p from or after it (@p inclusive) or after it; nothing for none, or on failure (@p ok). */
+            /** @return The first picture of @p hub with an id after @p from (or equal, @p inclusive); nothing for none or on failure (@p ok). */
             std::optional<AvatarDoc> avatarFrom(const QString& hub, const QString& from, bool inclusive, bool* ok);
 
             /** @brief A hub a move copies in: kept apart (staged) until openStaged(). */
@@ -455,14 +398,10 @@ namespace synapsys::services {
             bool openStaged(const QString& id, const QJsonArray& hosts);
             /** @brief The hub's owner after its creator's account went (0 for none). */
             bool setCreator(const QString& id, const QString& fp, uint64_t userId);
-            /**
-             * @brief Writes a copied channel as it was, its last seq too. Channel ids are one namespace for every hub here: a
-             *        channel of that id in another hub is never touched (false).
-             */
+            /** @brief Writes a copied channel with its last seq; one of that id in another hub here is never touched (false). */
             bool importChannel(const QString& hub, const Channel& channel);
             /** @return Whether a channel of @p id belongs to a hub other than @p hub here (a move's id collision); nothing on failure. */
             std::optional<bool> channelHeldElsewhere(const QString& id, const QString& hub);
-            /** @brief Writes a copied card (current or superseded). */
             bool importCard(const QString& hub, const Card& card);
             /** @brief Writes a copied member document (its picture apart: importAvatar()). */
             bool importMember(const Member& member);

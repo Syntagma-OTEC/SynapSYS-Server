@@ -1,51 +1,13 @@
 /**
  * @file PlexusDm.h
- * @brief Cross-server DMs: direct messages between members of linked servers, over the Plexus link queue.
+ * @brief Cross-server DMs between members of linked servers, over the Plexus link queue.
  *
- * A remote person is (their server's identity key, their userId). Each
- * server enforces the gate for its own members both ways and keeps what it
- * needs of a conversation (dm_remote_sessions); the other server is never
- * trusted, every item it sends is read as if hostile (PlexusDmRules.h).
- *
- * The home server of a sender (A) checks the sender, the sender's own
- * device list and conversation row, makes the copies for the sender's own
- * devices, and queues the item; it answers the client at once (queued) and
- * tells it later what became of the send (PLEXUS_DM_STATUS, also held in the
- * sender's control mailbox): delivered, expired or refused. It keeps nothing
- * of the other person beyond the queued items, which go when acknowledged or
- * expired: no bundles, lists, identity, profile or plaintext, and the names
- * typed in a lookup are never logged.
- *
- * The recipient's server (B) checks its member's "requests from other
- * servers" setting, its rate limits, its own conversation row and the
- * member's device list, holds the message in each device's mailbox, pushes it
- * live, and answers done or refused. An item comes at most once to a member:
- * its id is recorded in the transaction that holds what it delivers.
- *
- * Keys: a lookup by name or a fetch by id goes to B, which answers with its
- * own signed answer, as a local one, under its key log head H, with
- * consistency proofs from the asker's known head and from A's witness (B's
- * head as A last verified it) to H. A checks H's signature with the key it
- * pinned, keeps H once it extends the witness, and hands the client B's
- * answer with the witness and both proofs. Strangers never get one-time
- * prekeys, and "not found" is one answer for every reason.
- *
- * Heads: each side sends its head when the link comes up and when it grows
- * (at most once a minute, at least every ten). A head that contradicts the
- * one held (the same size, another root; or a larger one no consistency
- * proof carries) keeps both as evidence, warns, is audited
- * (plexus.peer_log_forked), shows as logForked, and refuses key fetches from
- * that server from then on; messages in conversations already open go on.
- *
- * The link feature "dm/v2" (PlexusDmPeople.cpp): files pushed with
- * their messages and parked under a derived id, profiles kept only for
- * members who talk with the person, members' and the operator's blocks of
- * people on linked servers, and forgetting an account that is gone.
- *
- * Threads: item handlers run on the link's receiving worker, the expiry hook
- * and onTick() on the link layer's tick thread, the home-side calls on client
- * workers. Memory state is under one mutex, never held across a database
- * call, an enqueue or a send.
+ * Each server gates its own members both ways; every item the other server sends is read as hostile.
+ * The sender's server keeps of the other person only queued items, the conversation row and (dm/v2) a profile:
+ * no key bundles, lists or plaintext.
+ * An item reaches a member at most once: its id is recorded in the transaction that delivers it.
+ * Item handlers run on the link's receiving worker, onTick() and expiry on the tick thread, home calls on
+ * client workers. mutex_ is never held across a database call, an enqueue or a send.
  */
 
 #pragma once
@@ -166,7 +128,7 @@ namespace synapsys::services {
 
         // --- What members see --------------------------------------------------------------------------
 
-        /** @return The route to the server with raw fingerprint @p fingerprint; nothing when it is not a link (or is blocked). */
+        /** @return The route to the server with this raw fingerprint; nothing when it is no link or is blocked. */
         std::optional<Route> route(const QByteArray& fingerprint) const;
 
         /** @return {alias, fingerprint, serverKey, up, dm, logForked} for every link whose key is known and not blocked. */
@@ -180,30 +142,16 @@ namespace synapsys::services {
 
         // --- The home side ----------------------------------------------------------------------------
 
-        /**
-         * @brief Sends a key question to @p route's server.
-         * @return An error to answer at once (NOT_SUPPORTED, PEER_UNREACHABLE, PEER_LOG_FORKED, RATE_LIMITED,
-         *         SERVER_BUSY, SERVER_ERROR); empty when queued: the answer goes to the asking device later.
-         */
+        /** @brief Sends a key question to @p route's server. @return An error to answer at once; empty when queued (answered later). */
         QString ask(const Route& route, const Question& question);
 
         /** @brief Asks @p route's server for a consistency proof between two of its heads; as ask(). */
         QString askConsistency(const Route& route, uint64_t userId, const QString& deviceId, uint64_t from, uint64_t to);
 
-        /**
-         * @brief A request to a person there (or a device session of an accepted conversation).
-         * @param item Its fields as the client's frame gave them; ids and the sender are set here.
-         * @return Empty when queued; else NOT_SUPPORTED, NO_DM_SESSION, RATE_LIMITED, DEVICE_NOT_LINKED, DEVICES_CHANGED,
-         *         PEER_UNREACHABLE (its queue is full) or SERVER_ERROR.
-         */
+        /** @brief A request to a person there, or a device session of an accepted conversation. @p item: ids and sender are set here. */
         Refusal request(const Route& route, plexusdm::RequestItem item);
 
-        /**
-         * @brief Accepts the request of a person there.
-         * @return Empty when queued, or when the pair was accepted already (another device of the member); NO_REQUEST
-         *         when there is no request left (canceled, or the person forgotten; protocol 62); else SERVER_BUSY,
-         *         NOT_SUPPORTED, BLOCKED_BY_YOU or the queue's error.
-         */
+        /** @brief Accepts a person's request. @return Empty when queued or accepted already; NO_REQUEST when none is left; else the error. */
         QString accept(const Route& route, uint64_t fromUserId, const QString& fromName, const QString& fromDeviceId, uint64_t toUserId,
                        const QString& toDeviceId);
 
@@ -229,10 +177,7 @@ namespace synapsys::services {
         /** @return The largest file a member may send to a person over @p route, in MB (remoteFileLimitMb()); 0 for none. */
         int fileLimitMb(const Route& route) const;
 
-        /**
-         * @brief Whether a member may upload a file of @p size bytes for a person over @p route (ATTACH_BEGIN with toServer).
-         * @return Empty when it may; else NOT_SUPPORTED, NO_DM_SESSION, BLOCKED_BY_YOU, ATTACHMENT_TOO_LARGE or SERVER_BUSY.
-         */
+        /** @brief Whether a member may upload @p size bytes for a person over @p route (ATTACH_BEGIN with toServer); empty when so. */
         QString fileAllowed(const Route& route, uint64_t fromUserId, uint64_t toUserId, qint64 size);
 
         /** @brief A member's profile changed: sent to the links where people talk with them, at most once in five minutes. */
@@ -247,12 +192,7 @@ namespace synapsys::services {
         /** @return Avatars (hash -> base64) of people there @p requester talks with, and icons of linked servers, among @p hashes. */
         QHash<QString, QString> avatarsFor(uint64_t requester, const QSet<QString>& hashes);
 
-        /**
-         * @brief A member blocks or unblocks a person over @p route (BLOCK_SET with server).
-         * @param localBlocks How many local blocks the member has: both kinds share BlockSet::kMaxPerUser.
-         * @param atMs Set to when the block was made.
-         * @return Empty when done; else BLOCK_LIMIT or SERVER_ERROR.
-         */
+        /** @brief A member blocks or unblocks a person over @p route. @p localBlocks: both kinds share BlockSet::kMaxPerUser. */
         QString setMemberBlock(const Route& route, uint64_t member, uint64_t remoteUserId, bool blocked, int localBlocks, qint64* atMs);
 
         /** @return How many people on linked servers @p member blocked (the shared cap with local blocks). */
@@ -263,10 +203,7 @@ namespace synapsys::services {
 
         /**
          * @brief The operator blocks or unblocks one person on another server (console block-user, PLEXUS_USER_BLOCK).
-         * @param server A link's alias, or a server's fingerprint (any case, spaces or colons).
-         * @param person A name (as their profile here has it) or "#<userId>".
-         * @param shown Set to {fingerprint, alias, userId, name} acted on.
-         * @return Empty when done; else INVALID_FORMAT, NOT_FOUND, NAME_UNKNOWN, NAME_AMBIGUOUS, TOO_MANY or SERVER_ERROR.
+         * @p server: an alias or a fingerprint (any case, spaces or colons). @p person: a name or "#<userId>".
          */
         QString setUserBlock(const QString& server, const QString& person, bool blocked, uint64_t actor, QJsonObject* shown);
 
@@ -276,13 +213,7 @@ namespace synapsys::services {
         /** @return Whether the operator blocked @p remoteUserId of the server with raw fingerprint @p fingerprint. */
         bool operatorBlocked(const QByteArray& fingerprint, uint64_t remoteUserId) const;
 
-        /**
-         * @brief Whether a call may go between @p member and @p remoteUserId over @p route.
-         *
-         * A conversation both accepted, and no block of the person by the
-         * member or the operator. Everything is read every time, so how long
-         * the answer takes says nothing of which it was.
-         */
+        /** @brief Whether a call may go: an accepted conversation and no block. All is read every time, so timing tells nothing. */
         bool callAllowed(const Route& route, uint64_t member, uint64_t remoteUserId);
 
         /** @brief The links a member's account has anything at: read before it goes, told after. */
@@ -295,7 +226,7 @@ namespace synapsys::services {
         /** @return Where a member about to be deleted or erased is known. Read before the rows go. */
         ForgetPlan forgetPlan(uint64_t userId);
 
-        /** @brief The member is gone (deleted, or erased by Apoptosis): its queued items leave, and each link is told to forget it. */
+        /** @brief The member is gone (deleted or erased): its queued items leave, and each link is told to forget it. */
         void forget(const ForgetPlan& plan);
 
         /** @brief A ban: the member's queued items leave every link; nothing is told. */
@@ -352,14 +283,10 @@ namespace synapsys::services {
         Handled onServerProfile(const Item& item);
         Handled onForget(const Item& item);
 
-        /** @brief Queues @p send's files and its message as one batch; the message item is made by @p message. */
+        /** @brief Queues @p send's files and its message as one batch. */
         QString pushWithFiles(const Route& route, const Send& send, const QByteArray& messageBody);
 
-        /**
-         * @brief Whether every file a remote message names is here whole (or parked already, for the same people).
-         * @param fresh Set to the parked ids that still need their record.
-         * @return Empty when they are; else the refusal (FILE_MISSING, FILE_TOO_LARGE, MAILBOX_FULL), or RETRY.
-         */
+        /** @brief Whether every file a remote message names is here whole or parked already. @p fresh gets ids still needing a record. */
         QString checkFiles(const Route& route, const plexusdm::MessageItem& m, QStringList* fresh);
 
         /** @brief Writes the records of @p fresh for @p m's recipient, with an orphan's life until the message is held. */
@@ -413,17 +340,14 @@ namespace synapsys::services {
         bool heardHead(const Route& route, const plexusdm::Sth& heard, const std::optional<QList<QByteArray>>& proofFromHeld,
                        uint64_t proofFrom);
 
-        /** @brief Records a fork: both heads kept, warned, audited, shown. */
+        /** @brief Records a fork: both heads kept, warned, audited, shown. Key fetches stop; open conversations go on. */
         void forked(const Route& route, const plexusdm::Sth& held, const plexusdm::Sth& heard);
 
         /** @brief Tells the sender's devices what became of a send, and holds it in their control mailboxes. */
         void status(const Route& route, uint64_t fromUserId, uint64_t toUserId, const QByteArray& sendId, const QString& state,
                     const QString& error = QString(), std::optional<quint32> listVersion = std::nullopt);
 
-        /**
-         * @brief Holds a control for one of this server's own devices (a copy, an ending, a status) and pushes it.
-         * @param fromDeviceId The member's device it comes from; for a status, the device it is for.
-         */
+        /** @brief Holds a control for an own device (a copy, an ending, a status) and pushes it. @p fromDeviceId: for a status, its target. */
         void holdOwn(uint64_t userId, const QString& deviceId, const QString& fromDeviceId, const QString& kind, quint32 magic,
                      const QJsonObject& payload);
 

@@ -1,36 +1,10 @@
 /**
  * @file PlexusDmPeople.cpp
- * @brief PlexusDm, files, profiles, blocks and forgetting across links (link feature "dm/v2").
+ * @brief PlexusDm: files, profiles, blocks and forgetting across links ("dm/v2"); rules in PlexusPeopleRules.h.
  *
- * The rest of the service is PlexusDm.cpp; the kinds and rules these read
- * are PlexusPeopleRules.h.
- *
- * Files: a member uploads a file for a person there as for anyone (the
- * blob sealed end to end, its key in the message), and its home server
- * pushes it with the message: every chunk and then the message, in one
- * batch of the link's queue, so the message never arrives before its files.
- * The recipient's server parks the chunks under the derived id, checks the
- * file is whole when the message names it, and writes its record for the
- * recipient's devices before the message is held. Every byte that came over
- * the link is bounded per person there, per link and per recipient.
- *
- * Profiles: a member's username, display name and avatar go only to the
- * linked servers where people talk with them, and are kept there only for
- * members who began or accepted that conversation. The receiving server
- * rebuilds the avatar (picture::normalize) and hashes it itself, and cleans
- * the display name as it cleans its own members'; it never stores or serves
- * what came as it came.
- *
- * Blocks: a member's block of a person there is known to the member's own
- * server, which drops what that person sends the member without a word
- * (a message is answered delivered, as it looks to the sender). An
- * operator's block, keyed by the server's fingerprint, ends every member's
- * conversation with the person and refuses them from then on.
- *
- * Forgetting: an account deleted or erased here tells each link it had
- * anything at to forget it; a link's forget drops, in one transaction, every
- * conversation, mailbox row, waiting send and the profile of that person,
- * and their parked files after, and tells members the conversation ended.
+ * A file's blob stays sealed end to end, its key in the message. Every chunk goes before the message in one batch of the
+ * link's queue, so the message never arrives before its files. A member's block drops what the person sends without a
+ * word: the sender sees it delivered.
  */
 
 #include "src/plexus/dm/PlexusDm.h"
@@ -219,8 +193,7 @@ PlexusDm::Handled PlexusDm::onFile(const Item& item) {
         || !fileParked(store_.pair(to, r->linkId, c->fromUserId), false, false, host_.online && host_.online(to), db_.getDmMailboxPreference(to)))
         return Handled::Dropped;
 
-    // A file once whole, or a chunk stored already, is not written again (a resend after a lost acknowledgement): nor
-    // counted again against the caps.
+    // A file once whole, or a chunk stored already, is neither written nor counted again (a resend after a lost acknowledgement).
     if (attachments_->find(id) || attachments_->hasChunk(id, c->index * kLocalPerLinkChunk)) return Handled::Taken;
 
     // The caps, at every chunk and counted from what is stored, finished or not: per recipient, per person there, and
@@ -415,7 +388,6 @@ void PlexusDm::sendServerProfile(const Route& route) {
 }
 
 void PlexusDm::tickPeople(qint64 now) {
-    // Changed profiles whose five minutes are up.
     std::vector<std::pair<quint64, uint64_t>> due;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -438,8 +410,7 @@ void PlexusDm::tickPeople(qint64 now) {
         if (!partners.isEmpty()) sendProfile(*r, userId, partners, false);
     }
 
-    // The server's own name and icon to each link that has been up with dm/v2 a few seconds (a flapping link sends
-    // nothing): once a connection, at most once an hour.
+    // The server's own name and icon to each link up with dm/v2 a few seconds (not a flapping one): once a connection, at most hourly.
     if (!serverProfile_) return;
     for (const PlexusLinks::Peer& p : links_.peers()) {
         const bool up = p.up && p.features.contains(plexus::kFeatureDm2);
@@ -516,8 +487,7 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
     if (!s || !r || !r->dm2) return Handled::Dropped;
     if (!serverProfilesPerLink_.take(QString::number(r->linkId))) return Handled::Dropped;
 
-    // A still icon only, rebuilt here; a name as this server keeps its own, and none that reads as this server's or
-    // another link's.
+    // A still icon only, rebuilt here; a name cleaned as our own, and none that reads as this server's or another link's.
     const QString icon = controller::picture::rebuilt(s->icon, controller::picture::avatar(), true);
     QString name = cleanServerName(s->name);
     QStringList others;
@@ -673,9 +643,8 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
     }
     if (host_.auditAs) host_.auditAs(actor, model::AuditAction::PlexusUserBlock, details);
 
-    // Every member's conversation with them ends, told as the server's doing; what they left here goes. Their server
-    // blocked too has no route, but its link and what was kept for it are there: forgotten all the same, or the
-    // conversations would outlive the block once the server is unblocked.
+    // Every member's conversation with them ends, told as the server's doing; what they left goes. With their server blocked
+    // too there is no route, but its rows remain: forgotten anyway, or the conversations would outlive an unblock.
     if (r) {
         forgetPerson(*r, QByteArray(), userId, QStringLiteral("server"));
     } else {
@@ -700,7 +669,6 @@ QJsonArray PlexusDm::blockedUsersJson() const {
     }
     std::sort(rows.begin(), rows.end(), [](const Store::BlockedUser& a, const Store::BlockedUser& b) { return a.sinceMs > b.sinceMs; });
 
-    // The alias the link has now, when it is still linked; else the one it had.
     QHash<QByteArray, QString> aliases;
     for (const PlexusLinks::Peer& p : links_.peers()) aliases.insert(p.fingerprint, p.alias);
 
@@ -714,8 +682,7 @@ QJsonArray PlexusDm::blockedUsersJson() const {
 // --- Forgetting --------------------------------------------------------------------------------------------
 
 PlexusDm::Handled PlexusDm::forgetPerson(const Route& route, const QByteArray& itemId, uint64_t remoteUserId, const QString& why) {
-    // Each device of each member who had a conversation with them hears it ended, and why; from no device of theirs
-    // (an empty from_device_id, never NULL: the column is NOT NULL).
+    // Each device of each member who talked with them hears it ended, and why, from no device (empty from_device_id: NOT NULL).
     QJsonObject payload = controlPayload(route, remoteUserId, {});
     if (why == QLatin1String("server")) payload.insert(QStringLiteral("by"), QStringLiteral("server"));
     else payload.insert(QStringLiteral("forgotten"), true);

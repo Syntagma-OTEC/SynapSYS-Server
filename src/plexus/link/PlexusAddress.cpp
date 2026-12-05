@@ -17,12 +17,7 @@ namespace {
     /** @brief Longest label of a DNS name. */
     constexpr int kMaxLabelBytes = 63;
 
-    /**
-     * @brief An IPv4 address written out in full.
-     *
-     * QHostAddress also takes short forms such as "127.1" and a bare number;
-     * only the dotted quad is taken as an address.
-     */
+    /** @brief An IPv4 address as a full dotted quad; QHostAddress alone would also take "127.1" or a bare number. */
     std::optional<QString> ipv4Address(const QString& text) {
         static const QRegularExpression dottedQuad(QStringLiteral("^\\d{1,3}(\\.\\d{1,3}){3}$"));
         if (!dottedQuad.match(text).hasMatch()) return std::nullopt;
@@ -201,7 +196,7 @@ ServiceAnswer orderServiceRecords(const QList<ServiceRecord>& records,
         return uniform ? uniform(bound) % bound : QRandomGenerator::global()->bounded(bound);
     };
 
-    // Only what can be dialed, and only so many of them.
+    // Only what can be dialed, and at most kMaxServiceRecords read.
     QList<ServiceRecord> usable;
     bool sawNoService = false;
     for (int i = 0; i < records.size() && i < kMaxServiceRecords; ++i) {
@@ -229,8 +224,7 @@ ServiceAnswer orderServiceRecords(const QList<ServiceRecord>& records,
     std::stable_sort(usable.begin(), usable.end(),
                      [](const ServiceRecord& a, const ServiceRecord& b) { return a.priority < b.priority; });
 
-    // Each priority in turn; within one, drawn by weight, those weighing
-    // nothing first so they are picked only when the draw lands on 0.
+    // Each priority in turn, drawn by weight; zero weights go first so only a draw of 0 picks them.
     int start = 0;
     while (start < usable.size() && answer.endpoints.size() < kMaxEndpoints) {
         int end = start;

@@ -2,79 +2,23 @@
  * @file PlexusHubs.h
  * @brief Plexus Hubs: shared channels for members of linked servers, kept on one host.
  *
- * The host is the server that created a hub. It holds the hub's only copy
- * (PlexusHubStore.h HostStore), orders the posts, checks every right and
- * every signature, and keeps the history, sealed like its own channels. Its
- * own members use the hub directly; members of a taking-part server use it
- * through their home server, which forwards over the link: membership and
- * acts (post, edit, delete, react, unreact) as queued items that wait up to
- * the queue's time to live (seven days) for a host that is down; history,
- * members and pictures as live requests answered within ten seconds or not
- * at all (HOST_OFFLINE); live events from the host to every taking-part
- * server, which hands them to its joined members online. A taking-part
- * server keeps only which hubs it takes part in and which of its own members
- * joined (PlexusHubStore.h LocalStore); queued items in transit are the only
- * content on its disk.
- *
- * Authors: the home server signs each member's card at join with its
- * identity key (hubMemberMessage()); the author's client signs every act with
- * the account's identity signing key (hubPostMessage()), which the card
- * names. The host checks both, a home server checks its own members' acts
- * before it queues them, and every viewer's client checks posts again. An
- * act from a link that fails its signature, or is malformed, is refused and
- * strikes the link (PlexusLinks::strikeLink()). Reaction counts are the
- * host's (checked there, not shown signed).
- *
- * Limits (D9): MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS, MAX_HUB_SERVERS from the
- * .env; 32 hubs taken part in, 50 channels, names, texts and emoji per
- * PlexusHubRules.h. On the host, 10 acts per member and 200 per server in ten
- * seconds, and 30 joins per server a minute; on a home server, its members'
- * acts are held to the chat limiter as their messages are.
- *
- * Protocol 65: ranks held on the host (owner = the hub's creator,
- * admins and moderators by role rows), signed acts on posts (remove, pin,
- * unpin) and on the hub (role, kick, ban, unban, channel) checked against
- * the actor's card and rank, replies in threads, pins, and hub/out to a
- * member's home server when the member is taken out. The host's operator
- * has the final say (adminRole()). An operator block of a remote person
- * (PlexusDm, block-user) bans them from every hub hosted here and keeps
- * their posts out of everything this server passes to its own members.
- *
- * Protocol 66: files and search. A member uploads a hub's file to
- * their home server (AttachmentHandler, scope "hub"). On the host it is the
- * hub's file at once; elsewhere the home server keeps it until the act that
- * names it, then queues its chunks (hub/file) and the act in one batch, all
- * or nothing, and deletes its copy. The host parks the chunks under the
- * file's derived id, checks the file whole, the author's, its hash and its
- * size against the act, binds it to the post, and deletes it with the post
- * on every path a post goes. Fetches from other servers come over the live
- * lane in pieces (files have a budget of their own there); taking-part
- * servers keep nothing of them. Search runs on the host over an in-memory
- * index per hub (PlexusHubSearch.h).
- *
- * Protocol 68: moving a hub to another host (PlexusHubMove.cpp).
- * The owner (HUB_OP move) or the host's operator (HUB_ADMIN_MOVE) names the
- * target; this server asks it which of the hub's servers it has links to
- * (live moveProbe), announces the move (hub/moveask), and once the target's
- * operator accepts answers every write MOVING while the target pulls the hub
- * page by page (live moveExport) and its files (the file op in move mode);
- * the target keeps what it pulls staged, out of every read path, checks each
- * page as a fresh write and the counts frozen at acceptance, and asks for
- * the switch (hub/moveready). This server then signs the move, queues
- * hub/moved to the target and every server of the hub, deletes the hub's
- * content, keeps a pointer for 30 days (MOVED with the new host) and takes
- * part through its link to the target for its own members. A taking-part
- * server re-keys its rows to the new host (or leaves when it has no link to
- * it) and tells its members HUB_MOVED. A failed, cancelled or stalled move
- * (15 minutes without a page or chunk) deletes the staging and opens the hub
- * again where it was.
- *
- * Threads: item handlers and live frames on the link's receiving worker,
- * the tick hook and expiry on the link layer's tick thread, everything else
- * on client workers and the console. Memory state is under one mutex, never
- * held across a database call, an enqueue or a send; acts on hosted hubs are
- * applied one at a time (opMutex_), so a post's number and its checks never
- * race another act.
+ * The host (where the hub was created) holds the only copy, sealed like its own channels, and checks every right and
+ * signature: the home server signs a member's card, the author's client signs each act with the key it names, viewers
+ * check posts again, and a bad signature or parse strikes the link. Reaction counts are the host's word, unsigned.
+ * Ranks live on the host (creator = owner; role rows for admins and moderators); its operator has the final say, and an
+ * operator block of a remote person bans them from every hub hosted here and hides their posts from members here.
+ * A taking-part server keeps only its hubs and which of its members joined; queued acts (up to seven days for a host
+ * that is down) are its only hub content on disk, and files it fetches are never kept. A hub file goes up to the home
+ * server, which queues its chunks and the act in one all-or-nothing batch and drops its copy; the host checks it whole,
+ * the author's, hash and size against the act, and deletes it with its post. Host caps: 10 acts per member and 200 per
+ * server in 10 s, 30 joins per server a minute; home servers hold their members' acts to the chat limiter.
+ * Moving (PlexusHubMove.cpp): once the target accepts, writes here answer MOVING while the target pulls the hub into
+ * staging, out of every read path, each page checked as a fresh write and against the counts frozen at acceptance. The
+ * switch is signed, the content here deleted, a pointer kept 30 days; a failed, cancelled or stalled (15 idle minutes)
+ * move deletes the staging and the hub opens again where it was.
+ * Threads: items and live frames on the link's receiving worker, tick and expiry on the tick thread. mutex_ is never
+ * held across a database call, an enqueue or a send; hosted-hub acts run one at a time under opMutex_, so a post's
+ * number and its checks never race another act.
  */
 
 #pragma once
@@ -164,8 +108,7 @@ namespace synapsys::services {
             uint64_t userId = 0;
             std::vector<std::pair<quint64, QString>> remote;   ///< (link, hub) of hubs hosted elsewhere it joined or is joining.
             std::vector<std::pair<quint64, QString>> taken;    ///< (link, hub) of every hub hosted elsewhere taken part in: a
-                                                                ///< deletion is told to each, joined or left (the host ignores
-                                                                ///< those it has never seen).
+                                                                ///< deletion goes to each (the host ignores unknown ones).
             std::vector<QString> hosted;                        ///< Hubs hosted here it is or was in.
         };
 
@@ -181,10 +124,7 @@ namespace synapsys::services {
         /** @brief The attachment store hub files live in; set by the wiring before start(). Without it hubs take no files. */
         void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
 
-        /**
-         * @brief The calls of voice and streaming channels (protocol 67), told of members, servers and channels that go; set by
-         *        the wiring before the links start. Without it hub channels hold no calls.
-         */
+        /** @brief The voice and streaming calls, told of members, servers and channels that go; null: hub channels hold no calls. */
         void setCalls(PlexusHubCalls* calls) { calls_.store(calls); }
 
         /** @brief Registers the item kinds, the hub lane and the hooks with the links; before they start. */
@@ -206,20 +146,17 @@ namespace synapsys::services {
         /** @return HUB_LIST_RESPONSE's hubs, as @p userId sees them. */
         QJsonArray listFor(uint64_t userId);
 
-        /** @brief HUB_JOIN. @param status Set to joined or queued. @return Empty when done; else the error. */
+        /** @brief HUB_JOIN; @p status: joined or queued. @return The error, empty when done. */
         QString join(uint64_t userId, const QString& hostFp, const QString& hub, QString* status);
 
         /** @brief HUB_LEAVE. @return Empty when done; else the error. */
         QString leave(uint64_t userId, const QString& hostFp, const QString& hub);
 
-        /**
-         * @brief HUB_HISTORY; @p reply gets the response (now, or when the host answers or does not in 10 s).
-         * @param thread A root post: its thread's replies instead of the channel's posts.
-         */
+        /** @brief HUB_HISTORY; @p reply gets it now, or when the host answers or 10 s pass. @p thread: a root post, for its replies. */
         void history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply,
                      const QString& thread = QString());
 
-        /** @brief HUB_MEMBERS, as history(). @param operatorView The host's operator, who may read a hub hosted here unjoined (E10). */
+        /** @brief HUB_MEMBERS, as history(). @p operatorView: the host's operator, who may read a hub hosted here unjoined. */
         void members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply, bool operatorView = false);
 
         /** @brief HUB_PINS, as history(). */
@@ -228,10 +165,7 @@ namespace synapsys::services {
         /** @brief HUB_THREADS, as history(): roots with replies, newest reply first. */
         void threads(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply);
 
-        /**
-         * @brief HUB_ROLES, as history(): moderators and up, or the host's operator (@p operatorView, E10).
-         * @param bansOffset Where the bans page starts (protocol 69), newest first.
-         */
+        /** @brief HUB_ROLES, as history(): moderators and up, or the host's operator (@p operatorView); bans from @p bansOffset, newest first. */
         void roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView = false, int bansOffset = 0);
 
         /** @brief HUB_AVATAR, as history(). */
@@ -244,7 +178,7 @@ namespace synapsys::services {
         /** @brief HUB_UNSEND. @return Empty when the op went from the queue; NOT_FOUND when it was sent already; else the error. */
         QString unsend(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId);
 
-        // --- Files and search (protocol 66) ----------------------------------------------------------------
+        // --- Files and search -----------------------------------------------------------------------------
 
         /** @brief Where an upload for a hub may go: the error, or the link to the host (0 for a hub hosted here). */
         struct UploadCheck {
@@ -255,13 +189,10 @@ namespace synapsys::services {
         /** @brief ATTACH_BEGIN with scope hub: whether @p userId may upload a file of @p size bytes for the hub. */
         UploadCheck uploadAllowed(uint64_t userId, const QString& hostFp, const QString& hub, qint64 size);
 
-        /**
-         * @brief A host-local upload for a hub that uploadAllowed() let begin has ended (stored, refused or dropped): the bytes it
-         *        kept for it go back (stored, its record counts them now).
-         */
+        /** @brief A host-local upload uploadAllowed() let begin has ended (stored, refused or dropped): its reserved bytes go back. */
         void uploadEnded(const QString& hub, qint64 size);
 
-        /** @return The largest file, in MB, @p userId's posts in a hub hosted at @p hostFp may carry (HUB_LIST maxFileMb); 0 for none now. */
+        /** @return The largest file in MB that posts in a hub hosted at @p hostFp may carry (HUB_LIST maxFileMb); 0 for none. */
         int fileCapMb(const QString& hostFp) const;
 
         /**
@@ -278,7 +209,7 @@ namespace synapsys::services {
         /** @return HUB_ADMIN_FETCH_RESPONSE's content, without status. */
         QJsonObject adminPage();
 
-        /** @param creator The member who becomes the hub's admin (the owner, from the console). */
+        /** @brief Creates a hosted hub; @p creator: the member who owns it (named on the console). */
         QString create(uint64_t actor, uint64_t creator, const QString& name, const QString& description, QString* hubId);
         QString invite(uint64_t actor, const QString& hub, const QString& alias);
         QString answer(uint64_t actor, const QString& hostFp, const QString& hub, bool accept);
@@ -287,35 +218,21 @@ namespace synapsys::services {
         QString close(uint64_t actor, const QString& hub);
         QString setMayJoin(uint64_t actor, const QString& hostFp, const QString& hub, bool on);
 
-        /**
-         * @brief HUB_CHANNEL: add, rename, remove or move a channel of a hub hosted here, or (protocol 67) set a streaming
-         *        channel's @p maxStreams (op settings, the operator's alone: no member act takes it).
-         * @param channelOut Set to the channel acted on (the new one's id for add).
-         */
+        /** @brief HUB_CHANNEL: add, rename, remove or move a hosted hub's channel, or settings (@p maxStreams, operator only); @p channelOut: the channel. */
         QString channelOp(uint64_t actor, const QString& hub, const QString& op, const QString& channel, const QString& name,
                           const QString& type, int position, QString* channelOut, int maxStreams = 0);
 
-        /**
-         * @brief HUB_ADMIN_ROLE: the host's operator gives a role, removes, bans or unbans a member of a hub hosted here (E2).
-         * @param op role, kick, ban or unban.
-         * @param role role: admin, moderator or member.
-         */
+        /** @brief HUB_ADMIN_ROLE: the host's operator gives a role (admin, moderator, member), kicks, bans or unbans a hosted hub's member. */
         QString adminRole(uint64_t actor, const QString& hub, const QString& fp, uint64_t userId, const QString& op, const QString& role,
                           bool removePosts);
 
         /** @return /plexus hub roles: the owner, admins, moderators and bans of a hub hosted here. */
         QStringList roleLines(const QString& hub);
 
-        /**
-         * @brief A member of a hosted hub as the console names it: a server (alias, fingerprint, or "here") and an account
-         *        (an id, or a username a joined member's card shows). @return (fp, userId), nothing when it names nobody.
-         */
+        /** @return (fp, userId) of a hosted hub's member as the console names them: server alias, fingerprint or "here", then an id or a card's username. */
         std::optional<std::pair<QString, uint64_t>> memberFor(const QString& hub, const QString& server, const QString& person);
 
-        /**
-         * @brief The operator blocked a person on another server: out of every hub hosted here (reason banned), and from now
-         *        on refused BANNED (E5). Called after the block is stored.
-         */
+        /** @brief The operator blocked a person on another server (called once stored): out of every hosted hub as banned, then refused BANNED. */
         void userBlocked(const QByteArray& fingerprint, uint64_t userId);
 
         /** @brief A hub as the console names it: its id, or its name (hosted here or taken part in). @return (hostFp, hub). */
@@ -332,47 +249,30 @@ namespace synapsys::services {
         /** @return Where @p userId is in hubs. Read before the account's rows go. */
         LeavePlan leavePlan(uint64_t userId);
 
-        /**
-         * @brief The member is gone or banned: out of every hub (D8).
-         * @param reason deleted or banned.
-         * @param removePosts, removeReactions What the server did with the account's own channel messages and reactions:
-         *        the hubs do the same with its posts.
-         */
+        /** @brief The member is gone (@p reason deleted or banned): out of every hub, posts and reactions treated as the server treated theirs. */
         void leaveAll(const LeavePlan& plan, const QString& reason, bool removePosts, bool removeReactions);
 
         /** @brief A member's card changed (a new signing key, name or picture): a new one to every hub they take part in. */
         void cardChanged(uint64_t userId);
 
-        // --- Moving a hub (protocol 68) ----------------------------------------------------------------------
+        // --- Moving a hub -----------------------------------------------------------------------------------
 
         /** @brief How a move's start went: the error, or the hub's servers that have no link to the target. */
         using MoveDone = std::function<void(const QString& error, const QStringList& unlinked)>;
 
-        /**
-         * @brief HUB_ADMIN_MOVE {hub, target}: the host's operator moves a hub hosted here to a linked server announcing hub/v1.
-         *        Asks the target first (live, 10 s); @p done is called exactly once, on any thread.
-         */
+        /** @brief HUB_ADMIN_MOVE {hub, target}: moves a hosted hub to a linked server with hub/v1, asking it first (live, 10 s); @p done once, any thread. */
         void adminMove(uint64_t actor, const QString& hub, const QString& target, MoveDone done);
 
         /** @brief HUB_ADMIN_MOVE {hub, cancel: true}: the host's operator calls off a move of a hub hosted here, until its switch. */
         QString adminMoveCancel(uint64_t actor, const QString& hub);
 
-        /**
-         * @brief HUB_OP move by the owner of a hub hosted here: the act checked as any other, then the move started as
-         *        adminMove() starts it; @p done as there.
-         */
+        /** @brief HUB_OP move by a hosted hub's owner: the act checked as any other, then the move started as adminMove() does. */
         void ownerMove(uint64_t userId, const QString& hub, const plexushub::Act& act, MoveDone done);
 
-        /**
-         * @brief HUB_ADMIN_MOVE_ANSWER on the target: this server's operator accepts or declines a move here, or (accept false
-         *        after accepting) cancels it before it asked for the switch.
-         */
+        /** @brief HUB_ADMIN_MOVE_ANSWER on the target: accept or decline a move here, or (false after accepting) cancel it before the switch. */
         QString answerMove(uint64_t actor, const QString& hostFp, const QString& hub, bool accept);
 
-        /**
-         * @return Where a hub that left (@p hostFp, @p hub) lives now, as this server names hosts ("" for itself); nothing
-         *         when it did not move from there (or the pointer's 30 days are over).
-         */
+        /** @return Where a hub that left @p hostFp lives now ("" for here); nothing when it did not move or its 30-day pointer is gone. */
         std::optional<QString> movedTo(const QString& hostFp, const QString& hub) const;
 
         /** @return Whether a hub hosted here is read-only for a move (accepted, not switched or failed yet). */
@@ -418,7 +318,7 @@ namespace synapsys::services {
             int avatarParts = 0;
             int avatarNext = 0;
 
-            // file (protocol 66): one chunk of a hub's file, in pieces asked for one by one under one req.
+            // file: one chunk of a hub's file, in pieces asked for one by one under one req.
             QString fileId;
             int index = 0;
             int parts = 0;           ///< 0 until the first piece says.
@@ -444,7 +344,6 @@ namespace synapsys::services {
                                          std::optional<plexushub::LocalMember>* member = nullptr);
         std::vector<Route> routes() const;
 
-        /** @return This server's fingerprint, as hubs name it. */
         QString ownFp() const { return ownFp_; }
         QString ownName() const;
 
@@ -462,7 +361,7 @@ namespace synapsys::services {
         Handled onOut(const Item& item);
         Handled onFile(const Item& item);
 
-        // Moving a hub (protocol 68), PlexusHubMove.cpp.
+        // Moving a hub, PlexusHubMove.cpp.
 
         /** @brief A move as both ends keep it in memory: the row, and when a page or chunk last went or came. */
         struct MoveState {
@@ -541,9 +440,8 @@ namespace synapsys::services {
         std::vector<std::pair<QString, QString>> movesTouching(const QString& fp);
 
         /**
-         * @brief Calls off a move of a hub hosted here (owner, operator, or a server or account going): @p reason to the target.
-         * @param cause What called it off, for the audit log: owner, operator, answer, withdraw, leave, account, unlink,
-         *        block, target, counts, stall, close; @p byFp / @p byUserId the owner who did (byFp empty: this server).
+         * @brief Calls off a move of a hosted hub; @p reason goes to the target. @p cause, for the audit log: owner, operator, answer,
+         *        withdraw, leave, account, unlink, block, target, counts, stall, close; @p byFp empty: this server.
          */
         QString cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor = 0, const QString& cause = QString(),
                           const QString& byFp = QString(), uint64_t byUserId = 0);
@@ -609,7 +507,6 @@ namespace synapsys::services {
         /** @brief MOVED to a taking-part member's devices for an op that waited for the old host (and was dropped). */
         void opMoved(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& newHostFp);
 
-        /** @brief A frame of the hub lane. */
         void onLive(quint64 linkId, const QJsonObject& frame);
         void answerLive(const Route& route, plexushub::LiveOp op, const QJsonObject& frame);
         QJsonObject hostedPage(plexushub::LiveOp op, const QString& hub, const QString& fp, uint64_t userId, const QJsonObject& frame, QString* error);
@@ -649,7 +546,7 @@ namespace synapsys::services {
             bool on = false;
             std::optional<plexushub::Post> root;   ///< A reply's root (post, delete, remove of a reply): root {postId, replies}.
 
-            // Acts on the hub (protocol 65).
+            // Acts on the hub.
             std::vector<QJsonObject> hubEvents;          ///< role, out, channels: as they go (hub and hostFp added).
             plexushub::HostStore::Removal removal;       ///< A ban's removePosts: one remove event each for those shown.
             std::vector<Out> outs;
@@ -658,7 +555,7 @@ namespace synapsys::services {
             bool info = false;       ///< Counts or channels changed: hub/info.
             bool admin = false;      ///< Roles or bans changed: HUB_ADMIN_CHANGED.
 
-            // The owner's move acts (protocol 68), checked: the caller starts or calls off the move outside the act lock.
+            // The owner's move acts, checked: the caller starts or calls off the move outside the act lock.
             QString moveTarget;      ///< move: the new host.
             bool moveCancel = false; ///< movecancel.
         };
@@ -666,11 +563,7 @@ namespace synapsys::services {
         /** @brief Checks and applies one act of member (@p fp, @p userId) of a hosted hub; @p authorKey their server's key. */
         Applied apply(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& authorKey, const plexushub::Act& act);
 
-        /**
-         * @brief The files a post or reply names, as the host holds them: each whole, this author's for this hub, on no post yet,
-         *        its hash the act's and its size within the cap. @param out Set to them with their sizes.
-         * @return Empty when they are; else the error.
-         */
+        /** @brief Checks a post's files as held here: whole, this author's for this hub, on no post yet, the act's hash, in the cap; @p out gets them. */
         QString checkFiles(const QString& hub, const QString& fp, uint64_t userId, const std::vector<plexushub::FileRef>& files,
                            std::vector<plexushub::FileRef>* out);
 
@@ -680,10 +573,7 @@ namespace synapsys::services {
         /** @return The largest blob a file of member server @p fp may be on this host (its MAX_ATTACHMENT_MB, and the link's cap). */
         qint64 hostBlobLimit(const QString& fp) const;
 
-        /**
-         * @return Bytes a hosted hub's files hold: their records, chunks parked and not whole yet (a counter, recounted from the
-         *         store when unknown and every hour), and uploads under way here (reserved at their start); -1 on failure.
-         */
+        /** @return Bytes a hosted hub's files hold: records, parked partial chunks (a counter, recounted hourly) and uploads under way; -1 on failure. */
         qint64 hubFileBytes(const QString& hub, bool withReserved = true);
         void looseChanged(const QString& hub, qint64 delta);
         void forgetLoose(const QString& hub);
@@ -697,39 +587,26 @@ namespace synapsys::services {
         /** @brief The host's answer to one piece of a file for a member of server @p fp. */
         QJsonObject fileAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId, int index, int part, QString* error);
 
-        /** @brief The host's answer to a search of member (@p fp, @p userId). */
         QJsonObject searchAnswer(const QString& hub, const QString& fp, uint64_t userId, const plexushub::SearchQuery& query, QString* error);
 
         /** @brief A file piece came for a waiting chunk fetch; the caller holds mutex_. @return The parts still to ask for. */
         std::vector<int> takePiece(Pending& waiting, const QJsonObject& frame, bool* failed, bool* done);
 
-        /** @brief The search index's view of a post. */
         static plexushub::HubSearch::Doc searchDoc(const plexushub::Post& p);
 
         /** @brief role, kick, ban, unban, channel of an actor of rank @p actorRank (signed and checked already). The caller holds opMutex_. */
         void applyOnHub(const plexushub::Hub& hub, const plexushub::Member& actor, plexushub::Rank actorRank, const plexushub::Act& act,
                         Applied* out);
 
-        /**
-         * @brief The change a role, kick, ban or unban makes, by a member or the operator; rights are checked already. The caller holds
-         *        opMutex_.
-         * @param byFp, byUserId Who acts; byFp empty for the host's operator.
-         */
+        /** @brief What a role, kick, ban or unban changes, rights checked already; @p byFp empty for the operator. The caller holds opMutex_. */
         void memberChange(const plexushub::Hub& hub, const QString& op, const QString& fp, uint64_t userId, const QString& role, bool removePosts,
                           const QString& byFp, uint64_t byUserId, uint64_t auditActor, Applied* out);
 
-        /**
-         * @brief add, rename, remove or move a channel, or settings (@p maxStreams of a streaming channel). The caller holds opMutex_.
-         * @param callEnds Set when the channel's call (if any) must end: the channel went, or its type changed.
-         * @return Empty when done; else the error.
-         */
+        /** @brief add, rename, remove, move or settings (@p maxStreams) of a channel; @p callEnds: its call must end. The caller holds opMutex_. */
         QString channelChange(const QString& hub, const QString& sub, const QString& channel, const QString& nameText, const QString& typeText,
                               int position, plexushub::Channel* touched, bool* callEnds = nullptr, int maxStreams = 0);
 
-        /**
-         * @brief Takes a member out of a hosted hub (left, role gone) and notes whom to tell. The caller holds opMutex_.
-         * @return false when the store did not take it (nothing is noted then).
-         */
+        /** @brief Takes a member out of a hosted hub and notes whom to tell; false (nothing noted) when the store failed. The caller holds opMutex_. */
         bool takeOut(const QString& hub, const QString& fp, uint64_t userId, const QString& reason, Applied* out);
 
         /** @brief Tells the hub's joined members the act: those of this server directly, the others' servers over the lane. */
@@ -750,16 +627,12 @@ namespace synapsys::services {
         /** @return A member's rank in a hosted hub: the creator (while the account is there) is the owner, then role rows. */
         plexushub::Rank rankIn(const plexushub::Hub& hub, const QString& fp, uint64_t userId);
 
-        /**
-         * @return Whether the hub's creator is the owner still: the account is there (a creator on another server since a move,
-         *         protocol 68: until that server says the account went).
-         */
+        /** @return Whether the hub's creator still owns it: the account is there (on another server after a move: until it says the account went). */
         bool ownerAlive(const plexushub::Hub& hub);
 
         /** @return The owner's server: this one, or (after a move) the creator's. */
         QString ownerFpOf(const plexushub::Hub& hub) const { return hub.creatorFp.isEmpty() ? ownFp_ : hub.creatorFp; }
 
-        /** @return Whether (@p fp, @p userId) is the hub's owner. */
         bool isOwner(const plexushub::Hub& hub, const QString& fp, uint64_t userId) {
             return userId != 0 && userId == hub.creator && fp == ownerFpOf(hub) && ownerAlive(hub);
         }
@@ -767,7 +640,7 @@ namespace synapsys::services {
         /** @return "<username>@<alias>" for a member, as the audit log names them; the fingerprint's start when unknown. */
         QString nameOf(const QString& hub, const QString& fp, uint64_t userId);
 
-        /** @return Whether this server's operator blocked (@p fp, @p userId) (E5): never true for this server's own members. */
+        /** @return Whether this server's operator blocked (@p fp, @p userId): never true for this server's own members. */
         bool hidden(const QString& fp, uint64_t userId) const;
 
         /** @brief Drops from a page this server passes to its members the posts (in @p listKey) and cards of people its operator blocked. */
@@ -788,10 +661,7 @@ namespace synapsys::services {
         QJsonObject pinsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, int offset, QString* error);
         QJsonObject threadsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
                                   QString* error);
-        /**
-         * @param operatorView The host's operator: everything, bans included.
-         * @param bansOffset The bans page's start (protocol 69): at most kMaxBansShown from there, under the frame cap.
-         */
+        /** @brief @p operatorView: everything, bans included; @p bansOffset: at most kMaxBansShown bans from there, under the frame cap. */
         QJsonObject rolesAnswer(const QString& hub, const QString& fp, uint64_t userId, bool operatorView, int bansOffset, QString* error);
 
         /** @return Posts as clients see them, each with its reactions (mine for the viewer), cut to fit under the frame cap. */
@@ -801,13 +671,9 @@ namespace synapsys::services {
         /** @return The roles as clients see them: the owner (while there), then admins and moderators. */
         QJsonArray rolesJson(const plexushub::Hub& hub);
 
-        /**
-         * @return For each of @p posts, the card whose signing key signed it, its edit and its deletion (or the moderator's
-         *         removal of it), current or superseded.
-         */
+        /** @return The cards whose keys signed each of @p posts, its edit and its deletion or removal, current or superseded. */
         QJsonArray cardsFor(const QString& hub, const std::vector<plexushub::Post>& posts);
 
-        /** @return Whether member (@p fp, @p userId) is joined to hosted @p hub. */
         bool joinedHere(const QString& hub, const QString& fp, uint64_t userId);
 
         /** @return Whether (@p fp, @p userId) is the hub's admin: its creator, on this server. */
@@ -882,7 +748,7 @@ namespace synapsys::services {
 
         std::atomic<bool> stopped_{false};
         std::atomic<qint64> testTtlMs_{0};
-        std::atomic<PlexusHubCalls*> calls_{nullptr};   ///< Protocol 67; null: no calls.
+        std::atomic<PlexusHubCalls*> calls_{nullptr};   ///< Null: no calls.
 
         std::mutex opMutex_;   ///< Acts and membership changes on hosted hubs, one at a time.
 
@@ -927,7 +793,7 @@ namespace synapsys::services {
         std::deque<std::pair<QString, QByteArray>> chunkCache_;       ///< Host: "id:index" -> chunk, the last few.
         qint64 lastInviteSweepMs_ = 0;   ///< Tick thread: when invites past their 30 days were last dropped.
 
-        // Moving hubs (protocol 68).
+        // Moving hubs.
         mutable std::mutex moveMutex_;                   ///< moves_, pointers_, probes_, takenMoving_; never held across a call out.
         std::map<QString, MoveState> moves_;             ///< By hub: moves of hubs hosted here and of hubs coming here.
         std::map<QString, plexushub::Pointer> pointers_; ///< By "oldFp:hub".

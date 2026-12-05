@@ -91,10 +91,7 @@ namespace {
         return rest.section(QLatin1Char(':'), 0, 0);
     }
 
-    /**
-     * @brief Cancels the relay sessions of @p callIds at coturn's console: each call's sessions by its user name
-     *        ("<expiry>:<callId>", psp), then one by one (cs). Blocks for seconds; touches nothing but its socket.
-     */
+    /** @brief Cancels @p callIds' relay sessions at coturn's console: psp by user name, then cs each. Blocks for seconds; touches only its socket. */
     void cancelAtConsole(const QString& host, quint16 port, const QString& password, const QStringList& callIds) {
         QTcpSocket socket;
         socket.connectToHost(host, port);
@@ -103,7 +100,6 @@ namespace {
             return;
         }
 
-        // Everything the console says until it is quiet for a moment.
         const auto read = [&socket] {
             QByteArray out;
             while (socket.waitForReadyRead(400) && out.size() < 256 * 1024) out += socket.readAll();
@@ -134,12 +130,7 @@ namespace {
     }
 }
 
-/**
- * @brief The connections to this server's LiveKit, on a Qt thread of their own.
- *
- * Everything in it is touched only on that thread: the service hands work
- * over with a queued call, and the sockets' signals arrive there.
- */
+/** @brief The connections to this server's LiveKit, touched only on their own Qt thread: work arrives by queued call, as do the signals. */
 struct PlexusCalls::Relay {
     /** @brief One connection to LiveKit for a tunnel connection. */
     struct Up {
@@ -162,9 +153,8 @@ struct PlexusCalls::Relay {
     QThread thread;
 
     /**
-     * @brief Lives on the thread. Work is handed to it with anchorMutex held, and stop() clears it under the same
-     *        mutex before it deletes it there: no hand-over can reach it once it is gone, and every one before is
-     *        queued ahead of the deletion.
+     * @brief Lives on the thread. Work is handed over under anchorMutex; stop() clears it under that mutex before deleting it
+     * there, so no hand-over reaches it once gone and every earlier one is queued ahead of the deletion.
      */
     std::mutex anchorMutex;
     QObject* anchor = nullptr;
@@ -263,7 +253,6 @@ void PlexusCalls::start() {
     resolveMedia();
     if (!config_.turnDb.isEmpty()) resolveOwn();
 
-    // The sockets to LiveKit live on a Qt thread with an event loop.
     relay_->thread.setObjectName(QStringLiteral("plexus-calls"));
     relay_->thread.start();
     auto* anchor = new QObject();
@@ -348,7 +337,7 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
         for (const auto& [key, p] : pending_)
             if (other(key, p.member, p.remote, p.deviceId)) return fail(QStringLiteral("INVALID_FORMAT"));
 
-        // A hub call's session (protocol 67) holds its id on its link too.
+        // A hub call's session holds its id on its link too.
         if (hubHosted_.count(CallKey{ route.linkId, callId }) || hubHome_.count(CallKey{ route.linkId, callId }))
             return fail(QStringLiteral("INVALID_FORMAT"));
     }
@@ -835,7 +824,7 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
         TunnelBudget& budget = tunnelBudgets_[std::make_pair(member, deviceId)];
         pastBudget = op == QLatin1String("open") ? !budget.opens.take(1, now) : !budget.frames.take(1, now);
 
-        // A DM call's tunnel, or a hub call's (protocol 67).
+        // A DM call's tunnel, or a hub call's.
         Home* found = nullptr;
         for (auto* calls : { &home_, &hubHome_ }) {
             for (auto& [key, h] : *calls)
@@ -923,7 +912,7 @@ void PlexusCalls::onLiveReset(quint64 linkId) {
             h.conns.clear();
         }
 
-        // Hub calls' sessions (protocol 67) lose their connections too; the sessions are the hub calls' to end.
+        // Hub calls' sessions lose their connections too; the sessions are the hub calls' to end.
         for (auto& [key, h] : hubHosted_) {
             if (h.linkId != linkId) continue;
             for (const auto& [conn, c] : h.conns) upstream.emplace_back(h.callId, conn);
@@ -1125,7 +1114,6 @@ void PlexusCalls::timers(qint64 now) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        // Tickets the host never answered.
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (now >= it->second.deadlineMs) {
                 late.emplace_back(it->first, it->second);
@@ -1153,7 +1141,6 @@ void PlexusCalls::timers(qint64 now) {
             }
         }
 
-        // Calls hosted here whose link stayed down.
         for (auto it = hosted_.begin(); it != hosted_.end();) {
             Hosted& h = it->second;
             const bool linkUp = up.count(h.linkId) && up[h.linkId];
@@ -1298,7 +1285,6 @@ void PlexusCalls::sweepHomes(qint64 now) {
         endHome(*ending, QStringLiteral("blocked"), true);
     }
 
-    // Budgets of devices that hold no call any more, and of members back to a full one.
     std::lock_guard<std::mutex> lock(mutex_);
     std::set<std::pair<uint64_t, QString>> holding;
     for (const auto& [key, h] : home_) holding.emplace(h.member, h.deviceId);
@@ -1397,7 +1383,7 @@ PlexusCalls::Home* PlexusCalls::homeByCall(const CallKey& key) {
     return nullptr;
 }
 
-// --- Hub calls (protocol 67) -------------------------------------------------------------------------------------
+// --- Hub calls ---------------------------------------------------------------------------------------------------
 
 bool PlexusCalls::openHubSlot(quint64 linkId, const QString& callId, const QString& room, const QString& identity, quint8 sources) {
     if (stopped_.load() || !isHex32(callId)) return false;
@@ -1642,7 +1628,6 @@ void PlexusCalls::resolveOwn() {
     }
     lastResolveOwnMs_ = steadyMs();
 
-    // The names this machine is reached by: PUBLIC_HOST and the like, LiveKit's address, the relay's.
     QStringList names;
     QStringList candidates = config_.ownHosts;
     candidates << QUrl(liveKit_.clientUrl()).host();
@@ -1676,7 +1661,6 @@ QStringList PlexusCalls::ownAddresses() const {
         if (!a.isNull() && !out.contains(a.toString())) out << a.toString();
     };
 
-    // As written, as announced, as LiveKit's and the relay's addresses are, and as this machine's names resolved.
     for (const QString& text : config_.ownHosts) add(text);
     for (const QString& text : config_.mediaAddresses) add(text);
     add(config_.nodeIp);

@@ -40,11 +40,7 @@ namespace {
         return s.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(s);
     }
 
-    /**
-     * @brief Says once that a queue row is left out (its seal or its body's hash does not hold), at most 1000 rows' worth.
-     *
-     * A row left out at the end of a queue is read again at every send, so it is told of once, not each time.
-     */
+    /** @brief Warns once (at most 1000 rows' worth) of a queue row left out for its seal or body hash; it is read again at every send. */
     void reportBroken(quint64 linkId, quint64 seq, const char* what) {
         static std::mutex mutex;
         static QSet<QPair<quint64, quint64>> told;
@@ -62,10 +58,8 @@ namespace {
     }
 
     /**
-     * @brief A body as it is stored: sealed under the content key for its own item, so what waits for a linked
-     *        server (a hub post's words among it) is not readable in the database without the server key.
-     *
-     * Without an installed key (unit tests) it is stored as it is.
+     * @brief A body as stored: sealed under the content key for its own item, so what waits for a linked server is not
+     *        readable in the database without the server key. Without an installed key (unit tests) it is stored plain.
      */
     QByteArray sealedBody(quint64 linkId, quint64 seq, const QByteArray& body) {
         if (body.isEmpty() || !content::ready()) return body;
@@ -74,10 +68,7 @@ namespace {
         return QByteArray(reinterpret_cast<const char*>(sealed.data()), static_cast<qsizetype>(sealed.size()));
     }
 
-    /**
-     * @brief A stored body opened; one written before bodies were sealed (it starts with '{' or "SPF1", never a seal's
-     *        version byte) is read as it is. Nothing for a seal that does not open.
-     */
+    /** @brief A stored body opened; an unsealed one ('{' or "SPF1", never a seal's version byte) as it is; nothing if the seal fails. */
     std::optional<QByteArray> openedBody(quint64 linkId, quint64 seq, const QByteArray& stored) {
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(stored.constData());
         if (stored.isEmpty() || !content::looksSealed(bytes, static_cast<std::size_t>(stored.size()))) return stored;
@@ -179,8 +170,8 @@ bool Store::loadLinks(std::vector<LinkRow>* out) {
             return false;
         }
 
-        // A row without the server's seal was not written by it: left out, as not there (never dialed or answered), with
-        // a warning; its queued items stay until the operator deals with the row.
+        // A row without the server's seal was not written by it: left out as not there, with a warning; its queued items
+        // stay until the operator deals with the row.
         while (q.next()) {
             if (!rowseal::verify(kLinks, q.record())) {
                 qWarning().noquote() << "plexus: link" << q.value(QStringLiteral("link_id")).toULongLong()
@@ -201,8 +192,8 @@ bool Store::loadBlocked(std::vector<BlockedRow>* out) {
             return false;
         }
 
-        // A block fails closed: a row that fails its seal still blocks the fingerprint it names, with a warning,
-        // until the operator blocks it again (sealed anew) or unblocks it. Loosening a block is never a tamper's gain.
+        // A block fails closed: a row failing its seal still blocks, with a warning, until blocked again or unblocked.
+        // Loosening a block is never a tamper's gain.
         while (q.next()) {
             BlockedRow row{ q.value(QStringLiteral("fingerprint")).toByteArray(), q.value(QStringLiteral("alias_at_block")).toString(),
                             q.value(QStringLiteral("since")).toLongLong() };
@@ -265,7 +256,7 @@ bool Store::deleteKinds(quint64 linkId, const QStringList& prefixes) {
 
 bool Store::insertBlocked(const BlockedRow& row) {
     return inTransaction("blocking a server", [&](QSqlDatabase& db) {
-        // A row already there failed its seal (the caller holds every one that did not): written over whole.
+        // A row already there failed its seal (the caller holds every sealed one): written over whole.
         QSqlQuery q(db);
         q.prepare(QStringLiteral("INSERT INTO plexus_blocked_servers (fingerprint, alias_at_block, since) VALUES (:fp, :alias, :since) "
                                  "ON DUPLICATE KEY UPDATE alias_at_block = VALUES(alias_at_block), since = VALUES(since)"));

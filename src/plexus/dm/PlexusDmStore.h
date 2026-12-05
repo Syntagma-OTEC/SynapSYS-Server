@@ -1,15 +1,9 @@
 /**
  * @file PlexusDmStore.h
- * @brief The tables of cross-server DMs (migration 48): conversations with people on linked servers, item ids taken,
- *        linked servers' key log heads, and the mailbox rows that came over a link.
+ * @brief The tables of cross-server DMs: conversations, item ids taken, linked servers' heads, mailbox rows from links.
  *
- * Every row of the three new tables is sealed (RowSeal.h) in the transaction
- * that writes it, and every read checks the seal: a row the server did not
- * write is treated as not there. Nothing here decides anything; PlexusDm does.
- *
- * Thread-safe as the pool is: each call borrows a connection. Calls return
- * false (or an empty result) on any failure, a pool that stays busy included,
- * and never throw.
+ * Its own tables' rows (not the mailbox rows) are sealed (RowSeal.h) in the writing transaction; a row failing its seal reads as not there.
+ * Thread-safe as the pool is. Calls return false or empty on any failure, a busy pool included, and never throw.
  */
 
 #pragma once
@@ -91,22 +85,13 @@ namespace synapsys::services {
             /** @return What this server holds of the pair; nothing there (or a row failing its seal) reads as not there. */
             PairRow pair(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId);
 
-            /**
-             * @brief Records a request between the pair: requested, by this server's member (@p byLocal) or the other person.
-             *
-             * A new request over an accepted conversation starts over, as a
-             * local one does (a re-key).
-             */
+            /** @brief Records a request by our member (@p byLocal) or the other person; over an accepted one it starts over (a re-key). */
             bool request(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, bool byLocal);
 
             /** @brief Marks the pair accepted, if it was requested by @p requestedByLocal's side. @return false if not. */
             bool accept(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, bool requestedByLocal);
 
-            /**
-             * @brief Drops the pair's row.
-             * @param onlyRequestByRemote Only a request the remote person made and nobody answered (a silent delete).
-             * @return Whether a row went.
-             */
+            /** @brief Drops the pair's row. @p onlyRequestByRemote: only an unanswered request of theirs (a silent delete). @return Whether one went. */
             bool drop(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, bool onlyRequestByRemote = false);
 
             /** @return This server's members with an accepted conversation with @p remoteUserId over @p linkId; at most a few thousand. */
@@ -176,18 +161,9 @@ namespace synapsys::services {
             int pruneSeen(qint64 beforeMs);
 
             /**
-             * @brief Records the item @p itemId of @p linkId and holds @p controls and @p messages, in one transaction.
-             *
-             * The id first: one taken before makes it a Duplicate and
-             * nothing is written. Each row is held within its device's
-             * bounds (and one remote sender's share of them); one with no
-             * room keeps rowId 0 and the rest go on. @p step, when given,
-             * changes the pair in the same transaction (a request recorded,
-             * a request accepted, a conversation ended): Skip there rolls
-             * everything back, the item's id included. Live delivery is the
-             * caller's, after this returns.
-             *
-             * @param remoteUserId The sender on the other server, whose share of each mailbox is bounded.
+             * @brief Records @p itemId, then holds @p controls and @p messages, in one transaction. A taken id is a Duplicate: nothing written.
+             * Rows stay within their device's bounds and @p remoteUserId's share; one with no room keeps rowId 0. @p step changes the
+             * pair in the same transaction; its Skip rolls all back, the id included. Live delivery is the caller's, after.
              */
             Delivered deliver(quint64 linkId, const QByteArray& itemId, uint64_t remoteUserId,
                               std::vector<RemoteControl>& controls, std::vector<RemoteMessage>& messages,
@@ -208,11 +184,8 @@ namespace synapsys::services {
             QSet<quint64> linksOfMember(uint64_t localUserId);
 
             /**
-             * @brief Forgets one person there, in one transaction: the item's id (when given), every conversation with them,
-             *        what came from them in the mailboxes, sends to them waiting for an answer, their profile; then holds
-             *        @p controls (the endings that tell members).
-             *
-             * Member and operator blocks of them stay.
+             * @brief Forgets one person there in one transaction: item id, conversations, their mailbox rows, waiting sends, profile.
+             * Then holds @p controls (the endings). Member and operator blocks stay.
              */
             Delivered forgetRemote(quint64 linkId, const QByteArray& itemId, uint64_t remoteUserId, std::vector<RemoteControl>& controls);
 
@@ -226,7 +199,7 @@ namespace synapsys::services {
             /** @return Whether @p localUserId blocked @p remoteUserId over @p linkId; a row failing its seal is no block. */
             bool memberBlocked(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId);
 
-            /** @return The members among @p members who blocked @p remoteUserId over @p linkId. */
+            /** @return The members who blocked @p remoteUserId over @p linkId. */
             QSet<uint64_t> membersBlocking(quint64 linkId, uint64_t remoteUserId);
 
             /** @brief Most blocks of people on linked servers one member's list reads: the shared cap (BlockSet::kMaxPerUser). */
@@ -236,10 +209,8 @@ namespace synapsys::services {
             std::vector<MemberBlock> memberBlocks(uint64_t localUserId);
 
             /**
-             * @brief Blocks: the row, and in the same transaction what came from them for the member (mailbox rows) and
-             *        their open request to the member. An accepted conversation stays.
-             * @param atMs Set to when the block was made; the old time when it was there already.
-             * @return false on a write error.
+             * @brief Blocks, dropping in the same transaction their mailbox rows for the member and their open request.
+             * An accepted conversation stays. @p atMs gets the block's time, the old one when it existed.
              */
             bool addMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, qint64* atMs);
 
@@ -295,10 +266,7 @@ namespace synapsys::services {
             /** @brief Forgets the profile of a person nobody here has a conversation with any more. */
             bool dropProfileIfUnused(quint64 linkId, uint64_t remoteUserId);
 
-            /**
-             * @return Avatars (hash -> base64) of people on linked servers among @p hashes, only of those @p requester began
-             *         or accepted a conversation with; each checked against its sealed hash.
-             */
+            /** @return Avatars (hash -> base64) among @p hashes of people @p requester talks with, each checked against its sealed hash. */
             QHash<QString, QString> avatarsFor(uint64_t requester, const QSet<QString>& hashes);
 
             /** @return The hash of the profile last sent for @p userId over @p linkId; empty for none. */

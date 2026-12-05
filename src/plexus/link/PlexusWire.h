@@ -1,14 +1,10 @@
 /**
  * @file PlexusWire.h
- * @brief The payloads of the link frames (0x1C, protocol 59), read strictly and written alike on both ends.
+ * @brief The payloads of the link frames (0x1C), read strictly and written alike on both ends.
  *
- * LINK_HELLO and LINK_HELLO_RESPONSE carry {serverKey, nonce, signature,
- * linkVersions: [min, max], features, maxAttachmentMb, epoch, limits:
- * {itemsPerSecond, mbPerMinute}}: the dialer's
- * signature over its own nonce, the answerer's over the dialer's; epoch names the sender's queue towards the other server, so a side
- * that removed and added the link again is told apart from one that did not
- * (PlexusLinks.h). Anything that does not read as one is refused whole: the
- * connection then closes as for a malformed frame.
+ * The dialer signs its own nonce, the answerer the dialer's. The epoch names the sender's queue towards the other
+ * server, so a side that removed and added the link again is told apart. A hello that does not read is refused whole
+ * and the connection closes as for a malformed frame.
  */
 
 #pragma once
@@ -51,10 +47,7 @@ namespace synapsys::services::plexus {
         int mbPerMinute = 0;       ///< limits.mbPerMinute: the item MB a minute it takes in.
     };
 
-    /**
-     * @brief Reads a hello or its response; both carry a signature, which @p withSignature requires.
-     * @return It, or nothing when any field is missing, of the wrong size or out of range.
-     */
+    /** @brief Reads a hello or its response (signed when @p withSignature); nothing when a field is missing, the wrong size or out of range. */
     inline std::optional<Hello> parseHello(const QJsonObject& o, bool withSignature) {
         Hello h;
 

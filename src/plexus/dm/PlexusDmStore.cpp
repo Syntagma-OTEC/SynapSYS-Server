@@ -71,10 +71,7 @@ namespace {
                                { { QStringLiteral(":seal_k"), u64(linkId) }, { QStringLiteral(":seal_id"), itemId } });
     }
 
-    /**
-     * @brief Holds one control for a device within its bounds; rowId stays 0 when there is no room.
-     * @return false on a SQL error (the transaction is rolled back by the caller).
-     */
+    /** @brief Holds one control for a device within its bounds; rowId stays 0 when there is no room. @return false on a SQL error. */
     bool holdControl(QSqlDatabase& db, quint64 linkId, uint64_t remoteUserId, RemoteControl& c) {
         const QByteArray payload = QJsonDocument(c.payload).toJson(QJsonDocument::Compact);
         if (payload.size() > kMaxControlPayloadBytes) return true;
@@ -735,7 +732,6 @@ bool Store::addMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remote
         q.bindValue(QStringLiteral(":at"), u64(static_cast<quint64>(now)));
         if (!exec(q, "saving a block") || !rowseal::reseal(db, kMemberBlocks, where, binds)) return false;
 
-        // What they left for the member goes, and their open request with it; an accepted conversation stays.
         for (const char* sql : { "DELETE FROM dm_message_mailbox WHERE to_user_id = :l AND from_link_id = :k AND from_remote_user = :r",
                                  "DELETE FROM dm_control_mailbox WHERE to_user_id = :l AND from_link_id = :k AND from_remote_user = :r "
                                  "AND NOT (kind = 'END' AND from_device_id = '')" }) {

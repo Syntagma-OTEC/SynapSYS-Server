@@ -1,16 +1,9 @@
 /**
  * @file PlexusSession.h
- * @brief One connection of a Plexus link, either way round.
+ * @brief One connection of a Plexus link, either way round; the connection itself stays the reactor's.
  *
- * Made by the dialer once its hello went through, or by PlexusLinks when a
- * connection that arrived like a client's sends a valid LINK_HELLO. The
- * connection itself stays the reactor's (a ClientConnection in link mode):
- * this is what PlexusLinks holds of it to send on it, to tell it apart from
- * the link's other connection, and to cut it.
- *
- * Everything about the peer is set before the session is published to other
- * threads and never changes after; the clocks are atomics. ackDue and ackUpTo
- * belong to the connection's worker, one at a time as the reactor runs it.
+ * Everything about the peer is set before the session is published to other threads and never changes after; the
+ * clocks are atomics. ackDue and ackUpTo belong to the connection's worker, one at a time as the reactor runs it.
  */
 
 #pragma once
@@ -37,7 +30,7 @@ namespace synapsys::services::plexus {
 
     using synapsys::utils::steadyMs;
 
-    /** @return The address the other end of socket @p fd is at, as text; empty when it cannot be told. */
+    /** @brief The address of the other end of socket @p fd as text; empty when it cannot be told. */
     inline QString peerAddressOf(int fd) {
         if (fd < 0) return {};
         sockaddr_storage addr{};
@@ -64,12 +57,7 @@ namespace synapsys::services::plexus {
         Session(const Session&) = delete;
         Session& operator=(const Session&) = delete;
 
-        /**
-         * @brief Gives the session its connection: from then on it can send and be cut.
-         * @param fd The socket, for SecureLayer::sendSecure (unused with the queue as its sink).
-         * @param layer The session crypto, with @p outbound as its sink.
-         * @param outbound What is waiting to be written to the connection.
-         */
+        /** @brief Gives the session its connection, so it can send and be cut; @p layer writes into @p outbound. */
         void attach(int fd, std::shared_ptr<network::SecureLayer> layer, std::shared_ptr<network::OutboundQueue> outbound) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -83,13 +71,10 @@ namespace synapsys::services::plexus {
             if (phase() == Phase::Closed) close();
         }
 
-        /** @return Whether attach() ran, so sending can begin. */
+        /** @brief Whether attach() ran, so sending can begin. */
         bool attached() const { return attached_.load(); }
 
-        /**
-         * @brief Sends one frame on the connection. Never waits for the peer.
-         * @return false when the connection is not there to take it.
-         */
+        /** @brief Sends one frame; never waits for the peer. false when the connection is not there to take it. */
         bool send(quint32 magic, const QJsonObject& body) {
             if (!attached() || phase() == Phase::Closed) return false;
 
@@ -123,12 +108,7 @@ namespace synapsys::services::plexus {
             return layer->sendSecureJson(fd, magic, 0, json);
         }
 
-        /**
-         * @brief Cuts the connection, quietly: what is queued may still leave, then the socket is shut.
-         *
-         * The reactor then sees the end and tears it down the usual way, which
-         * tells PlexusLinks (sessionClosed()).
-         */
+        /** @brief Cuts the connection quietly: what is queued may still leave; the reactor's teardown then calls sessionClosed(). */
         void close() {
             phase_.store(Phase::Closed);
 
@@ -144,10 +124,10 @@ namespace synapsys::services::plexus {
         Phase phase() const { return phase_.load(); }
         void setPhase(Phase p) { phase_.store(p); }
 
-        /** @return When the session was made, on the steady clock. */
+        /** @brief When the session was made, on the steady clock. */
         qint64 startedMs() const { return startedMs_; }
 
-        /** @return Bytes sealed and waiting to be written to the connection. */
+        /** @brief Bytes sealed and waiting to be written. */
         std::size_t pendingBytes() const {
             std::shared_ptr<network::OutboundQueue> outbound;
             {
@@ -157,13 +137,13 @@ namespace synapsys::services::plexus {
             return outbound ? outbound->pendingBytes() : 0;
         }
 
-        /** @return This connection's SecureLayer::sessionBinding(); empty before attach(). */
+        /** @brief This connection's SecureLayer::sessionBinding(); empty before attach(). */
         QByteArray binding() const {
             std::lock_guard<std::mutex> lock(mutex_);
             return layer_ ? layer_->sessionBinding() : QByteArray();
         }
 
-        // --- Set before the session is published; never changed after. -----------------------------
+        // Set before the session is published; never changed after.
 
         quint64 linkId = 0;              ///< The link it belongs to.
         QByteArray peerKey;              ///< The other server's identity key, 32 bytes.
@@ -177,12 +157,12 @@ namespace synapsys::services::plexus {
         QByteArray ownNonce;             ///< Answerer: the nonce it sent, which the confirm signs.
         QString peerAddress;             ///< Where the other end is, as its socket says.
 
-        // --- Clocks, on the steady clock. ---------------------------------------------------------
+        // Steady clock.
 
         std::atomic<qint64> lastHeardMs{0};  ///< When the last frame arrived.
         std::atomic<qint64> lastSentMs{0};   ///< When the last frame was sent.
 
-        // --- The connection's worker only. ----------------------------------------------------------
+        // The connection's worker only.
 
         bool ackDue = false;     ///< An item was taken or seen again: an ACK goes out after this batch.
         quint64 ackUpTo = 0;     ///< What it acknowledges.

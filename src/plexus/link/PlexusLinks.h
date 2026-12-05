@@ -2,79 +2,47 @@
  * @file PlexusLinks.h
  * @brief Plexus links: servers linked by their operators, carrying opaque queued items.
  *
- * Linking is curated and pinned. Each operator adds the other server by an
- * alias, an address and its identity fingerprint, and the link comes up only
- * once both did: there is no discovery, and no trust is passed along (a
- * server linked with two others links neither with the other).
+ * Linking is curated and pinned: each operator adds the other by alias, address and identity fingerprint, and the
+ * link comes up only once both did. There is no discovery, and no trust is passed along.
  *
- * Both sides dial every link that is added and not paused, blocked or waiting
- * for a key to be approved, with a backoff (5 s doubling to 5 min, ±20 %),
- * reset by a link that comes up. The dialer is the SecureLayer client and
- * requires the identity key it reaches to match the pin (PlexusDialer.h).
- * The answering side takes the connection like any other and hands it here
- * once it sends LINK_HELLO (answerHello()): the hello must name an added,
- * active, unblocked link by a key that is not this server's own, and carry
- * the dialer's signature by that key over this session's binding, checked
- * before anything is sent back (the dialer signs again in LINK_CONFIRM, over
- * this side's nonce). Anything else closes the connection with no answer,
- * exactly as a malformed frame does, so a server that is not linked, or one
- * that names a linked server's key without holding it, learns no more than it
- * would from any client connection. When two connections to one peer
- * are up, the one dialed by the server with the lower fingerprint stays.
+ * Both sides dial every active link with a backoff (5 s doubling to 5 min, +-20 %, reset when it comes up); the
+ * dialer requires the key it reaches to match the pin (PlexusDialer.h). The answerer hands a connection here once it
+ * sends LINK_HELLO (answerHello()): the hello must name an added, active, unblocked link by a key not this server's
+ * own, signed by that key over this session's binding, checked before anything is sent back; LINK_CONFIRM then signs
+ * this side's nonce. Anything else closes with no answer, as a malformed frame does, so a stranger, or a server naming
+ * a linked key it does not hold, learns no more than any client would. Of two connections to one peer, the one dialed
+ * by the server with the lower fingerprint stays.
  *
- * Each link has a persistent queue of items {seq, kind, body}, bounded in
- * items and bytes and dropped after a time to live, the services told. The
- * sender sends in order from the oldest unacknowledged after every connect,
- * within a window and paced to its own inbound limits; the receiver takes an
- * item only as the next in order (or after a jump the sender marks: the items
- * before it expired, or it is the first on a connection), hands it to the
- * handler registered for its kind, records the number (sealed), then
- * acknowledges, several at once. An unknown kind is acknowledged and dropped,
- * so a newer peer never blocks an older one. Each queue carries an epoch, a
- * random name made with the link row: a peer whose epoch changed removed and
- * added the link again, and its numbers start over.
+ * Each link has a persistent queue of items {seq, kind, body}, bounded in items and bytes and dropped after a time to
+ * live (the services told). After every connect the sender resends in order from the oldest unacknowledged, within a
+ * window and paced below the lower of its own and the peer's announced limits. The receiver takes an item only as the next in order (or after a
+ * jump the sender marks: the items before expired, or it is the first on a connection), hands it to its kind's
+ * handler, records the number (sealed), then acknowledges several at once. An unknown kind is acknowledged and
+ * dropped, so a newer peer never blocks an older one. A peer whose queue epoch changed removed and added the link
+ * again: its numbers start over.
  *
- * Threads: a tick thread of its own (dialing, sending, PINGs, the liveness
- * check, the expiry sweep, saving changed link rows and telling those who see
- * the page), up to four detached dial threads that wait on DNS, connect() and
- * the hello and reach this object only through DialShared (stop() waits for
- * them three seconds at most, then lets them end on their own), and the
- * reactor's workers, which run the receiving side of each
- * connection. Nothing here waits on a worker or on the reactor's thread:
- * what the reactor tells it (sessionAdopted(), sessionClosed()) only notes it
- * and wakes the tick thread.
+ * Threads: a tick thread of its own (dialing, sending, PINGs, liveness, the expiry sweep, saving changed rows, telling
+ * the page); up to four detached dial threads that reach this object only through DialShared (stop() waits three
+ * seconds at most for them); and the reactor's workers, which run each connection's receiving side. Nothing here waits
+ * on a worker or the reactor: sessionAdopted() and sessionClosed() only note it and wake the tick thread.
  *
- * Locks, in the order they may be taken: a link's rxMutex, its rowMutex (held
- * across its database writes), then mutex_ (memory only, never across a
- * database call or a send).
+ * Lock order: a link's rxMutex, its rowMutex (held across its database writes), then mutex_ (memory only, never
+ * across a database call or a send).
  *
- * The "call/v1" feature: a live lane beside the queue, PLEXUS_LINK_LIVE,
- * for the signal connections of calls hosted on one side for a member of the
- * other. Its frames are never queued or numbered: they go on the connection
- * that is up and are gone with it (the live reset hook says so, on the tick
- * thread). They have their own budget each way (plexuscall::kLiveFramesPerSecond,
- * kLiveBytesPerMinute) and, while a call is live, queued items wait until
- * what was sealed before is nearly out, so a live frame never waits behind
- * more than one large item. A link with a live call pings every five seconds
- * and is down after fifteen silent ones. Each side also announces its media
- * (the queued kind call/media/v1) when the link comes up and when it changes;
- * what the other side announced is kept in memory per link, its addresses cut
- * to public unicast, and makes the relay's allowlist (mediaAllowlist()).
- * Only the announced addresses the link's own proved connections came
- * from or went to are allowed (all with PLEXUS_MEDIA_ANY_ADDRESS=1), and
- * changes are taken within a budget (plexuscall::kMediaChangeBurst, an hour
- * kMediaChangesPerHour; the latest one past it waits) and audited with their
- * addresses; churn past kMediaChurnPerMinute is a strike.
+ * call/v1: a live lane (PLEXUS_LINK_LIVE) for the signal connections of calls hosted on one side for a member of the
+ * other. Its frames are never queued or numbered and are gone with their connection (the live reset hook says so, on
+ * the tick thread). They have their own budget each way, and while a call is live queued items wait until what was
+ * sealed is nearly out, so a live frame never waits behind more than one large item. A link with a live call pings
+ * every 5 s and is down after 15 s of silence. Each side announces its media (call/media/v1) on link up and on change;
+ * the other's is kept in memory per link, cut to public unicast, and makes mediaAllowlist(), limited to addresses the
+ * link's proved connections used (all with PLEXUS_MEDIA_ANY_ADDRESS=1). Changes are budgeted (kMediaChangeBurst,
+ * kMediaChangesPerHour; the latest past it waits) and audited with their addresses; churn past kMediaChurnPerMinute is
+ * a strike.
  *
- * The "hub/v1" feature: live frames that carry "hub" instead of "callId"
- * are the hub lane's: requests and answers for hubs and their live events,
- * with a budget of their own each way (plexus::kHubLiveFramesPerSecond,
- * kHubLiveBytesPerMinute), on a link that agreed on hub/v1 only; hub files
- * (hub frames whose op is file or fileAnswer, plexus::hubFileFrame())
- * count against a budget of their own beside it (kHubFileFramesPerSecond,
- * kHubFileBytesPerMinute), and a frame whose op disagrees with its lane is
- * malformed. Each PlexusService added is told of every hook, in the order
- * they were added.
+ * hub/v1: live frames carrying "hub" instead of "callId" are the hub lane's (requests, answers, live events), only on a
+ * link that agreed on hub/v1, with their own budget each way; hub file frames (plexus::hubFileFrame()) count against a
+ * budget of their own, and a frame whose op disagrees with its lane is malformed. Each PlexusService added is told of
+ * every hook, in the order added.
  */
 
 #pragma once
@@ -178,10 +146,7 @@ namespace synapsys::services {
             qint64 createdAtMs = 0;
         };
 
-        /**
-         * @brief Hands a dialed connection to the reactor. Called on a dial thread.
-         * @return false when it could not be taken; the descriptor is then the adopter's to close.
-         */
+        /** @brief Hands a dialed connection to the reactor, on a dial thread; false when not taken, and the adopter closes the descriptor. */
         using Adopter = std::function<bool(int fd, std::shared_ptr<network::SecureLayer> layer,
                                            std::shared_ptr<plexus::Session> session, QByteArray leftover)>;
 
@@ -197,7 +162,7 @@ namespace synapsys::services {
         PlexusLinks(const PlexusLinks&) = delete;
         PlexusLinks& operator=(const PlexusLinks&) = delete;
 
-        /** @brief Reads the links and blocked servers; rows that fail their seal are left out. @return false if a table could not be read. */
+        /** @brief Reads the links and blocked servers, leaving out rows that fail their seal; false if a table could not be read. */
         bool load(QString* why);
 
         void setAuditSink(AuditSink sink);
@@ -211,10 +176,10 @@ namespace synapsys::services {
         /** @brief Announces call/v1 in every hello from now on; at start, before start(). */
         void setCallsFeature(bool on) { callsFeature_.store(on); }
 
-        /** @return The features this server's hellos announce. */
+        /** @brief The features this server's hellos announce. */
         QStringList features() const { return plexus::ownFeatures(callsFeature_.load()); }
 
-        // --- The live lane and media --------------------------------------------------------
+        // The live lane and media.
 
         /** @brief Takes one live frame from a link: its link and the frame as it came. On the receiving worker, never blocking. */
         using LiveHandler = std::function<void(quint64 linkId, const QJsonObject& frame)>;
@@ -228,19 +193,13 @@ namespace synapsys::services {
         /** @brief Sets the handler of the hub lane's frames: those that carry "hub"; at start. */
         void setHubLiveHandler(LiveHandler handler) { hubLiveHandler_ = std::move(handler); }
 
-        /**
-         * @brief Sends one frame of the hub lane on the link's connection. Any thread.
-         * @return false when the link is not up with hub/v1, or the lane's budget towards it is spent: the frame is gone.
-         */
+        /** @brief Sends one hub lane frame, any thread; false (the frame is gone) when not up with hub/v1 or the lane's budget is spent. */
         bool sendHubLive(quint64 linkId, const QJsonObject& frame);
 
         /** @brief A strike on @p linkId for an item or frame that was malformed or forged; the fifth in ten minutes pauses it. */
         void strikeLink(quint64 linkId, const char* why);
 
-        /**
-         * @brief Sends one live frame on the link's connection. Any thread.
-         * @return false when the link is not up with call/v1, or the lane's budget towards it is spent: the frame is gone.
-         */
+        /** @brief Sends one live frame, any thread; false (the frame is gone) when not up with call/v1 or the lane's budget is spent. */
         bool sendLive(quint64 linkId, const QJsonObject& frame);
 
         /** @brief Says whether a call is live on @p linkId: its liveness checks and the items' pace follow. Any thread. */
@@ -249,16 +208,16 @@ namespace synapsys::services {
         /** @brief This server's own media, announced to every link with call/v1 when it changes. Any thread. */
         void setOwnMedia(const plexuscall::Media& media);
 
-        /** @return This server's own media as last set. */
+        /** @brief This server's own media as last set. */
         plexuscall::Media ownMedia() const;
 
-        /** @return The addresses the relay may send to: those announced by every link with call/v1 that hosts, is not blocked or paused. */
+        /** @brief The addresses the relay may send to: those announced by links with call/v1 that host and are not blocked or paused. */
         QStringList mediaAllowlist() const;
 
         /** @brief Told on the tick thread when mediaAllowlist() changed, and once at the first tick. At start. */
         void setMediaListener(std::function<void(const QStringList& allowlist)> listener) { mediaListener_ = std::move(listener); }
 
-        /** @return How long an item lives on a queue (PLEXUS_QUEUE_TTL_HOURS), in ms. */
+        /** @brief How long an item lives on a queue (PLEXUS_QUEUE_TTL_HOURS), in ms. */
         qint64 queueTtlMs() const { return config_.ttlMs; }
 
         /** @brief Starts the tick thread and the dial pool. */
@@ -270,87 +229,67 @@ namespace synapsys::services {
         /** @brief Second Apoptosis: every link cut, and nothing dialed, queued or answered again. Never waits; stop() follows. */
         void stopForGood();
 
-        // --- The operator's actions: the console and the Server Settings page. Each returns an error code, empty for done. -----
+        // The operator's actions, from the console and the Server Settings page: each returns an error code, empty for done.
 
         QString add(const QString& alias, const QString& address, const QString& fingerprint, uint64_t actor);
         QString remove(const QString& alias, uint64_t actor);
         QString setPaused(const QString& alias, bool paused, uint64_t actor);
         QString approve(const QString& alias, const QString& fingerprint, uint64_t actor);
 
-        /**
-         * @brief Blocks or unblocks a server by fingerprint; with @p aliasAllowed (the console), by a link's alias too.
-         * @param shownFingerprint Set to the fingerprint acted on, formatted.
-         */
+        /** @brief Blocks or unblocks a server by fingerprint, or by alias with @p aliasAllowed (the console); @p shownFingerprint gets it formatted. */
         QString setBlocked(const QString& target, bool blocked, uint64_t actor, bool aliasAllowed, QString* shownFingerprint = nullptr);
 
-        /** @return The page's content: {ownFingerprint, max, links, blockedServers} as MAGIC_PLEXUS_LINKS_FETCH_RESPONSE has it. */
+        /** @brief The page's content: {ownFingerprint, max, links, blockedServers} as MAGIC_PLEXUS_LINKS_FETCH_RESPONSE has it. */
         QJsonObject describe() const;
 
-        /** @return /plexus status: the own fingerprint, then one line per link, or the one named. */
+        /** @brief /plexus status: the own fingerprint, then one line per link, or the one named. */
         QStringList statusLines(const QString& alias = QString()) const;
 
-        /** @return This server's fingerprint, formatted. */
+        /** @brief This server's fingerprint, formatted. */
         QString ownFingerprint() const;
 
-        // --- The queue, for the DM side. ----------------------------------------------------------------
+        // The queue, for the DM side.
 
         /** @brief Queues one item for the link to the server with raw fingerprint @p link. Any thread. */
         EnqueueResult enqueue(const QByteArray& link, const QString& kind, const QByteArray& body);
 
-        /**
-         * @brief As enqueue(), with a time to live of its own.
-         * @param ownerUserId The member it is queued for, so deleteOwned() finds it; 0 for none.
-         */
+        /** @brief As enqueue(), with a time to live of its own; @p ownerUserId: the member it is for, so deleteOwned() finds it, 0 for none. */
         EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs,
                                      quint64 ownerUserId = 0);
 
         /**
-         * @brief Queues @p count items made by @p make, in order and one after another, all or none.
-         *
-         * Each body is made just before it is written, inside the batch's
-         * transaction. The queue must have room for @p count items and
-         * @p maxBytes bytes before it starts; a maker that fails, or bodies
-         * past @p maxBytes, leave nothing queued (StorageError).
-         *
-         * @param ttlMs The life of every item, 0 for the queue's own.
+         * @brief Queues @p count items made by @p make in order, all or none; @p ttlMs: 0 for the queue's own.
+         * The queue must have room for @p count items and @p maxBytes first; a failing maker or bodies past @p maxBytes
+         * leave nothing queued (StorageError).
          */
         EnqueueResult enqueueBatch(const QByteArray& link, int count, qint64 maxBytes, qint64 ttlMs, quint64 ownerUserId,
                                    const plexus::Store::ItemMaker& make);
 
         /**
-         * @brief Deletes what is queued on @p linkId for @p ownerUserId, of kinds starting with one of @p prefixes.
-         *
-         * What was on the wire is sent again from the oldest left, the
-         * first marked as a jump, as after the items before it expired.
-         *
-         * @return How many went; -1 on failure.
+         * @brief Deletes what is queued on @p linkId for @p ownerUserId of kinds starting with @p prefixes; how many went, -1 on failure.
+         * What was on the wire is sent again from the oldest left, the first marked as a jump.
          */
         int deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes);
 
-        /**
-         * @brief Deletes the items of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body @p match
-         *        takes.
-         * @return How many went (0: none, sent and acknowledged already), -1 on failure.
-         */
+        /** @brief Deletes items of @p kind on @p linkId for @p ownerUserId (0: nobody) that @p match takes; 0 when already acknowledged, -1 on failure. */
         int deleteOwnedItem(quint64 linkId, quint64 ownerUserId, const QString& kind, const std::function<bool(const QByteArray&)>& match);
 
         /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId. */
         bool queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
 
-        /** @return The most bytes one link's queue holds (PLEXUS_QUEUE_MAX_MB). */
+        /** @brief The most bytes one link's queue holds (PLEXUS_QUEUE_MAX_MB). */
         qint64 queueMaxBytes() const { return config_.queueMaxBytes; }
 
-        /** @return The largest file this server takes, in MB, as its hellos say. */
+        /** @brief The largest file this server takes, in MB, as its hellos say. */
         int ownMaxAttachmentMb() const { return config_.maxAttachmentMb; }
 
         /**
-         * @brief Keeps what a linked server said of itself (srv/profile/v1): its name and its icon, rebuilt here.
-         * @param iconBase64 Base64 of the PNG this server made, empty for none; @p iconHash the hash members ask for it by.
-         * @return false on a write error, or when the link is gone.
+         * @brief Keeps a linked server's srv/profile/v1 name and icon; false on a write error or when the link is gone.
+         * @p iconBase64: the PNG rebuilt here, empty for none; @p iconHash: what members ask for it by.
          */
         bool setPeerProfile(quint64 linkId, const QString& name, const QByteArray& iconBase64, const QString& iconHash);
 
-        /** @return A linked server's icon (base64) if @p hash is the one it has; empty otherwise. */
+        /** @brief A linked server's icon (base64) if @p hash is the one it has; empty otherwise. */
         QByteArray peerIcon(quint64 linkId, const QString& hash);
 
         /** @brief What a member's client is told of one link (PLEXUS_PEERS_FETCH), and what the DM side routes by. */
@@ -371,28 +310,22 @@ namespace synapsys::services {
             plexuscall::Media media;  ///< What it announced of its calls since this server started; nothing (all false) before.
         };
 
-        /** @return Every link, as members may see it. Any thread. */
+        /** @brief Every link, as members may see it. Any thread. */
         std::vector<Peer> peers() const;
 
         /** @brief Sets the handler of @p kind; at start, before any link is up. */
         void registerKind(const QString& kind, Handler handler);
 
-        /** @return The largest file the server at @p link takes, as its last hello said; 0 before one. */
+        /** @brief The largest file the server at @p link takes, as its last hello said; 0 before one. */
         int peerMaxAttachmentMb(const QByteArray& link) const;
 
-        // --- Connections: ClientConnection in link mode, the reactor. --------------------------------
+        // Connections: ClientConnection in link mode, the reactor.
 
-        /**
-         * @brief A connection that arrived like a client's sent LINK_HELLO: checks it and answers.
-         * @return The session, waiting for LINK_CONFIRM; null to close the connection with no answer.
-         */
+        /** @brief Checks and answers a LINK_HELLO from a client-like connection; the session awaiting LINK_CONFIRM, or null to close unanswered. */
         std::shared_ptr<plexus::Session> answerHello(const QByteArray& body, int fd, std::shared_ptr<network::SecureLayer> layer,
                                                      std::shared_ptr<network::OutboundQueue> outbound);
 
-        /**
-         * @brief One frame on a link connection, of @p wireBytes on the wire. On its worker.
-         * @return Close to end the connection; Up when the confirm brought the link up.
-         */
+        /** @brief One frame of @p wireBytes on a link connection, on its worker; Close ends it, Up when the confirm brought the link up. */
         FrameResult onFrame(const std::shared_ptr<plexus::Session>& session, quint32 magic, const QByteArray& body, qint64 wireBytes);
 
         /** @brief After a batch of frames: sends the acknowledgement it earned, if any. */
@@ -404,17 +337,14 @@ namespace synapsys::services {
         /** @brief A link connection ended. On the reactor's thread; only notes it. */
         void sessionClosed(const std::shared_ptr<plexus::Session>& session);
 
-        // --- Test hooks: PLEXUS_TEST_HOOKS=1 only. --------------------------------------------------
+        // Test hooks: PLEXUS_TEST_HOOKS=1 only.
 
         bool testHooks() const { return config_.testHooks; }
 
-        /**
-         * @brief Queues a test item (kind test/...) for the link named @p alias, @p ttlMs to live (0: the configured one).
-         * @return As enqueue(); Stopped without test hooks.
-         */
+        /** @brief Queues a test/... item for the link @p alias, @p ttlMs to live (0: the configured one); Stopped without test hooks. */
         EnqueueResult testEnqueue(const QString& alias, const QString& kind, const QByteArray& body, qint64 ttlMs);
 
-        /** @return {received: [{from, seq, kind, body}], expired: [{alias, seq, kind, body}]}, oldest first. */
+        /** @brief {received: [{from, seq, kind, body}], expired: [{alias, seq, kind, body}]}, oldest first. */
         QJsonObject testObserved() const;
 
     private:

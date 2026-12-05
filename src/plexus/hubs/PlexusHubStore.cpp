@@ -44,8 +44,8 @@ namespace {
     const char* const kRoles = "hub_roles";
     const char* const kBans = "hub_bans";
     const char* const kModActs = "hub_modacts";
-    const char* const kMoves = "hub_moves";        // Protocol 68: moves of hubs, both ends.
-    const char* const kPointers = "hub_pointers";  // Protocol 68: where a hub that left a host went, for 30 days.
+    const char* const kMoves = "hub_moves";        // Moves of hubs, both ends.
+    const char* const kPointers = "hub_pointers";  // Where a hub that left a host went, for 30 days.
 
 
     std::string s(const QString& q) { return q.toStdString(); }
@@ -165,7 +165,7 @@ namespace {
         d.append(kvp("fp", s(c.fp)), kvp("userId", static_cast<int64_t>(c.userId)), kvp("username", s(c.username)),
                  kvp("displayName", s(c.displayName)), kvp("avatarHash", s(c.avatarHash)), kvp("signPub", binary(c.signPub)),
                  kvp("issuedAt", static_cast<int64_t>(c.issuedAt)), kvp("cardSig", binary(c.cardSig)));
-        // Signed for a former host (protocol 68): its fingerprint; none for the current host.
+        // Signed for a former host: its fingerprint; none for the current host.
         if (!c.host.isEmpty()) d.append(kvp("host", s(c.host)));
         // The home server's key, so the card still verifies once that server left the hub.
         if (!c.serverKey.isEmpty()) d.append(kvp("serverKey", binary(c.serverKey)));
@@ -197,7 +197,6 @@ namespace {
         return out;
     }
 
-    /** @brief A post's files as they are stored. */
     bsoncxx::document::value filesArray(const std::vector<FileRef>& files) {
         bsoncxx::builder::basic::array list;
         for (const FileRef& f : files)
@@ -335,7 +334,7 @@ QJsonObject postJson(const Post& p, const std::vector<Reaction>& reactions, cons
     o.insert(QStringLiteral("stored"), static_cast<double>(p.stored));
     o.insert(QStringLiteral("text"), p.text);
     o.insert(QStringLiteral("sig"), b64(p.sig));
-    // Signed for a former host (protocol 68): which one, so a client checks it under that key through hosts[].
+    // Signed for a former host: which one, so a client checks it under that key through hosts[].
     if (!p.hostFp.isEmpty()) o.insert(QStringLiteral("host"), p.hostFp);
     const auto filesJson = [](const std::vector<FileRef>& files) {
         QJsonArray out;
@@ -385,10 +384,8 @@ void HostStore::ensureIndexes() {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
-    // History by (hub, channel, thread, seq desc): one seq per channel, and one per thread for its replies (protocol 65; the
-    // first index without the thread would refuse a reply's seq, so it goes).
-    // Looked for first: a store made since protocol 65 has none. A drop that fails throws on, and the hub store is not opened
-    // (logged by the constructor), so the old unique index never silently stays.
+    // History by (hub, channel, thread, seq desc). The old unique index without the thread would refuse a reply's seq, so it
+    // goes; a failed drop throws and the store is not opened, so it never silently stays.
     if (db.has_collection(kPosts)) {
         bool old = false;
         for (const auto& index : db[kPosts].indexes().list()) {
@@ -404,7 +401,7 @@ void HostStore::ensureIndexes() {
         { kPosts, { { "hub", 1 }, { "ch", 1 }, { "thread", 1 }, { "seq", -1 } }, {}, false, true },
         { kPosts, { { "hub", 1 }, { "thread", 1 }, { "seq", -1 } } }, { kPosts, { { "hub", 1 }, { "ch", 1 }, { "replies.last", -1 } } },
         { kPosts, { { "hub", 1 }, { "ch", 1 }, { "pinnedAt", -1 } } }, { kPosts, { { "hub", 1 }, { "fp", 1 }, { "userId", 1 } } },
-        { kPosts, { { "hub", 1 }, { "stored", -1 } } },   // The search index's build (protocol 66).
+        { kPosts, { { "hub", 1 }, { "stored", -1 } } },   // The search index's build.
         { kReactions, { { "hub", 1 }, { "ch", 1 }, { "seq", 1 } } }, { kReactions, { { "hub", 1 }, { "postId", 1 } } },
         { kReactions, { { "hub", 1 }, { "fp", 1 }, { "userId", 1 } } },
         { kReactions, { { "on", 1 }, { "time", 1 } } },   // The hourly sweep of reactions taken back.
@@ -549,8 +546,7 @@ bool HostStore::renameServer(const QString& oldFp, const QString& newFp) {
         }) && ok;
     }
 
-    // Members, reactions and pictures carry the fingerprint in their ids: each is written anew under the new one, sealed
-    // afresh, and the old one goes. Posts carry it in a field only.
+    // Members, reactions and pictures carry the fingerprint in their ids: each is rewritten and sealed afresh under the new one.
     ok = withDb(pool_.get(), dbName_, "renaming a server's hub documents", [&](mongocxx::database& db) {
         bool all = true;
         for (const char* name : { kMembers, kReactions, kAvatars, kCards, kRoles, kBans }) {
@@ -982,7 +978,7 @@ bool HostStore::insertPost(const Post& p, bool* duplicate) {
                    kvp("sig", binary(p.sig)), kvp("signPub", binary(p.signPub)));
         // A reply names its root; a post of the channel has no thread field at all (history reads thread: null).
         if (!p.thread.isEmpty()) doc.append(kvp("thread", s(p.thread)));
-        // Its files as posted (protocol 66); none, no field.
+        // Its files as posted; none, no field.
         if (!p.files.empty()) doc.append(kvp("files", filesArray(p.files).view()["files"].get_value()));
         return docseal::insertOne(db[kPosts], doc.view());
     });
@@ -1039,7 +1035,7 @@ bool HostStore::savePost(const Post& p) {
                 d.set("edit.text", docseal::Value(editText.view()));
                 d.set("edit.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.editSig))));
                 d.set("edit.signPub", docseal::Value(bsoncxx::types::bson_value::view(binary(p.editSignPub))));
-                // The files the edit kept (protocol 66); none, no field.
+                // The files the edit kept; none, no field.
                 if (p.editFiles.empty()) d.unset("edit.files");
                 else d.set("edit.files", docseal::Value::fromView(filesArray(p.editFiles).view()["files"].get_value()));
                 // An edit made here is signed for this host; one copied in keeps the former host it was signed for.
@@ -1098,8 +1094,7 @@ bool HostStore::eachPostForIndex(const QString& hub, int limit, const std::funct
             return filter;
         };
 
-        // Where the newest `limit` begin: the stored time of the limit-th newest (its time only, unchecked: it only bounds
-        // what is read; every post read below is checked).
+        // Where the newest `limit` begin; this time is unchecked as it only bounds the read, and every post below is checked.
         qint64 from = 0;
         {
             mongocxx::options::find opts;
@@ -1113,8 +1108,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             for (const auto& v : db[kPosts].find(filter.view(), opts)) from = i64(v, "stored");
         }
 
-        // Streamed oldest first, one document at a time: nothing of the hub is held but the post being indexed. Whole
-        // documents, as the seal covers them (a projection would leave unhashed fields out of the check).
+        // Streamed one document at a time. Whole documents, as the seal covers them (a projection would skip unhashed fields).
         auto filter = stillThere();
         if (from > 0) filter.append(kvp("stored", make_document(kvp("$gte", static_cast<int64_t>(from)))));
         mongocxx::options::find opts;
@@ -1145,8 +1139,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
     if (authored.empty()) return channels;
 
-    // A root others replied under stays as a stub without words (removed by the host, unsigned, as a ban's removals are),
-    // so its thread stays readable; every other post of theirs goes. The threads they replied in are counted again.
+    // A root others replied under stays as an unsigned stub without words, so its thread stays readable.
     QSet<QString> stubs, roots;
     for (const Post& p : authored) {
         channels.insert(p.channel);
@@ -1186,7 +1179,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     return channels;
 }
 
-// --- Threads and pins (protocol 65) ---------------------------------------------------------------------
+// --- Threads and pins ---------------------------------------------------------------------------------
 
 std::optional<qint64> HostStore::takeReplySeq(const QString& hub, const QString& rootPostId, qint64 storedMs, Post* root) {
     std::optional<qint64> seq;
@@ -1303,8 +1296,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
     if (found.empty()) return out;
 
-    // Taken down together, as a moderator's removal is, without a signature of their own; the reactions on them and theirs
-    // on others' posts go (clients count again on their next fetch).
+    // Taken down as a moderator's removal is, unsigned; reactions on them and theirs on others' posts go (clients recount).
     withDb(pool_.get(), dbName_, "removing a hub member's posts", [&](mongocxx::database& db) {
         auto posts = db[kPosts];
         const auto result = docseal::updateMany(posts, byAuthor().view(), [&](docseal::Doc& d) {
@@ -1323,7 +1315,6 @@ SYNAPSYS_MONGO_OPTIONS_END
         return result.ok;
     });
 
-    // The threads they replied in, counted again; the first posts as clients now see them, for the events.
     QSet<QString> roots;
     for (Post p : found) {
         if (!p.thread.isEmpty()) roots.insert(p.thread);
@@ -1342,7 +1333,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     return out;
 }
 
-// --- Roles, bans, acts on hubs (protocol 65) ---------------------------------------------------------------
+// --- Roles, bans, acts on hubs -------------------------------------------------------------------------
 
 std::vector<RoleRow> HostStore::roles(const QString& hub) {
     std::vector<RoleRow> out;
@@ -1608,7 +1599,7 @@ bool HostStore::deleteReactionsOf(const QString& hub, const QString& fp, uint64_
     });
 }
 
-// --- Moving a hub (protocol 68) ---------------------------------------------------------------------------
+// --- Moving a hub -------------------------------------------------------------------------------------
 
 namespace {
     /** @brief One page of @p coll's documents of @p hub in id order after @p after; @p visit gets each that passes its seal. */

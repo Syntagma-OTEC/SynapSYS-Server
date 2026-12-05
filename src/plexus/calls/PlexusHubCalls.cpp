@@ -66,7 +66,7 @@ namespace {
         return v.toString();
     }
 
-    /** @brief Drops from @p members everyone @p hidden says this server's members must not see (E5). */
+    /** @brief Drops from @p members everyone @p hidden says this server's members must not see. */
     QJsonArray visible(const QJsonArray& members, const std::function<bool(const QString&, uint64_t)>& hidden) {
         QJsonArray out;
         for (const QJsonValue& v : members) {
@@ -270,7 +270,6 @@ QString PlexusHubCalls::admit(const Who& who, const QString& hub, const QString&
     if (*banned || hubs_.hidden(who.fp, who.userId)) return QStringLiteral("BANNED");
     if (!hubs_.joinedHere(hub, who.fp, who.userId)) return QStringLiteral("NOT_MEMBER");
 
-    // A channel that holds a call.
     if (!channel.isEmpty()) {
         const auto c = plexushub::isId(channel) ? store.channel(hub, channel) : std::nullopt;
         if (!c || !plexushub::holdsCall(c->type)) return QStringLiteral("CHANNEL_NOT_FOUND");
@@ -286,7 +285,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostTicket(const Who& who, const QString
         return out;
     };
 
-    // A hub being moved takes no new tickets (protocol 68, M10): its calls ended at the move's acceptance.
+    // A hub being moved takes no new tickets: its calls ended at the move's acceptance.
     if (hubs_.movingOut(hub)) return fail(QStringLiteral("MOVING"));
     if (!hosts()) return fail(QStringLiteral("NOT_SUPPORTED"));
     Channel channel;
@@ -420,7 +419,6 @@ void PlexusHubCalls::hostJoined(const Who& who, const QString& hub, const QStrin
     if (!plexuscall::isHex32(callId)) return fail(QStringLiteral("INVALID_FORMAT"));
     if (const QString error = admit(who, hub, channel, nullptr); !error.isEmpty()) return fail(error);
 
-    // Their session, from where it was given.
     const CallKey key{ hub, channel };
     QString room, identity;
     {
@@ -567,7 +565,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostSet(const Who& who, const QString& h
         if (request.screen) next.screen = *request.screen;
         if (request.camera) next.camera = *request.camera;
 
-        // A screen or camera asked for (protocol 51 in a voice channel, protocol 28 in a streaming one): granted by the host.
+        // A screen or camera asked for: granted by the host.
         const bool asks = (next.screen && !p->state.screen) || (next.camera && !p->state.camera);
         if (asks) {
             if (!p->joined) return fail(QStringLiteral("NOT_IN_CALL"));
@@ -584,7 +582,6 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostSet(const Who& who, const QString& h
             }
         }
 
-        // A stream's title and its start, while there is one.
         if (next.live() && !p->state.live()) next.liveSince = QDateTime::currentMSecsSinceEpoch();
         if (!next.live()) {
             next.liveSince = 0;
@@ -618,7 +615,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostModerate(const Who& actor, const QSt
     if (const QString error = admit(actor, hub, channel, nullptr); !error.isEmpty()) return fail(error);
     if (!moderatesPerMember_.take(whoKey(actor.fp, actor.userId))) return fail(QStringLiteral("RATE_LIMITED"));
 
-    // Hub moderators and up, on someone of a lower rank (6a's rule).
+    // Hub moderators and up, on someone of a lower rank.
     const auto h = hubs_.hostStore_.hub(hub);
     if (!h) return fail(QStringLiteral("NOT_FOUND"));
     if (!mayModerate(hubs_.rankIn(*h, actor.fp, actor.userId), hubs_.rankIn(*h, targetFp, targetUserId))) return fail(QStringLiteral("NOT_ALLOWED"));
@@ -882,7 +879,6 @@ void PlexusHubCalls::sendUpdate(const CallKey& key) {
     const QString& hub = key.first;
     plexushub::HostStore& store = hubs_.hostStore_;
 
-    // The hub's joined members here, and every member server up for its own.
     if (host_.toAccounts) {
         QSet<uint64_t> joined;
         for (const uint64_t u : store.memberIdsOf(hub, hubs_.ownFp())) joined.insert(u);
@@ -1233,7 +1229,7 @@ void PlexusHubCalls::onUpdate(const PlexusHubs::Route& route, const QJsonObject&
     const auto members = participantsIn(frame.value(QLatin1String("members")));
     if (!plexushub::isId(hub) || !plexushub::isId(channel) || !members) return;
 
-    // Only from the host of a hub this server takes part in, only to its members who joined; nobody its operator blocked (E5).
+    // Only from the host of a hub this server takes part in, only to its members who joined; nobody its operator blocked.
     const auto taken = hubs_.localStore_.taken(route.linkId, hub);
     if (!taken || taken->state != QLatin1String("member") || !host_.toAccounts) return;
     QSet<uint64_t> joined;
@@ -1251,8 +1247,7 @@ void PlexusHubCalls::onKey(const PlexusHubs::Route& route, const QJsonObject& fr
     const QJsonValue keys = frame.value(QLatin1String("keys"));
     if (!plexushub::isId(hub) || !plexushub::isId(channel) || !keyIndex || !keys.isArray() || keys.toArray().size() > kMaxListed) return;
 
-    // Each sealed key to the one device that holds the session it names, nobody else's.
-    // Each signed by the host for its session (checked here too, so nothing else is carried).
+    // Each sealed key only to the one device holding the session it names, and only as the host signed it (checked here too).
     struct Delivery {
         Home home;
         QString sealed;
@@ -1438,7 +1433,6 @@ void PlexusHubCalls::timers(qint64 now) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        // Requests the host never answered.
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (now >= it->second.deadlineMs) {
                 late.push_back(it->second);
@@ -1448,7 +1442,7 @@ void PlexusHubCalls::timers(qint64 now) {
             }
         }
 
-        // This server's members' sessions: the host away too long (V4), or the relay's credentials run out.
+        // This server's members' sessions: the host away too long, or the relay's credentials run out.
         for (auto it = homes_.begin(); it != homes_.end();) {
             Home& h = it->second;
             const bool linkUp = up.count(h.linkId) && up[h.linkId];

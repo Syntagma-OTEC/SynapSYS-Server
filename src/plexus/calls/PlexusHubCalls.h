@@ -2,51 +2,12 @@
  * @file PlexusHubCalls.h
  * @brief Calls in hub voice and streaming channels: the host's calls, a member's sessions at home.
  *
- * A hub call lives on the host's LiveKit, in the room h<hub>_<channel>, as a
- * DM call hosted there does (services/PlexusCalls.h). The host keeps every
- * call of its hubs in memory: who is in it (each joined member at most once,
- * in one hub call of this host at a time), what each may send, the call's key
- * and its index, and the screen or streams shown. Its own members get a
- * ticket for LiveKit at once, as for a channel call; a member of another
- * server asks through their home server over the hub lane (callTicket with a
- * slot), and their device reaches LiveKit only through the home server's
- * tunnel and relay, with a token the host mints per connection for what they
- * may send now. Once LiveKit has them (HUB_CALL_JOINED, checked with
- * ListParticipants), the host seals the call's key to their card's key and
- * hands it over; when anyone leaves, a new key goes to the rest
- * (HUB_CALL_KEY). What one may send follows their state (a watcher has no
- * microphone, a moderator's mute takes it, a screen or camera only once
- * granted): LiveKit is told at once (UpdateParticipant, by the identity it
- * knows them by) and each next token carries it.
- *
- * Who: the hub's joined members, not banned, not blocked by this server's
- * operator; hub moderators and up mute, unmute, disconnect and stop the
- * stream of members of a lower rank (audited). A member taken out of the hub
- * (left, kicked, banned, their server out) leaves its call; a channel that
- * goes or changes its type ends its call; a member server's link down for
- * long ends its people's sessions (V4). Presence: HUB_CALL_UPDATE to the
- * hub's joined members online of every member server, HUB_CALL_LIST on
- * request.
- *
- * Home: a member's device asks HUB_CALL_TICKET for a hub hosted elsewhere;
- * this server asks the host, opens the device's tunnel and relay for the
- * call id the host gives (one hub call per member), and forwards the rest
- * (joined, set, moderate, list) as live requests answered within ten seconds
- * or HOST_OFFLINE. What the host says of its calls (callUpdate, callKey,
- * callEnded) reaches only this server's members it names, and only the
- * device holding that session; the sealed key passes unread.
- *
- * Limits (V5): MAX_HUB_CALL_MEMBERS per call (host), PLEXUS_HUB_CALL_SESSIONS_PER_LINK
- * sessions per link and kMaxSessionsPerServer per server (each side),
- * tickets per member, budgets for one's own changes, moderation and reads,
- * PLEXUS_CALL_MAX_HOURS for a session of another server.
- *
- * Threads: requests on client workers, live frames on the link's receiving
- * worker, hooks from the hubs on whatever thread acts, link cuts on the link
- * layer's tick thread; a thread of its own for everything that waits for
- * LiveKit (joins checked, permissions, removals) and the sweeps. One mutex
- * guards the memory state, never held across a send, a LiveKit call or a
- * database read.
+ * A hub call lives on the host's LiveKit as a DM call hosted there does (PlexusCalls.h). Once LiveKit has a person, the
+ * call key is sealed to their card's key; anyone leaving brings a new key. Moderators and up act on lower ranks, audited.
+ * At home, what the host says reaches only the members it names, on the device holding that session; the sealed key
+ * passes unread. Threads: requests on client workers, live frames on the link's receiving worker, hub hooks on any
+ * thread, link cuts on the tick thread, LiveKit waits and sweeps on the service thread. mutex_ is never held across a
+ * send, a LiveKit call or a database read.
  */
 
 #pragma once
@@ -124,10 +85,7 @@ namespace synapsys::services {
 
         // --- Members' requests (HubHandler); @p reply gets the answer's fields, the request's naming fields added by the caller.
 
-        /**
-         * @brief HUB_CALL_TICKET. @param deviceId The device asking (LiveKit knows it as u<id>.<device>, or its tunnel is its own).
-         * @param voice false: only watch a streaming channel.
-         */
+        /** @brief HUB_CALL_TICKET. @p voice: false only watches a streaming channel. */
         void ticket(uint64_t userId, const QString& deviceId, const QString& hostFp, const QString& hub, const QString& channel, bool voice,
                     Reply reply);
 
@@ -154,7 +112,7 @@ namespace synapsys::services {
         /** @brief A frame of the hub lane whose op begins with "call". */
         void onLive(quint64 linkId, const QJsonObject& frame);
 
-        /** @brief Host: member (@p fp, @p userId) is out of @p hub (left, kicked, banned): out of its call. @param reason left or banned. */
+        /** @brief Host: member (@p fp, @p userId) is out of @p hub (left, kicked, banned): out of its call. @p reason: left or banned. */
         void memberOut(const QString& hub, const QString& fp, uint64_t userId, const QString& reason);
 
         /** @brief Host: server @p fp left @p hub (withdrew, was removed, unlinked, blocked): its people out of its calls. */
@@ -166,22 +124,13 @@ namespace synapsys::services {
         /** @brief Host: a streaming channel's streams at once were set (streams shown already stay). */
         void channelSettings(const QString& hub, const QString& channel, int maxStreams);
 
-        /**
-         * @brief Host: a hub was closed (or, protocol 68, its move accepted: @p reason moved): every call of it ends.
-         * @param keepMutes Moderators' mutes stay (a move accepted may still be called off); otherwise they go too.
-         */
+        /** @brief Host: a hub closed or its move accepted (@p reason moved): its calls end. @p keepMutes: a move may still be called off. */
         void hubGone(const QString& hub, const QString& reason = QStringLiteral("channel"), bool keepMutes = false);
 
-        /**
-         * @brief Host: member (@p fp, @p userId) of @p hub holds a card with another key now: a call they are in gets a new key,
-         *        sealed to the new one (the old key never gets it).
-         */
+        /** @brief Host: a member holds a card with another key: their call gets a new key sealed to it; the old card key never gets it. */
         void cardChanged(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& signPub);
 
-        /**
-         * @brief Home: this server's member @p userId (0: every member) is out of @p hub hosted at @p linkId (left, taken out,
-         *        the hub gone here): their sessions end with @p reason.
-         */
+        /** @brief Home: member @p userId (0: every member) is out of @p hub hosted at @p linkId: their sessions end with @p reason. */
         void homeGone(quint64 linkId, const QString& hub, uint64_t userId, const QString& reason);
 
     private:
@@ -314,10 +263,7 @@ namespace synapsys::services {
         /** @brief LiveKit told what a participant may send now (on the service's thread), and their next tokens. */
         void grant(const CallKey& key, const QString& room, const Person& person, quint8 sources);
 
-        /**
-         * @brief Tells LiveKit now (service thread): what session @p callId of @p key may send; noted as confirmed only when LiveKit
-         *        took it and it is still what they may send.
-         */
+        /** @brief Tells LiveKit now (service thread) what session @p callId may send; confirmed only if LiveKit took it and it still holds. */
         void applyGrant(const CallKey& key, const QString& callId, const QString& room, const QString& identity, quint8 sources);
 
         /** @return The key of a server mute, held per hub and member outside any session. */
@@ -341,10 +287,7 @@ namespace synapsys::services {
         void onKey(const PlexusHubs::Route& route, const QJsonObject& frame);
         void onEnded(const PlexusHubs::Route& route, const QJsonObject& frame);
 
-        /**
-         * @brief Ends sessions of members here: the device told (HUB_CALL_ENDED), the tunnel and relay closed.
-         * @param quietDevice A device that asked for this itself (a new ticket, a leave): its sessions end untold.
-         */
+        /** @brief Ends members' sessions here: device told, tunnel and relay closed. @p quietDevice: one that asked itself is not told. */
         void endHomes(const std::vector<Home>& homes, const QString& reason, const QString& quietDevice = QString());
 
         /** @return Whether the link to the host agreed on calls and the host announced it hosts them. */

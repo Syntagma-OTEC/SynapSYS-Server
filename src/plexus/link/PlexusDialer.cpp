@@ -74,11 +74,7 @@ namespace {
             return fd;
         }
 
-        /**
-         * @brief Connects to one of @p host's addresses on @p port, within @p deadline.
-         * @param refuseInternal Leave out loopback and private addresses: @p host came from a service record.
-         * @return Empty on success, otherwise why not.
-         */
+        /** @brief Connects to one of @p host's addresses by @p deadline; @p refuseInternal skips private ones. Empty on success, else why not. */
         QString connectTo(const QString& host, quint16 port, Clock::time_point deadline, bool refuseInternal) {
             if (stopping_.load() || Clock::now() >= deadline) return QStringLiteral("the connection timed out");
 
@@ -112,7 +108,7 @@ namespace {
             return why;
         }
 
-        /** @return The address of @p a as text. */
+        /** @brief The address of @p a as text. */
         static QString textOf(const addrinfo* a) {
             char text[INET6_ADDRSTRLEN] = {};
             const void* raw = a->ai_family == AF_INET6 ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(a->ai_addr)->sin6_addr)
@@ -219,10 +215,7 @@ namespace {
         int fd_ = -1;
     };
 
-    /**
-     * @brief Looks up the service records of @p name, on this thread, the stop flag looked at before and after.
-     * @return The records; empty when there are none, the lookup failed or the server is stopping.
-     */
+    /** @brief Looks up the service records of @p name on this thread; empty when none, failed or stopping. */
     QList<ServiceRecord> lookUpService(const QString& name, const std::atomic<bool>& stopping) {
         if (stopping.load()) return {};
 
@@ -239,8 +232,7 @@ namespace {
                                    answer.size());
         ::res_nclose(&state);
 #else
-        // musl has no res_n* calls, and needs none: its res_query keeps no shared state. Its timeouts are
-        // resolv.conf's (5 s × 2 by default), so a dial waits a little longer there before going on.
+        // musl's res_query keeps no shared state, but uses resolv.conf's timeouts (5 s x 2 by default).
         const int n = ::res_query(ascii.constData(), ns_c_in, ns_t_srv, reinterpret_cast<unsigned char*>(answer.data()), answer.size());
 #endif
         if (n <= 0 || stopping.load()) return {};
@@ -269,10 +261,7 @@ namespace {
         return { Endpoint{ address.host, Address::kDefaultPort } };
     }
 
-    /**
-     * @brief Reads one frame of at most @p maxBody bytes and opens it.
-     * @return false on a timeout, an end, or a frame that is too large or does not open.
-     */
+    /** @brief Reads and opens one frame of at most @p maxBody bytes; false on a timeout, an end, or a frame too large or unopenable. */
     bool readFrame(Socket& socket, network::SecureLayer& layer, QByteArray& buffer, int maxBody, Clock::time_point deadline,
                    quint32* magic, QByteArray* body, bool* closed) {
         *closed = false;
@@ -387,7 +376,6 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     const auto address = Address::parse(target.address);
     if (!address) return unreachable(QStringLiteral("the address is not one"));
 
-    // Where to dial, then the first that answers.
     QString why;
     bool fromRecords = false;
     const QList<Endpoint> endpoints = endpointsOf(*address, stopping, &fromRecords, &why);
@@ -484,7 +472,6 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
         return changed;
     }
 
-    // The hello, signed, and the answer only a server that added this one gives.
     const QByteArray binding = layer->sessionBinding();
     Hello hello;
     hello.serverKey = ownKey;

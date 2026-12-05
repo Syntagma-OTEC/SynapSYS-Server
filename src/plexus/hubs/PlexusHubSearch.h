@@ -2,36 +2,12 @@
  * @file PlexusHubSearch.h
  * @brief Search in Plexus Hubs: one in-memory word index per hosted hub, built when it is first searched.
  *
- * The host searches its hubs' posts and replies the way the server searches
- * its channels: the same SearchIndex (an inverted index), the same words
- * (model/SearchText.h), the same has bits. Each hosted hub gets its own index
- * with the words in the clear (the host reads its hubs, as it reads its own
- * channels), built from the store the first time someone searches it and
- * kept up to date as posts come, change and go; a deleted or removed post is
- * taken out at once, so it never matches.
- *
- * Memory is bounded: at most kMaxHubs indexes and kMaxPostsTotal posts in
- * them all (a hub with more is searched over its newest kMaxPostsTotal), each
- * index's dictionary at most kMaxDictionary words; past that the hub searched
- * least recently is dropped whole and built again when it is searched next.
- * What it costs at the bound: about 64 bytes a post plus 4 bytes a word of it
- * (at most 200 words a post are indexed) plus about 100 bytes a dictionary
- * word, so ~30 MB for 100,000 posts of 30 words, ~125 MB at worst. Nothing of
- * it is ever written anywhere.
- *
- * Posts are numbered in the index in the order they were stored, so the
- * index's newest-first order is the hub's. Channels and authors are numbered
- * too, per hub.
- *
- * Builds run on one worker thread of the index's own, one at a time, never
- * on the thread that asked (a link's receiving worker must not block): a
- * search of a hub whose index is not ready yet is answered "building" with
- * a time to ask again, and a hub's index is built again at most every
- * kRebuildGapMs. A building index is never evicted.
- *
- * Thread-safe: each hub's index has a lock of its own; a build reads the
- * store without holding it, and changes that arrive meanwhile are played
- * back once it is done.
+ * The host reads its hubs as it reads its own channels, so words are indexed in the clear, in memory only, never
+ * written. A deleted or removed post leaves the index at once. Memory is bounded by kMaxHubs, kMaxPostsTotal and
+ * kMaxDictionary (about 30 MB for 100,000 posts, 125 MB at worst); past that the hub searched least recently goes.
+ * Builds run one at a time on the index's own thread, never on the asker's (a link's receiving worker must not
+ * block): an unready hub answers "building". Each index has its own lock; a build reads the store without it and
+ * plays back the changes that came meanwhile.
  */
 
 #pragma once
@@ -57,7 +33,7 @@ namespace synapsys::services::plexushub {
     /** @brief The search indexes of the hubs this server hosts. */
     class HubSearch {
     public:
-        /** @brief Most hubs indexed at once, posts in all of them, and distinct words in one. */
+        /** @brief Most hubs indexed at once, posts in all of them, and distinct words in one: they bound memory. */
         static constexpr int kMaxHubs = 4;
         static constexpr int kMaxPostsTotal = 100000;
         static constexpr size_t kMaxDictionary = 100000;
@@ -76,12 +52,12 @@ namespace synapsys::services::plexushub {
             QString text;     ///< The words shown now (the edit's, if any).
         };
 
-        /** @brief Reads the newest @p limit posts of @p hub still there, oldest first, into @p visit; false when the store fails. */
+        /** @brief Reads the newest @p limit posts of @p hub still there, oldest first (numbers follow store order, so newest first is the hub's), into @p visit; false when the store fails. */
         using Loader = std::function<bool(const QString& hub, int limit, const std::function<void(const Doc&)>& visit)>;
 
         /** @brief What a search found. */
         struct Found {
-            bool ok = false;                  ///< false: the index could not be built (the store failed), or is being built.
+            bool ok = false;                  ///< false: the store failed, or the index is being built.
             bool building = false;            ///< Being built (or waiting to be): ask again in retryAfterSeconds.
             int retryAfterSeconds = 0;
             std::vector<QString> postIds;     ///< The page, newest first.
@@ -105,13 +81,13 @@ namespace synapsys::services::plexushub {
         void added(const QString& hub, const Doc& doc);
         void edited(const QString& hub, const Doc& doc);
         void removed(const QString& hub, const QString& postId);
-        /** @brief Many changed at once (a ban's removals, a channel gone, an account's posts gone): built again when searched. */
+        /** @brief Many changed at once (a ban's removals, a channel or account gone): built again when searched. */
         void drop(const QString& hub);
         /** @brief Every index goes (a server's fingerprint changed, Apoptosis, stop). */
         void dropAll();
         ///@}
 
-        /** @return How many posts the indexes hold now, for tests and the console. */
+        /** @return How many posts the indexes hold, for tests and the console. */
         qint64 indexedPosts() const;
 
         /** @brief No more builds (Second Apoptosis, shutdown): the builder ends. */
