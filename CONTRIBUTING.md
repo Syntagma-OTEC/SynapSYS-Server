@@ -79,7 +79,7 @@ when the second implementation comes.
 In both repositories, in one change each:
 
 1. Server: the type in `model/ChannelType.h` (on the manifest) and a handler in
-   `controller/handlers/` for its requests, with the permissions it checks.
+   `handlers/channels/` for its requests, with the permissions it checks.
 2. Client: a row in `model/ChannelTypeInfo.h` (its name, what it is for, what a template
    may hold of it).
 3. Client: a controller deriving `ChannelTypeController`, which owns the bar buttons while

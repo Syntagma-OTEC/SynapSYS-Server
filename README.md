@@ -620,28 +620,80 @@ the identity key pinned at the first connection is checked every time.
 
 ```
 src/
-  console/       ConsoleController (the operator's console) and its words
-  controller/    ClientController (per-connection dispatch), MessageController
-                 (channel tree, per-user visibility, broadcasts),
-                 PresenceController (roster)
-    handlers/    One per request family: sign-in and recovery, chat, threads, DMs,
-                 attachments and media, channel types (docs, forum, lists, cards,
-                 events, scheduling, rules, role menus), roles and moderation,
-                 devices, sync, the key log, calls and watching, Plexus and hubs
-    reflexes/    Reflexes: what they match, their steps and the runner
-  network/       Reactor, sockets, the outbound queue, secure transport, server identity
-  rules/         Pure validation headers: the Plexus rules and the code, device and sync rules
-  shared/        Wire and crypto contract files, byte-identical with the client repo
-  services/      Databases (UserDatabase on MariaDB, MessageDatabase and AttachmentDatabase
-                 on MongoDB), roles, invites, rate limits, migrations, the field and
-                 content ciphers, row seals and the integrity anchor, the key log, the
-                 server key, calls (LiveKit, voice rooms), search, and Plexus (links,
-                 conversations with linked servers, hubs)
-  model/         Data types; the ones on the manifest are shared with the client repo
-  utils/         Helpers: dotenv, image normalisation, the file logger, secret buffers
-tests/           Qt Test suite, run via ctest
-docs/            Build guide, licence terms and the protocol
+  main.cpp
+  app/             Server (assembly and start-up), ServerContext and ServerServices (what handlers
+                   reach), ServerState (connections, signedInSessions), RateLimiters
+  console/         ConsoleController (the operator's console), ConsoleWords, SecretFlow (passphrase,
+                   Second Apoptosis, erase), PlexusCommands, LogStreamBuf
+  network/         Reactor (sockets and workers), ClientConnection (one connection: handshake,
+                   login, the frame table, link mode), OutboundQueue
+  handlers/        One FrameHandler per request family, in folders named like the client's:
+    base/          FrameHandler, FrameTable, ClientRequest, ErrorCode, AuditLog, Timers, HandlerSupport
+    account/       sign-in, account, recovery, codes, the key log
+    admin/         roles, moderation, the audit log, reflexes, template import
+    channels/      the channel types: docs, lists, cards, forum, events, scheduling, media,
+                   rules, role menus, posts (acks and schedules)
+    chat/          messages, threads, channel batches, attachments, GIF search
+    devices/       devices, device linking, the sync log
+    dm/            direct messages: keys, mailboxes, controls
+    plexus/        links, DMs with people on linked servers, hubs
+    voice/         calls and watching a stream
+  channels/        MessageController (the channel facade: broadcasts, per-user visibility),
+                   ChannelDirectory (the channel tree and who sees what)
+  reflexes/        ReflexEngine, the matcher, the runner and their steps
+  plexus/          Linked servers:
+    link/          PlexusLinks (links and their items), PlexusSession, PlexusWire, PlexusStore,
+                   PlexusAddress, PlexusDialer, PlexusService (the hooks every Plexus service gets),
+                   PeerRoute
+    dm/            PlexusDm (PlexusDmPeople.cpp: files, profiles and blocks), PlexusDmStore:
+                   DMs across links
+    hubs/          PlexusHubs (PlexusHubs.cpp the member's side, PlexusHubHost.cpp the host's,
+                   PlexusHubMove.cpp moving a hub), PlexusHubStore, PlexusHubSearch
+    calls/         PlexusCalls (tickets, the tunnel, the relay), PlexusHubCalls
+  voice/           CallService (call policy), CallRegistry, VoiceRooms, WatchSessions, LiveKit
+  store/
+    sql/           ConnectionPool, Transaction, SqlStore (the base of the SQL stores), UserDatabase,
+                   SchemaMigrations, SyncStore, AccountData (every table and what deleting an
+                   account does to it)
+    mongo/         MongoStore (the pool, readers and IndexSpec helpers every Mongo store uses),
+                   MongoInstance, MessageDatabase, AttachmentDatabase
+  security/        ServerKey and its start-up, ServerIdentity, KeyPurpose, DerivedKey, KeyRegistry,
+                   FieldCipher, ContentCipher, PrivateFile, CredentialVerifier, SecondApoptosis,
+                   ApoptosisSwitch, StorageEraser
+    integrity/     RowSeal, DocSeal, IntegrityAnchor, KeyLog, KeyAnswers, SealFlagFile, FailureLog
+  services/        RoleService, RoleMenus, BlockList, MemberActions, PresenceController, InvitePause,
+                   SlowMode, MediaAlbums, SearchIndex, Scheduler, RateLimiter, GifSearch,
+                   ServerSettings, ServerProfile, InviteCodeService
+  rules/           Input checks, no I/O: BoundedJson (the readers for untrusted JSON), CodeRules,
+                   DeviceRules, SyncRules, CodeSet
+    plexus/        What a linked server sends: link, DM, people, call, hub, hub call and move rules
+  model/           Records and enums; the ones on the manifest are shared with the client repo
+  shared/          Wire and crypto contract files, byte-identical with the client repo
+  utils/           Helpers: dotenv, Clock, BlockingHttp, image and GIF checks, the file logger,
+                   secret buffers, keyed mutexes
+tests/             Qt Test suite, run via ctest; tests/data holds the snapshots and corpora they read
+docs/              Build guide, licence and trademark terms, the protocol, and DEVELOPING.md
+packaging/         Release builds and Docker
 ```
+
+Names say what a class is. New code keeps to these suffixes; older names stay
+as they are, since a rename alone deletes nothing:
+
+| Suffix | What it is | Where |
+|---|---|---|
+| `Handler` | A FrameHandler: the frames of one request family, from one connection | handlers/\<area\>/ |
+| `Store` | Owns tables or collections: a SQL store derives SqlStore, a Mongo store uses the MongoStore helpers | store/sql/, store/mongo/, or the Plexus folder whose data it holds |
+| `Service` | Logic shared by every connection; PlexusService is the interface the Plexus services implement | services/, voice/, plexus/ |
+| `Rules` | Input checks with no I/O; small counters (token buckets, strike counts) for what a linked server sends | rules/, rules/plexus/ for what a linked server sends |
+| `Controller` | Only the three that exist: MessageController, PresenceController, ConsoleController | channels/, services/, console/ |
+
+Older classes keep other names: UserDatabase, MessageDatabase and
+AttachmentDatabase are stores, and RoleService, BlockList or KeyLog keep tables
+of their own on SqlStore.
+
+[DEVELOPING.md](docs/DEVELOPING.md) says where the pieces go when you add a
+frame, a channel type, a Plexus item kind or a hub read, and what the words
+link, relay, session and rules mean here.
 
 The files listed in `src/shared/SHA256SUMS` are kept **byte-identical** to
 their copies in the client repository: the wire and crypto headers, 17 model
