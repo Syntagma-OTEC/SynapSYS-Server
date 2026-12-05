@@ -8,11 +8,10 @@ namespace synapsys::security::privatefile {
 
     enum class Status { Ok, Missing, Exists, Damaged, Unreadable, Failed };
 
-    /** @brief How write() opens its temp file and puts it in place; every file is mode 600. */
+    /** @brief How write() puts its own temp file (O_EXCL, mode 600) in place. */
     enum class Mode {
-        Truncate, ///< Opens the temp file whether or not one is left over, then renames it over the file.
-        Replace,  ///< A temp file of its own (O_EXCL), renamed over the file.
-        Create    ///< A temp file of its own, linked in; Exists when the name is taken.
+        Replace,  ///< Renamed over the file.
+        Create    ///< Linked in; Exists when the name is taken.
     };
 
     std::string directoryOf(const std::string& file);

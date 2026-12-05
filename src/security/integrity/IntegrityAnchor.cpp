@@ -103,7 +103,7 @@ namespace {
 
     /** @brief Writes @p bytes whole beside the old file, then moves it in place, synced. */
     bool writeWhole(const std::string& path, const std::string& bytes) {
-        return privatefile::write(path, bytes.data(), bytes.size(), privatefile::Mode::Truncate) == privatefile::Status::Ok;
+        return privatefile::write(path, bytes.data(), bytes.size(), privatefile::Mode::Replace) == privatefile::Status::Ok;
     }
 
     // ------------------------------------------------------------------

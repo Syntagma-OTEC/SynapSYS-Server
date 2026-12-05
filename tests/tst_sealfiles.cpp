@@ -1,15 +1,18 @@
 // Pins the seal flag files as today's readers take them: a file of the written shape is read and the start goes on to
-// the database; anything else is "not one this server wrote". Writing them needs a database, so only reading is pinned.
+// the database; anything else is "not one this server wrote". Writing them through the start needs a database, so only SealFlagFile::write is pinned.
 
 #include <QtTest>
 #include <QSqlDatabase>
 #include <QTemporaryDir>
+
+#include <unistd.h>
 
 #include <mongocxx/client.hpp>
 #include <mongocxx/uri.hpp>
 
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/RowSeal.h"
+#include "src/security/integrity/SealFlagFile.h"
 #include "src/store/mongo/MongoInstance.h"
 #include "src/utils/dotenv.h"
 
@@ -32,6 +35,7 @@ private slots:
     void rowFlag();
     void documentFlag_data();
     void documentFlag();
+    void writeNeverGoesThroughAPlantedTemp();
 
 private:
     void put(const char* name, const QByteArray& text);
@@ -103,6 +107,23 @@ void TestSealFiles::documentFlag() {
     QVERIFY(!docseal::startSeals(db, false, &why));
     QCOMPARE(why.contains(kRefused), !read);
     if (read) QVERIFY2(why.contains(QStringLiteral("MongoDB failed")), qPrintable(why));
+}
+
+void TestSealFiles::writeNeverGoesThroughAPlantedTemp() {
+    // A hard link left at the temp name: the flag is written to a temp of its own, the linked file stays as it was.
+    put("victim", "keep");
+    const synapsys::security::SealFlagFile flag("probe.flag", "probe v1");
+    QCOMPARE(::link(qPrintable(dir_.filePath("victim")), qPrintable(dir_.filePath("probe.flag.new"))), 0);
+    QVERIFY(flag.write(kInstance.toStdString(), { "line" }));
+
+    QFile victim(dir_.filePath("victim"));
+    QVERIFY(victim.open(QIODevice::ReadOnly));
+    QCOMPARE(victim.readAll(), QByteArray("keep"));
+    std::string instance;
+    std::vector<std::string> lines;
+    bool found = false;
+    QVERIFY(flag.read(&instance, &lines, &found) && found);
+    QCOMPARE(lines, std::vector<std::string>{ "line" });
 }
 
 QTEST_GUILESS_MAIN(TestSealFiles)

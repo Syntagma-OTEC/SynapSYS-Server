@@ -60,17 +60,10 @@ bool writeAll(int fd, const void* data, std::size_t length) {
 }
 
 Status write(const std::string& file, const void* data, std::size_t length, Mode mode) {
+    // A temp file of its own, never one left over or planted, and the server's alone from the first byte.
     const std::string temp = file + ".new";
-    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
-    if (mode == Mode::Truncate) {
-        flags |= O_TRUNC;
-    } else {
-        ::unlink(temp.c_str());
-        flags |= O_EXCL;
-    }
-
-    // The server's own alone from the first byte, whatever the umask.
-    const int fd = ::open(temp.c_str(), flags, 0600);
+    ::unlink(temp.c_str());
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return Status::Failed;
 
     const bool written = writeAll(fd, data, length) && ::fsync(fd) == 0;

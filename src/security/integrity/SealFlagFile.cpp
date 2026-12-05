@@ -37,7 +37,7 @@ bool SealFlagFile::read(std::string* instance, std::vector<std::string>* lines, 
 bool SealFlagFile::write(const std::string& instance, const std::vector<std::string>& lines) const {
     std::string text = std::string(header_) + "\ninstance " + instance + "\n";
     for (const std::string& line : lines) text += line + "\n";
-    return privatefile::write(path(), text.data(), text.size(), privatefile::Mode::Truncate) == privatefile::Status::Ok;
+    return privatefile::write(path(), text.data(), text.size(), privatefile::Mode::Replace) == privatefile::Status::Ok;
 }
 
 std::string SealFlagFile::newInstance() {

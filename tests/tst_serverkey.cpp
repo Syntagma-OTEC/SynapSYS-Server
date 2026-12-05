@@ -181,8 +181,7 @@ void TestServerKey::fileIsPrivateAndNoTempIsLeft() {
 void TestServerKey::freshWritesAreMode600() {
     namespace pf = serverkey::privatefile;
     struct Umask { mode_t previous = ::umask(000); ~Umask() { ::umask(previous); } } loose;
-    for (const auto& [mode, name] : { std::pair{ pf::Mode::Truncate, "truncate" }, std::pair{ pf::Mode::Replace, "replace" },
-                                      std::pair{ pf::Mode::Create, "create" } }) {
+    for (const auto& [mode, name] : { std::pair{ pf::Mode::Replace, "replace" }, std::pair{ pf::Mode::Create, "create" } }) {
         const std::string path = file(name).toStdString();
         QCOMPARE(pf::write(path, "secret", 6, mode), pf::Status::Ok);
         QCOMPARE(pf::write(path, "again", 5, mode), mode == pf::Mode::Create ? pf::Status::Exists : pf::Status::Ok);
