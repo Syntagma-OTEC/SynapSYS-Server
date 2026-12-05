@@ -44,8 +44,7 @@ namespace {
 bool DeviceHandler::handleHello(ClientRequest& r) {
     if (!r.loggedIn()) return false;
 
-    // Past the budget nothing is spent: the answer hands back the nonce still
-    // held, which the hello sent again later signs.
+    // Past the budget nothing is spent: the answer hands back the nonce still held, for the next hello to sign.
     const QString budgetKey = QStringLiteral("hello:") + QString::number(r.userId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Query];
     if (!limiter.take(budgetKey)) {
@@ -54,15 +53,13 @@ bool DeviceHandler::handleHello(ClientRequest& r) {
         return false;
     }
 
-    // The nonce this hello signs is spent whatever comes of it, and every
-    // answer hands out the next: a second hello signs that one.
+    // The nonce is spent whatever comes of it, and every answer hands out the next.
     const QByteArray nonce = r.client.deviceNonce;
     const QString nextNonce = issueDeviceNonce(r.client);
     r.echo("deviceNonce", nextNonce);
 
-    // A failure on the way is answered here, with the next nonce, which the
-    // dispatcher's own refusal would not carry. Bound to nothing then: what
-    // was half done is not to be trusted, and the device asks again.
+    // A failure is answered here with the next nonce, which the dispatcher's refusal would not carry. Bound to
+    // nothing then: what was half done is not to be trusted, and the device asks again.
     const auto fail = [&](ErrorCode error, const char* what) {
         qWarning() << "Device hello on socket" << r.socket << "failed:" << what;
         bindDevice(ctx, r.client, QString(), DeviceState::None);
@@ -85,9 +82,8 @@ bool DeviceHandler::bindHello(ClientRequest& r, const QByteArray& nonce, const Q
     const QString userIdStr = QString::number(userId);
     Client& client = r.client;
 
-    // An id is the hash of the device's own key, and naming it is proving
-    // that key: a signature over this connection's nonce. The password alone
-    // names no device, so it cannot take a device's place or its mailbox.
+    // An id is the hash of the device's key, and naming it means signing this connection's nonce with that key.
+    // The password alone names no device, so it cannot take a device's place or its mailbox.
     devices::Hello hello;
     if (!devices::parseHello(r.body, &hello).isEmpty()) {
         r.fail(ErrorCode::InvalidFormat);
@@ -95,8 +91,7 @@ bool DeviceHandler::bindHello(ClientRequest& r, const QByteArray& nonce, const Q
     }
     const QString& deviceId = hello.deviceId;
 
-    // Named once. Only a device that is not linked yet asks again, with the
-    // same id: once its list holds it, or after it started over.
+    // Named once; only a device not linked yet asks again, with the same id, once listed or after starting over.
     const bool again = client.deviceState != DeviceState::None;
     const bool mayAskAgain = client.deviceId == deviceId
                           && (client.deviceState == DeviceState::First || client.deviceState == DeviceState::Unlinked);
@@ -117,11 +112,8 @@ bool DeviceHandler::bindHello(ClientRequest& r, const QByteArray& nonce, const Q
         epoch = revocationEpochLocked();
     }
 
-    // The connection is the device's now; one it had open before ends. A list
-    // stored, or the device removed, while this one named itself ended the
-    // sessions of the device before this connection carried it: if anything
-    // was revoked meanwhile, the list is read again and the device bound as
-    // that says, so a device just removed is not left linked.
+    // The connection is the device's now; an older one ends. If anything was revoked while it named itself,
+    // the list is read again and the device bound as that says, so a device just removed is not left linked.
     UserDatabase::DeviceList list;
     DeviceState state = DeviceState::None;
     bool settled = false;
@@ -181,9 +173,7 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
 
     Client& client = r.client;
 
-    // A device the list does not hold publishes only with a backup code's
-    // admit token; without one it is refused as the gate refused it before,
-    // whatever else the request holds.
+    // A device the list does not hold publishes only with a backup code's admit token; else refused as by the gate.
     if (client.deviceState == DeviceState::Unlinked && !codes::admitPresent(r.body)) {
         r.fail(ErrorCode::DeviceNotLinked, {{"refused", QString::number(MAGIC_DEVICE_LIST_PUBLISH, 16)}});
         return false;
@@ -206,8 +196,7 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
     const UserDatabase::DeviceList stored = ctx.userDatabase.deviceList(userId);
     const devices::StoredList on{ stored.found, stored.version, stored.devices };
 
-    // Admitted: the list on file and this device, once, with room made in a full one.
-    // Otherwise the rules of any publish.
+    // Admitted: the list on file plus this device, once, with room made in a full one; otherwise any publish's rules.
     QStringList removed;
     const QString ruling = admitted
         ? codes::checkAdmittedPublish(publish, on, client.deviceState, client.deviceId, maxDevices(), &removed)
@@ -247,9 +236,8 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
             return false;
     }
 
-    // A removed device is gone at once: its connections end, as its chains did with the list. It is
-    // handed the list that left it out, signed by the account and proven in the key log, so it can tell
-    // it was removed and erase.
+    // A removed device's connections end at once. It gets the list that left it out, signed and proven in the
+    // key log, so it can tell it was removed and erase.
     QJsonObject removedBy{ {"version", static_cast<qint64>(publish.version)},
                            {"devices", QJsonArray::fromStringList(publish.devices)},
                            {"signature", QString::fromLatin1(publish.signature.toBase64())} };
@@ -307,8 +295,7 @@ void DeviceHandler::handleFetch(ClientRequest& r) {
     const uint64_t userId = r.userId;
     const uint64_t target = idFrom(r.body.value("userId"));
 
-    // Every refusal names the account asked about (empty when that did not
-    // parse), so the asker knows which of its fetches came to nothing.
+    // Every refusal names the account asked about (empty if unparsed), so the asker knows which fetch failed.
     const QString targetStr = target != 0 ? QString::number(target) : QString();
     r.echo("userId", targetStr);
 
@@ -334,8 +321,7 @@ void DeviceHandler::handleFetch(ClientRequest& r) {
 }
 
 void announceDeviceList(ServerContext& ctx, uint64_t userId, quint32 version) {
-    // Every session of the account, a device waiting to be linked among them;
-    // and whoever it talks to, unless one of the two blocked the other.
+    // Every session of the account, a device waiting to be linked included, and whoever it talks to unless blocked.
     QSet<uint64_t> told{ userId };
     for (const uint64_t peer : ctx.userDatabase.acceptedDmPeers(userId))
         if (ctx.services.blocks.between(userId, peer) == services::BlockList::Between::None) told.insert(peer);

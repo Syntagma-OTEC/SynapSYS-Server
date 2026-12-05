@@ -2,13 +2,6 @@
  * @file DocsHandler.h
  * @brief Docs channels: their pages, versions, and who is editing what.
  * @author SashexSRB
- *
- * Whoever sees a docs channel reads its pages and their history. Whoever may
- * create posts there writes, moves and restores pages, one writer at a time
- * per page; new files take Attach Files as well. A page is deleted, with the
- * pages inside it, by its creator or by whoever manages messages there.
- * Readers who may send messages comment on a page and suggest changes to it;
- * its editors settle the suggestions.
  */
 
 #pragma once
@@ -88,10 +81,7 @@ namespace synapsys::controller {
         void handleSuggestionSettle(ClientRequest& r);
 
     private:
-        /**
-         * @return What @p userId may do with @p pageId of @p channel: none of it for a page not there.
-         * @param pagesOut Set to the channel's pages, for whoever needs them again.
-         */
+        /** @return What @p userId may do with @p pageId of @p channel, nothing for a missing page; @p pagesOut gets the channel's pages. */
         model::docs::Rights rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
                                      std::vector<model::docs::PageInfo>* pagesOut = nullptr);
 

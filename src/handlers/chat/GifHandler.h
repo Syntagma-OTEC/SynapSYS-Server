@@ -1,11 +1,7 @@
 /**
  * @file GifHandler.h
- * @brief GIF search and GIF files, fetched from KLIPY for the client.
+ * @brief GIF search and GIF files, fetched by the server for the client (GifSearch.h says why).
  * @author SashexSRB
- *
- * A thin layer over services::GifSearch: logged in, within the rate limit,
- * and within the bounds of one request. See GifSearch.h for why this goes
- * through the server at all.
  */
 
 #pragma once

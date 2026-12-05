@@ -3,12 +3,8 @@
  * @brief Recovery on any device: a backup code opening its wrap, and a device giving the codes their wraps.
  * @author SashexSRB
  *
- * A backup code can carry a wrap of the account's code key, made on a device
- * under a key only that code gives, and the account a wrap of its keyring
- * under the code key. The server keeps them and cannot open them. Typed on a
- * device that is not linked, a code hands back its wrap, the keyring wrap and
- * an admit token, with which that device adds itself to the device list once
- * (DeviceHandler::handlePublish). The rules are CodeRules.h's.
+ * The server keeps the code and keyring wraps and cannot open them. On a device
+ * not linked, a code hands back its wraps and an admit token for one DeviceHandler::handlePublish.
  */
 
 #pragma once
@@ -56,20 +52,14 @@ namespace synapsys::controller {
 
     /**
      * @brief Reads the account's list for @p client: whether it has one, and holds the connection's device.
-     *
-     * The state alone is not enough: a device removed since its hello is
-     * still bound Linked until its connection ends.
+     * The state alone is not enough: a device removed since its hello stays bound Linked until it disconnects.
      */
     ListStanding listStanding(ServerContext& ctx, const Client& client);
 
     /**
-     * @brief Whether @p client may write its account's codes with @p writer (rules/CodeSet.h writerRefusal()).
-     *
-     * Asked before the password, so a device that may not write learns
-     * nothing of it; the write asks again in its transaction, on the
-     * locked account row, which is what decides.
-     *
-     * @return Empty when it may; DEVICE_NOT_LINKED otherwise.
+     * @brief Whether @p client may write its account's codes with @p writer. @return Empty, or DEVICE_NOT_LINKED.
+     * Asked before the password, so a device that may not write learns nothing of it; the write asks
+     * again in its transaction on the locked account row, which is what decides.
      */
     QString codesWriterRefusal(ServerContext& ctx, const Client& client, codes::Writer writer);
 

@@ -3,11 +3,8 @@
  * @brief Watch together in a streaming channel's call: MAGIC_WATCH_*.
  * @author SashexSRB
  *
- * The server never has the video: it checks that what is picked is a video
- * of a media channel its host sees, keeps where it is, and tells everyone in
- * the call. Each of them is sent the item only if they see its channel, and
- * fetch it as they would any file there. Only those in the call take part,
- * and the host's own leaving ends it.
+ * The server never has the video: it checks the pick is a video the host sees and keeps the position. Each viewer
+ * gets the item only if they see its channel, and fetches it like any file there; the host leaving ends it.
  */
 
 #pragma once
@@ -45,10 +42,7 @@ namespace synapsys::controller {
     };
 
     namespace watch {
-        /**
-         * @brief Tells everyone in @p channelId's call how its session stands, or that there is none.
-         * @param viewersOnly Only who has loaded how much changed: the push is {channelId, viewers, viewersOnly: true}.
-         */
+        /** @brief Tells everyone in @p channelId's call how its session stands; @p viewersOnly: pushes only {channelId, viewers, viewersOnly}. */
         void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly = false);
 
         /** @brief Who has loaded how much changed: told to the call at most once a second. */

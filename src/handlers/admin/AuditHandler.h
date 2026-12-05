@@ -3,15 +3,8 @@
  * @brief Reading the audit log.
  * @author SashexSRB
  *
- * The log is written where things happen (see recordAudit()) and only read
- * here, by whoever holds View Audit Log. Nothing in the protocol changes or
- * removes an entry; they expire after AUDIT_LOG_DAYS.
- *
- * What a reader is told follows what they may see: a channel or category
- * hidden from them is named as neither, and what changed in it is left out.
- * The name a deleted one had is for administrators alone, since nobody can
- * now tell who could once see it. People are named as they are called now,
- * looked up at read time; an account that is gone has no name at all.
+ * Nothing in the protocol changes or removes an entry; they expire after AUDIT_LOG_DAYS. A channel hidden from
+ * the reader is not named, a deleted one's name is for administrators alone, and a gone account has no name.
  */
 
 #pragma once

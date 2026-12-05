@@ -41,10 +41,7 @@ namespace {
     /** @brief How many versions a page's answer carries, for the panel beside it. */
     constexpr int kNewestVersions = 3;
 
-    /**
-     * @brief The new files a page names, by id only: their keys are inside its sealed words.
-     * @return Them, distinct and well formed, at most kMaxNewAttachments; nothing for anything else.
-     */
+    /** @brief The new files a page names, by id only (their keys are inside its sealed words): distinct, at most kMaxNewAttachments. */
     std::optional<QVector<QString>> attachmentsFrom(const QJsonValue& v) {
         if (v.isUndefined() || v.isNull()) return QVector<QString>();
         if (!v.isArray() || v.toArray().size() > docs::kMaxNewAttachments) return std::nullopt;
@@ -77,12 +74,9 @@ namespace {
     }
 
     /**
-     * @brief How much an account may write into pages in an hour, in characters of title and content.
-     *
-     * Every save is a whole new version, kept until the page has
-     * docs::kMaxVersions newer ones: counted by the request alone, a member
-     * could store a megabyte a save, three saves a second. Far past what
-     * anyone typing writes; a restore counts as a page at its largest.
+     * @brief Characters of title and content an account may write into pages per hour.
+     * Each save is a whole version kept until docs::kMaxVersions newer ones, so a request count alone would let a member
+     * store a megabyte a save. Far past what anyone types; a restore counts as a page at its largest.
      */
     constexpr int kDocWriteCharsPerHour = 32 * 1024 * 1024;
 
@@ -99,10 +93,7 @@ namespace {
         return false;
     }
 
-    /**
-     * @brief The pages a page links to, as sent with it: other pages of its channel, distinct, at most
-     *        docs::kMaxLinks. Nothing when it sent none (the ones kept stay), and for anything malformed.
-     */
+    /** @brief The page's links: other pages of its channel, distinct, at most docs::kMaxLinks; nothing if none sent (kept ones stay) or malformed. */
     std::optional<QVector<quint64>> linksFrom(const QJsonValue& v, const std::vector<docs::PageInfo>& pages, uint64_t self) {
         if (!v.isArray() || v.toArray().size() > docs::kMaxLinks) return std::nullopt;
 
@@ -483,9 +474,8 @@ void DocsHandler::handleDelete(ClientRequest& r) {
     int removed = 0;
     bool othersWork = false;
     const std::optional<uint64_t> onlyBy = moderator ? std::nullopt : std::optional<uint64_t>(r.userId);
-    // A moderator takes only pages whose authors they outrank, the ones inside it included, and only ones they
-    // may see: a page hidden from them is not theirs to destroy with its parent. Rights as of now; a page moved
-    // in since is not among them, so it is refused.
+    // A moderator takes only pages they see whose authors they outrank, those inside included: a hidden page is not
+    // theirs to destroy with its parent. A page moved in since the rights were read is refused.
     const QHash<quint64, docs::Rights> readable = moderator ? ctx.messageController.docRights(page->channelId, r.userId, all)
                                                            : QHash<quint64, docs::Rights>();
     const bool manager = hasPermission(perms, ManageChannels);
@@ -600,8 +590,6 @@ void DocsHandler::handleTemplateDelete(ClientRequest& r) {
     recordAudit(ctx, r.userId, AuditAction::MessagePageTemplateDelete, AuditTarget::Channel, channel,
                 { {"name", ctx.messages.itemName(channel, false)} });
 }
-
-// --- Comments and suggestions -----------------------------------------------------------
 
 namespace {
     using CommentResult = MessageController::CommentResult;
@@ -731,9 +719,8 @@ void DocsHandler::handleCommentDelete(ClientRequest& r) {
     const quint64 perms = ctx.channels.channelOfType(channel, ChannelType::Docs) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, r.userId, comment->pageId).read) return r.fail(ErrorCode::CommentNotFound);
 
-    // Its author; or whoever manages pages here, over someone they outrank. A thread goes with its replies, and
-    // with them the words of everyone who replied: so it is the starter's alone to take only while all the
-    // replies are theirs, and a moderator's only over every one of those authors.
+    // A thread goes with everyone's replies, so its starter takes it only while all replies are theirs, and a
+    // page manager only if they outrank every author.
     const bool author = comment->authorId == r.userId;
     const bool managesPages = hasPermission(perms, ManagePages);
     bool moderator = managesPages && mayModerateAuthor(ctx, r.userId, comment->authorId);

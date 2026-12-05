@@ -3,10 +3,7 @@
  * @brief The server's rules, read, saved and agreed to; and the archive of an announcements channel.
  * @author SashexSRB
  *
- * Whoever can see the rules channel reads the rules and agrees to them;
- * whoever manages its channels saves a new version, asking everyone to
- * agree again or not. Until a member agrees to the version that last asked,
- * ChannelDirectory::gatedByRules() keeps them from writing.
+ * Until a member agrees to the version that last asked, ChannelDirectory::gatedByRules() keeps them from writing.
  */
 
 #pragma once

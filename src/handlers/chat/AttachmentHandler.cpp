@@ -33,13 +33,7 @@ namespace {
     /** @brief Of those, most from one sender: a fifth, so one partner cannot block everyone else's files. */
     constexpr int kMaxParkedPerSender = 40;
 
-    /**
-     * @brief Most one user may have announced and not finished, across connections.
-     *
-     * Two full-size files at once. What is bounded here is a promise: an
-     * upload that is begun and never fed costs nothing until it is fed, but
-     * a user could begin many, and this is how many.
-     */
+    /** @brief Bytes one user may have announced and not finished, across connections: two full-size files. */
     qint64 maxAnnouncedPerUser() { return 2 * synapsys::controller::maxAttachmentBlobBytes() + kAttachmentChunkBytes; }
 
     /** @brief How long a reflex file a connection was let fetch stays let, and how many it remembers. */
@@ -57,12 +51,7 @@ namespace {
     /** @brief How long a DM file waits for its recipient. */
     constexpr qint64 kParkedLifetimeSecs = services::kDmFileLifetimeSecs;
 
-    /**
-     * @brief How long the chunks of an unfinished upload last on their own.
-     *
-     * Only for chunks nothing else will delete: those of an upload in
-     * progress when the server stopped.
-     */
+    /** @brief How long an unfinished upload's chunks last on their own, for those left when the server stopped. */
     constexpr qint64 kIncompleteLifetimeSecs = 24ll * 60 * 60;
 
     QString randomId() {
@@ -108,8 +97,7 @@ QHash<uint64_t, qint64> AttachmentHandler::announcedByUser_;
 std::mutex AttachmentHandler::announcedMutex_;
 
 AttachmentHandler::~AttachmentHandler() {
-    // Nothing may escape a destructor: a database out of reach at this
-    // moment would end the process. The chunks expire on their own.
+    // Nothing may escape a destructor, or an unreachable database ends the process; the chunks expire anyway.
     try {
         const QStringList unfinished = uploads_.keys();
         for (const QString& id : unfinished) abandon(id);
@@ -142,8 +130,7 @@ bool AttachmentHandler::isAttachmentId(const QString& id) {
 bool AttachmentHandler::isOnline(uint64_t userId) {
     std::lock_guard<std::mutex> lock(ctx.state.mutex);
     for (const auto& c : ctx.state.clients) {
-        // Invisible shows as not connected, to the sender's question as to
-        // everyone else's: this answer would otherwise give it away.
+        // Invisible shows as offline here too, or this answer would give it away.
         if (static_cast<uint64_t>(c.user.userId()) == userId && c.user.presence() != model::Presence::Invisible) return true;
     }
     return false;
@@ -171,7 +158,7 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
     if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm") && !hub)) return r.fail(ErrorCode::InvalidFormat);
     if (!hub && size > maxAttachmentBlobBytes()) return r.fail(ErrorCode::AttachmentTooLarge);
 
-    // A hub's file: the hub's say first (member, cap, what the hub may hold), so the answer names the hub's reason.
+    // A hub's file: the hub's checks first, so the answer names the hub's reason.
     const uint64_t userId = r.userId;
     services::PlexusHubs::UploadCheck hubCheck;
     QString hubId, hubHost;
@@ -187,7 +174,7 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
         if (!hubCheck.error.isEmpty()) return r.fail(hubCheck.error);
     }
 
-    // A hub hosted here kept room for this upload: given back if it is refused below; else when it ends.
+    // Room a hub hosted here kept is given back if refused below, else when the upload ends.
     const bool hubReserved = hub && hubCheck.linkId == 0;
     auto unreserve = qScopeGuard([&] {
         if (hubReserved) ctx.plexusHubs->uploadEnded(hubId, size);
@@ -222,13 +209,10 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
         const uint64_t to = json::idFrom(r.body["toUserId"]);
         if (to == 0 || to == userId) return r.fail(ErrorCode::InvalidUserId);
 
-        // The same conditions a DM's text meets: a file nobody could ever
-        // collect should not be taken in the first place.
+        // A DM's text conditions: a file nobody could collect is never taken.
         if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return r.fail(ErrorCode::NoDmSession);
 
-        // As a DM's text is refused, either way round: the session stays
-        // accepted after a block, and a file parked for someone who blocked
-        // the sender could never be named by a message.
+        // Blocks either way round too: the session stays accepted after a block, and such a file could never be named.
         if (const auto refusal = blockRefusal(ctx, userId, to)) return r.fail(*refusal);
         if (!isOnline(to) && !ctx.userDatabase.getDmMailboxPreference(to))
             return r.fail(ErrorCode::RecipientOfflineNoMailbox);
@@ -236,9 +220,8 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
             || ctx.messageController.attachments().parkedCountForRecipient(to, userId) >= kMaxParkedPerSender)
             return r.fail(ErrorCode::MailboxFull);
 
-        // Fetched by each device that can read the message naming it, as the
-        // message's keys reach them: the recipient's, and the sender's others.
-        // The sender's device as its list has it now: one removed since it said hello uploads nothing.
+        // Fetched by each device the message's keys reach: the recipient's and the sender's others. The sender's
+        // device must be on its list now: one removed since it said hello uploads nothing.
         if (r.client.deviceState != model::DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
         const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(userId, true);
         if (!ours.found || !ours.devices.contains(r.client.deviceId)) return r.fail(ErrorCode::DeviceNotLinked);
@@ -256,8 +239,7 @@ void AttachmentHandler::handleBegin(ClientRequest& r) {
         upload.devices = fetchers;
     }
 
-    // The user's promise is bounded here; an upload begun and never fed
-    // costs nothing, since chunks go to the database as they arrive.
+    // Bounds the promise; an unfed upload costs nothing, since chunks go straight to the database.
     if (adjustAnnounced(userId, size) > maxAnnouncedPerUser()) {
         adjustAnnounced(userId, -size);
         return r.fail(ErrorCode::TooManyUploads);
@@ -290,7 +272,7 @@ bool AttachmentHandler::beginRemote(ClientRequest& r, Upload& upload) {
         return false;
     }
 
-    // From a device the account's list holds now, as a local DM file.
+    // From a device on the account's list now, as for a local DM file.
     if (r.client.deviceState != model::DeviceState::Linked) {
         r.fail(ErrorCode::DeviceNotLinked);
         return false;
@@ -301,7 +283,7 @@ bool AttachmentHandler::beginRemote(ClientRequest& r, Upload& upload) {
         return false;
     }
 
-    // The conversation, the blocks and the limit are the link service's to say.
+    // Conversation, blocks and limit are the link service's to decide.
     const QString error = ctx.plexusDm->fileAllowed(*route, userId, *to, upload.size);
     if (!error.isEmpty()) {
         r.fail(error);
@@ -328,7 +310,7 @@ void AttachmentHandler::handleChunk(ClientRequest& r) {
     const QString id = r.echoed("attachmentId");
     const int index = r.body["index"].toInt(-1);
 
-    // Per account, and answered with the attachment it was for.
+    // Per account; the refusal names the attachment.
     const QString budgetKey = QString::number(r.userId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Transfer];
     if (!limiter.take(budgetKey)) return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", limiter.secondsUntilUnlocked(budgetKey)}});
@@ -343,7 +325,7 @@ void AttachmentHandler::handleChunk(ClientRequest& r) {
         return r.fail(ErrorCode::BadChunk);
     }
 
-    // Straight to the database: memory holds this one chunk, whatever the file's size.
+    // Straight to the database: memory holds one chunk, whatever the file's size.
     const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kIncompleteLifetimeSecs);
     if (!ctx.messageController.attachments().putChunk(id, index, data, orphanedAt)) {
         ++it->received;   // so abandon() knows there may be chunks to delete
@@ -371,10 +353,10 @@ void AttachmentHandler::handleChunk(ClientRequest& r) {
     record.chunkCount = it->chunkCount;
     record.toLinkId = it->toLinkId;
     record.toRemoteUser = it->toRemoteUser;
-    // A file for a person on a linked server waits for its message as a channel upload does; pushed, it lives as a DM file.
+    // One for a linked server's person waits for its message like a channel upload; once pushed it lives as a DM file.
     record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm && it->toLinkId == 0 ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
 
-    // A hub's file: its hash for the act that names it, and on the hub's host its author.
+    // A hub's file keeps its hash for the act naming it, and on the host its author.
     if (!it->hub.isEmpty() && it->hash) {
         unsigned char digest[32];
         crypto_generichash_final(it->hash.get(), digest, sizeof(digest));
@@ -386,7 +368,7 @@ void AttachmentHandler::handleChunk(ClientRequest& r) {
         }
     }
 
-    // The upload is done either way; finish() deletes the chunks itself if it fails.
+    // Done either way; finish() deletes the chunks if it fails.
     adjustAnnounced(it->owner, -it->size);
     const bool hubReserved = it->hubReserved;
     const QString hubId = it->hub;
@@ -394,7 +376,7 @@ void AttachmentHandler::handleChunk(ClientRequest& r) {
     uploads_.erase(it);
 
     const bool finished = ctx.messageController.attachments().finish(record);
-    // A hub's room kept for it goes back: stored, its record counts it now.
+    // The hub's kept room goes back: the stored record counts it now.
     if (hubReserved && ctx.plexusHubs) ctx.plexusHubs->uploadEnded(hubId, hubSize);
     if (!finished) return r.fail(ErrorCode::ServerError);
     r.ok({{"attachmentId", id}, {"index", index}, {"stored", true}});
@@ -407,7 +389,7 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
     const QString id = r.echoed("attachmentId");
     const int index = r.body["index"].toInt(-1);
 
-    // Per account, and answered with the chunk it was for.
+    // Per account; the refusal names the chunk.
     const QString budgetKey = QString::number(r.userId);
     RateLimiter& limiter = ctx.services.limiters[app::Limit::Transfer];
     if (!limiter.take(budgetKey))
@@ -415,7 +397,6 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
 
     if (!isAttachmentId(id)) return r.fail(ErrorCode::NotFound);
 
-    // A hub's file: the hub decides, here or on its host.
     if (r.body.contains(QLatin1String("hub"))) return fetchHubFile(r);
 
     const auto record = ctx.messageController.attachments().find(id);
@@ -424,8 +405,8 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
     const uint64_t userId = r.userId;
     bool allowed = false;
     if (record->dm) {
-        // One of the devices it was sent to; a file from before devices, its recipient;
-        // and any linked device of an account whose sync log keeps it, a device linked since among them.
+        // A device it was sent to; for a file from before devices, its recipient; and any linked device whose
+        // account's sync log keeps it, even one linked since.
         allowed = record->devices.isEmpty()
                 ? record->recipient == userId
                 : r.client.deviceState == model::DeviceState::Linked
@@ -433,12 +414,12 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
         if (!allowed && r.client.deviceState == model::DeviceState::Linked && record->syncPins.contains(userId))
             allowed = record->owner == userId || record->recipient == userId;
     } else if (!record->hub.isEmpty()) {
-        // A hub's file only through the hub (hostFp, hub), whoever uploaded it.
+        // A hub's file only through the hub, whoever uploaded it.
         allowed = false;
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->reflexId != 0) {
-        // A reflex's: for whoever manages reflexes, and wherever one of its posts went; decided once a short while.
+        // A reflex's: for reflex managers and wherever one of its posts went; decided once per short while.
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         allowed = reflexAllowed_.value(id, 0) > now;
         if (!allowed) allowed = model::hasPermission(ctx.roles.serverPermissions(userId), model::ManageReflexes);
@@ -453,19 +434,18 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
             reflexAllowed_.insert(id, now + kReflexAllowedMs);
         }
     } else if (record->albumId != 0) {
-        // An album's cover: wherever its album is seen.
+        // An album's cover goes wherever its album is seen.
         const auto album = ctx.mediaAlbums ? ctx.mediaAlbums->album(record->albumId) : std::nullopt;
         allowed = album && ctx.channels.canView(userId, album->channelId);
     } else if (record->messageId != 0) {
-        // A channel file goes only where the channel goes: its message's, or its page's.
+        // A channel file goes only where its message's or page's channel goes.
         uint64_t channel = ctx.messages.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
         const bool onPage = channel == 0;
         if (onPage) channel = ctx.messages.docPageChannel(record->messageId);
 
         allowed = channel != 0 && ctx.channels.canView(userId, channel);
 
-        // A page's file, only for whoever may read the page: one hidden from them hides its files too.
-        // Asked once for a short while, not for each chunk of a file: the tree it takes is the channel's, without titles.
+        // A page's file only for its readers; checked once per short while, not per chunk.
         if (allowed && onPage) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             allowed = pageAllowed_.value(id, 0) > now;
@@ -509,9 +489,8 @@ void AttachmentHandler::handleRelease(ClientRequest& r) {
 
     const uint64_t userId = r.userId;
 
-    // A DM file: withdrawn by the device that sent it; otherwise kept until
-    // every device it was sent to has it. One from before devices goes with
-    // its recipient's release, or its sender's. One a sync log keeps stays.
+    // A DM file: withdrawn by its sending device, else kept until every device it went to has it; one from before
+    // devices goes on its recipient's or sender's release. One a sync log keeps stays.
     if (record->dm) {
         const QString me = QString::number(userId) + QLatin1Char(':') + r.client.deviceId;
         const bool sender = record->owner == userId && (record->ownerDevice.isEmpty() || record->ownerDevice == r.client.deviceId);
@@ -522,10 +501,10 @@ void AttachmentHandler::handleRelease(ClientRequest& r) {
         return;
     }
 
-    // A hub's file on a post goes only with the post; one no post holds yet, by its uploader.
+    // A hub's file on a post goes only with the post; else by its uploader.
     if (!record->hub.isEmpty() && !record->hubPost.isEmpty()) return;
 
-    // Never a reflex's: an editor closed after its save lets go of what it had attached, which the reflex now keeps.
+    // Never a reflex's: an editor closed after saving lets go of files the reflex now keeps.
     if (record->owner == userId && record->messageId == 0 && record->reflexId == 0)
         ctx.messageController.attachments().remove(id);
 }
@@ -540,7 +519,7 @@ void AttachmentHandler::fetchHubFile(ClientRequest& r) {
         || !services::plexushub::isId(hub) || index < 0 || !ctx.plexusHubs || !ctx.plexusHubs->ready())
         return r.fail(ErrorCode::NotFound, {{"index", index}, {"hostFp", hostFp}, {"hub", hub.left(32)}});
 
-    // Answered on the connection that asked, when the host's pieces are in; a closed one is not answered.
+    // Answered on the asking connection once the host's pieces are in; a closed one gets nothing.
     std::weak_ptr<model::ClientChannel> weak;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);

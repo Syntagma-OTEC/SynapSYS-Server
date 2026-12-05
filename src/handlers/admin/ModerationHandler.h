@@ -1,15 +1,10 @@
 /**
-* @file ModerationHandler.h
+ * @file ModerationHandler.h
  * @brief Administrator and moderator actions against other accounts.
  * @author SashexSRB
  *
- * Extracted from CommandController. One handler, but it stands alone: it is
- * the only place role permissions are enforced against a target user, and
- * every branch in it is a privilege-escalation path if it regresses. Keeping
- * it in its own file makes that easy to review in isolation.
- *
- * The permission rules themselves live in model/Role.h and are covered by
- * tests/tst_role.cpp - this handler only applies them.
+ * The only place role permissions are enforced against a target user, so every branch is a privilege-escalation
+ * path if it regresses. The rules live in model/Role.h; this only applies them.
  */
 
 #pragma once

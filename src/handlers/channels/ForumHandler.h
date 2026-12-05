@@ -3,12 +3,8 @@
  * @brief Forums: their lists, posts, solutions, tags and settings.
  * @author SashexSRB
  *
- * Whoever sees a forum reads its list and its posts. A post's author, or
- * whoever manages its posts, marks the reply that solved it and changes its
- * tags; whoever manages its channels sets its guidelines, tags and mode. In
- * question and answer mode anyone who may write there votes on replies, not
- * their own. Whoever manages its posts locks them, closes them as
- * duplicates and merges them, each on the record.
+ * A post's author or its managers solve and tag it; only managers lock, close as duplicate and merge, on the record.
+ * Manage Channels sets guidelines, tags and mode.
  */
 
 #pragma once
@@ -22,12 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @brief A forum's list, its posts' details, solutions, tags and settings: MAGIC_FORUM_*.
-     *
-     * Posts themselves are made as messages (ChatHandler, kind "forum"); their
-     * replies are their threads' messages.
-     */
+    /** @brief A forum's list, its posts' details, solutions, tags and settings; posts are made as messages (ChatHandler). */
     class ForumHandler : public FramesOf<ForumHandler> {
     public:
         using FramesOf::FramesOf;

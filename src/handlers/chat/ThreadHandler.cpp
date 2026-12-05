@@ -23,10 +23,10 @@ namespace {
 
     using synapsys::json::idListIn;
 
-    /** @brief Private threads one member keeps going in one channel: past it a new one is refused, so none crowds out the rest. */
+    /** @brief Private threads one member keeps going in one channel, so none crowds out the rest. */
     constexpr int kMaxActivePrivateThreads = 20;
 
-    /** @return Which kind of thread moderating takes: a private one's own permission. */
+    /** @return The permission moderating a thread takes; a private one has its own. */
     Permission managing(const Thread& thread) {
         return thread.isPrivate ? ManagePrivateThreads : ManagePublicThreads;
     }
@@ -41,11 +41,11 @@ namespace {
 
 QString ThreadHandler::checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
                                      const QVector<quint64>& had) {
-    // Roles there are, never @everyone: a private thread for everyone is a thread.
+    // Never @everyone: a private thread for everyone is a thread.
     for (quint64 role : roles)
         if (role == kEveryoneRoleId || !ctx.roles.role(role)) return text(ErrorCode::RoleNotFound);
 
-    // Accounts there are, looked up only when new, all at once from memory; the starter is in it anyway.
+    // Only new accounts are looked up, at once from memory; the starter is in it anyway.
     QSet<uint64_t> fresh;
     for (quint64 member : members) {
         if (member == starter) return text(ErrorCode::InvalidFormat);
@@ -70,7 +70,7 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     const uint64_t starter = obj.contains("messageId") ? idFrom(obj["messageId"]) : 0;
     if (channel == 0 || name.isEmpty() || (obj.contains("messageId") && starter == 0)) return r.fail(ErrorCode::InvalidFormat);
 
-    // Private: only its starter, the roles and people named, and whoever manages private threads there.
+    // A private thread lets in only its starter, the roles and people named, and whoever manages private threads there.
     const bool isPrivate = obj.value("private").toBool();
     const auto roles = isPrivate ? idListIn(obj.value("roles").isUndefined() ? QJsonArray() : obj.value("roles"), kMaxPrivateThreadRoles)
                                  : QVector<quint64>();
@@ -82,7 +82,7 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     const uint64_t actorId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // In a channel that holds messages, and not in a thread: threads do not branch.
+    // Threads do not branch.
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (ctx.channels.mustAgreeToRules(actorId)) return r.fail(ErrorCode::RulesNotAgreed);
@@ -92,14 +92,12 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
         return r.fail(held.isEmpty() ? text(ErrorCode::Forbidden) : held);
     }
 
-    // In an announcements channel a thread is a post's comments, and in a media
-    // channel an item's: it starts from one. In a forum each post's replies come
-    // with it, and nothing else starts one.
+    // A post's or item's comments start from it; a forum's threads come only with its posts.
     const ChannelType type = ctx.channels.channelType(channel);
     if (((type == ChannelType::Announcements || type == ChannelType::Media) && starter == 0) || type == ChannelType::Forum)
         return r.fail(ErrorCode::Forbidden);
 
-    // Only a conversation of a chat channel may be private: a post's or an item's comments are its readers'.
+    // Only a chat channel's thread may be private: a post's or item's comments are its readers'.
     services::MessageDatabase::ThreadAudience audience{ actorId, *roles, *members };
     if (isPrivate) {
         if (!takesChat(type)) return r.fail(ErrorCode::Forbidden);
@@ -107,7 +105,7 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
         if (ctx.messages.activePrivateThreadsOf(channel, actorId) >= kMaxActivePrivateThreads) return r.fail(ErrorCode::PrivateThreadLimit);
     }
 
-    // A thread is a write under the channel's slow mode, and the last check: the turn is used when taken.
+    // Slow mode last: the turn is used when taken.
     if (const int wait = takeSlowModeTurn(ctx, actorId, QString::number(channel), perms); wait > 0)
         return r.fail(ErrorCode::SlowMode, {{"retryAfterSeconds", wait}});
 
@@ -130,7 +128,7 @@ void ThreadHandler::handleList(ClientRequest& r) {
     const uint64_t channel = idFrom(obj["channelId"]);
     const int offset = obj["offset"].toInt(0);
 
-    // Or some threads by id, as the messages they started from name them.
+    // Or some threads by id, as their starting messages name them.
     std::vector<uint64_t> ids;
     bool idsBad = obj.contains("ids") && (!obj["ids"].isArray() || obj["ids"].toArray().size() > kThreadPageSize);
     if (!idsBad && obj.contains("ids")) {
@@ -153,8 +151,7 @@ void ThreadHandler::handleList(ClientRequest& r) {
     bool more = false;
     QJsonArray threads;
 
-    // A private thread they are not let into: by id only that it is there, for the message it started
-    // from; in the list, not at all.
+    // A private thread they are not in: by id only that it exists, for its starting message; never listed.
     if (!ids.empty()) {
         for (const Thread& t : ctx.messages.threadsByIds(channel, ids))
             threads.append(ctx.channels.letsIn(userId, t) ? t.toJson() : t.hiddenJson());
@@ -177,17 +174,17 @@ void ThreadHandler::handleRename(ClientRequest& r) {
     const uint64_t actorId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // Asked of the thread, not its channel: a private one is not there for whoever is not let in.
+    // Asked of the thread, not its channel: a private one is missing to whoever is not in it.
     auto thread = ctx.messages.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ThreadNotFound);
     const Permission manage = managing(*thread);
     if (thread->createdBy != actorId && !hasPermission(perms, manage)) return r.fail(ErrorCode::Forbidden);
 
-    // Somebody else's only if the moderator outranks whoever started it, as for their messages.
+    // Another's only if the moderator outranks its starter.
     if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) return r.fail(ErrorCode::Forbidden);
 
-    // Renaming one's own is writing for everyone to read: not while timed out or locked out.
+    // Renaming one's own is writing: not while timed out or locked out.
     if (thread->createdBy == actorId && !hasPermission(perms, manage)) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(thread->channelId));
         if (!held.isEmpty()) return r.fail(held);
@@ -200,7 +197,7 @@ void ThreadHandler::handleRename(ClientRequest& r) {
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}});
     ctx.messageController.broadcastThread(*thread, QStringLiteral("renamed"));
 
-    // Somebody else's, renamed by a moderator, is something to account for.
+    // A moderator renaming another's is audited.
     if (thread->createdBy != actorId)
         recordAudit(ctx, actorId, AuditAction::ThreadRename, AuditTarget::Channel, thread->channelId,
                     thread->isPrivate ? QJsonObject{ {"name", ctx.messages.itemName(thread->channelId, false)}, {"private", true} }
@@ -221,17 +218,16 @@ void ThreadHandler::handleDelete(ClientRequest& r) {
     if (!thread || !hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ThreadNotFound);
     if (!hasPermission(perms, managing(*thread))) return r.fail(ErrorCode::Forbidden);
 
-    // A forum post's replies go with the post, not on their own.
+    // A forum post's replies go only with the post.
     const ChannelType type = ctx.channels.channelType(thread->channelId);
     if (type == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
 
-    // Everything in it goes: only if the moderator could delete each of its
-    // messages one by one, so outranks its starter and every author in it.
+    // Only if the moderator outranks its starter and every author in it, as deleting each message would need.
     if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) return r.fail(ErrorCode::Forbidden);
     for (const uint64_t author : ctx.messages.authorsIn(id))
         if (!mayModerateAuthor(ctx, actorId, author)) return r.fail(ErrorCode::Forbidden);
 
-    // A list item's comments may go; the item stays, and its next comment starts a new thread.
+    // A list item stays; its next comment starts a new thread.
     if (type == ChannelType::List) ctx.messageController.detachListThread(id);
     if (type == ChannelType::Calendar) ctx.messageController.detachEventThread(id);
 
@@ -266,8 +262,6 @@ void ThreadHandler::handleFollow(ClientRequest& r) {
     ctx.messageController.broadcastThread(*now, QStringLiteral("updated"), actorId);
 }
 
-
-// --- Locking, archiving, and a forum post ---------------------------------------------
 
 namespace {
     /** @brief Who may do what to a thread: whether it is theirs, and whether they manage threads where it is and outrank its starter. */
@@ -307,21 +301,21 @@ void ThreadHandler::handleMark(ClientRequest& r, bool archive) {
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) return r.fail(ErrorCode::ThreadNotFound);
 
-    // A forum post's replies have the post's own lock; everything else's thread may be locked or archived.
+    // A forum post's replies have the post's own lock.
     if (ctx.channels.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
 
-    // Its starter, for their own, unless a manager put it so; whoever manages threads here, for anyone's they outrank.
+    // A starter may undo their own unless a manager set it; a manager any they outrank.
     const bool isOn = archive ? a.thread->archived : a.thread->locked;
     const bool managers = archive ? a.thread->archivedByManager : a.thread->lockedByManager;
     if (!a.manager && !(a.own && !(isOn && managers))) return r.fail(ErrorCode::Forbidden);
 
-    // Its starter's own is writing for everyone: not while timed out or locked out.
+    // A starter's change is writing: not while timed out or locked out.
     if (!a.manager) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(a.thread->channelId));
         if (!held.isEmpty()) return r.fail(held);
     }
 
-    // A thread that became a forum post stays locked: it says where its words went.
+    // A thread moved to a forum post stays locked: it says where its words went.
     if (!archive && !on && a.thread->movedToPost != 0) return r.fail(ErrorCode::Forbidden);
 
     const bool done = archive ? ctx.messageController.setThreadArchive(id, on, a.manager)
@@ -329,7 +323,7 @@ void ThreadHandler::handleMark(ClientRequest& r, bool archive) {
     if (!done) return r.fail(ErrorCode::ThreadNotFound);
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}});
 
-    // Somebody else's, by a moderator, is something to account for.
+    // A moderator's change to another's is audited.
     if (!a.own)
         recordAudit(ctx, actorId, archive ? (on ? AuditAction::ThreadArchive : AuditAction::ThreadUnarchive) : (on ? AuditAction::ThreadLock : AuditAction::ThreadUnlock),
                     AuditTarget::Channel, a.thread->channelId,
@@ -347,14 +341,14 @@ void ThreadHandler::handleToForum(ClientRequest& r) {
     const uint64_t actorId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // A thread of somebody they outrank, where they manage threads; never a forum post's replies, nor one moved already.
+    // Never a forum post's replies, nor one moved already.
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) return r.fail(ErrorCode::ThreadNotFound);
     if (a.thread->isPrivate) return r.fail(ErrorCode::PrivateThread);
     if (!a.manager || ctx.channels.channelType(a.thread->channelId) == ChannelType::Forum) return r.fail(ErrorCode::Forbidden);
     if (a.thread->movedToPost != 0) return r.fail(ErrorCode::AlreadyMoved);
 
-    // Into a forum they may post in, with tags it offers, as a post of theirs would need.
+    // Into a forum they may post in, with its tags, as their own post would need.
     const quint64 inForum = channelPermissions(ctx, actorId, QString::number(forum));
     if (!ctx.channels.channelExists(forum) || ctx.channels.parentOf(forum) != 0
         || ctx.channels.channelType(forum) != ChannelType::Forum || !hasPermission(inForum, ViewChannel))
@@ -386,7 +380,6 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
     const QJsonObject& obj = r.body;
     const uint64_t id = r.named("threadId");
 
-    // Either leaving it, or who is in it as a whole.
     const bool leave = obj.value("leave").toBool();
     const auto roles = leave ? QVector<quint64>() : idListIn(obj.value("roles"), kMaxPrivateThreadRoles);
     const auto members = leave ? QVector<quint64>() : idListIn(obj.value("members"), kMaxPrivateThreadMembers);
@@ -399,7 +392,7 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
     if (!a.thread) return r.fail(ErrorCode::ThreadNotFound);
     if (!a.thread->isPrivate) return r.fail(ErrorCode::Forbidden);
 
-    // Whoever was put in by name may go; its starter stays.
+    // Someone put in by name may leave; the starter stays.
     if (leave) {
         if (!a.thread->members.contains(actorId)) return r.fail(ErrorCode::Forbidden);
         QVector<quint64> rest = a.thread->members;
@@ -408,7 +401,6 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
         return r.ok({{"status", "success"}, {"threadId", QString::number(id)}});
     }
 
-    // Its starter, or whoever manages private threads there and outranks them.
     if (!a.own && !a.manager) return r.fail(ErrorCode::Forbidden);
     if (!a.manager) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(a.thread->channelId));
@@ -421,7 +413,7 @@ void ThreadHandler::handleAudience(ClientRequest& r) {
     if (!after) return r.fail(ErrorCode::ThreadNotFound);
     r.ok({{"status", "success"}, {"threadId", QString::number(id)}});
 
-    // Somebody else's, changed by a moderator, is something to account for: how many came and went.
+    // A moderator's change is audited with how many came and went.
     if (!a.own) {
         int added = 0, removed = 0;
         for (quint64 m : *members) added += a.thread->members.contains(m) ? 0 : 1;

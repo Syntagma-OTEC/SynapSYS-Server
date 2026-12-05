@@ -23,12 +23,7 @@ namespace synapsys::controller {
 using namespace synapsys::model;
 
 namespace {
-    /**
-     * @brief One import at a time, server-wide.
-     *
-     * Each is checked against the server as it stands, which a second one
-     * running alongside would change underneath it.
-     */
+    /** @brief One import at a time, server-wide: each is checked against the server as it stands, which a second would change. */
     std::mutex importMutex;
 
     /** @brief When the last import went through, in ms since the epoch. */
@@ -87,8 +82,7 @@ namespace {
             seen.insert(folded);
         }
 
-        // A category's name is its own on the server. What replacing removes
-        // steps aside for the new ones, so only adding can collide with it.
+        // Category names are unique; what replacing removes steps aside, so only adding can collide.
         const bool replace = plan.mode == tmpl::Mode::Replace;
         QSet<QString> categoryNames;
         for (tmpl::PlanCategory& category : plan.categories) {
@@ -118,10 +112,7 @@ namespace {
 
     /**
      * @brief The set_permissions operations for one category's or channel's overwrites.
-     *
-     * @param meaningful The bits that mean something where they land: a
-     *        channel's kind ignores some, and an overwrite holding those could
-     *        never be changed or cleared again by hand.
+     * @p meaningful: the bits that mean something there; an overwrite holding others could never be cleared by hand.
      */
     void appendOverwrites(QJsonArray& ops, const QString& ref, bool category, const QVector<tmpl::PlanOverwrite>& overwrites,
                           const QHash<QString, quint64>& roleIds, quint64 meaningful = kChannelPermissions) {
@@ -198,8 +189,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
     std::unique_lock<std::mutex> lock(importMutex, std::try_to_lock);
     if (!lock.owns_lock()) return r.fail(ErrorCode::ImportBusy);
 
-    // Everything that can be refused is, before the first write; what is wrong
-    // with the plan is said before that it came too soon.
+    // Everything refusable is refused before the first write; a bad plan is said before that it came too soon.
     const Structure before = structureOf(ctx);
     const bool replace = plan.mode == tmpl::Mode::Replace;
     if (const auto misfit = check(ctx, plan, before, !replace || !ctx.messages.holdsChannelContent()))
@@ -234,8 +224,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
         r.fail(code);
     };
 
-    // The roles, in their order and above every role there was: nobody below
-    // the owner can touch them until they are given out.
+    // The roles in order above every role there was: nobody below the owner can touch them until they are given out.
     if (!plan.roles.isEmpty()) {
         QVector<RoleDef> defs;
         for (const tmpl::PlanRole& role : std::as_const(plan.roles)) {
@@ -262,8 +251,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
         everyoneChanged = true;
     }
 
-    // A server has one Rules channel. When replacing, the old one holds
-    // nothing, and goes first to make room for the template's.
+    // A server has one Rules channel; when replacing, the old empty one goes first to make room.
     const bool newRules = std::any_of(plan.channels.cbegin(), plan.channels.cend(),
                                       [](const tmpl::PlanChannel& c) { return c.type == ChannelType::Rules; });
     const uint64_t oldRules = ctx.messages.rulesChannel();
@@ -275,8 +263,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
         if (!ctx.messageController.applyChannelBatch(ops, unused, error, &unrecorded)) return fail(ErrorCode::ImportFailed);
     }
 
-    // An old category named like a new one steps aside under a name of its
-    // own until it goes, after the new ones stand; a failure gives it back.
+    // An old category named like a new one takes another name until it goes; a failure gives its name back.
     if (replace) {
         QSet<QString> incoming;
         for (const tmpl::PlanCategory& c : std::as_const(plan.categories)) incoming.insert(c.name);
@@ -290,8 +277,7 @@ void TemplateHandler::handleImport(ClientRequest& r) {
         if (!renameCategories(ctx, aside)) return fail(ErrorCode::ImportFailed);
     }
 
-    // The categories, then the channels in order, each landing at the end of
-    // its category: the order made is the order shown.
+    // Categories, then channels in order, each at the end of its category: the order made is the order shown.
     QJsonArray ops;
     for (const tmpl::PlanCategory& c : std::as_const(plan.categories)) {
         ops.append(QJsonObject{ {"type", "create_category"}, {"client_id", clientId(c.ref)}, {"name", c.name} });

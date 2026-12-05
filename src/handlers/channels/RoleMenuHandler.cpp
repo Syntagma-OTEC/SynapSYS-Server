@@ -59,9 +59,7 @@ namespace {
 
     /**
      * @brief Records a pick or a drop in the log under picks.
-     *
-     * A member toggling a role over and over would write a row each time, for as long as the log is kept. Picks of the
-     * same role by the same member within kFoldPicksMs are one row: it shows the latest action and how many there were.
+     * Picks of one role by one member within kFoldPicksMs fold into one row, so toggling cannot flood the log.
      */
     void notePick(ServerContext& ctx, uint64_t userId, quint64 roleId, bool picked, uint64_t channel) {
         static std::mutex mutex;
@@ -74,8 +72,7 @@ namespace {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const QPair<uint64_t, quint64> key{ userId, roleId };
 
-        // The table is locked for the lookups only, never across a write. Two picks of one pair at the same moment may
-        // write a row each; the same member is one connection at a time, and a double row costs nothing.
+        // Locked for the lookups only, never across a write; two simultaneous picks may each write a row, which costs nothing.
         std::optional<PickFold> last;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -195,7 +192,6 @@ void RoleMenuHandler::handleSave(ClientRequest& r) {
     if (const QString saved = ctx.roleMenus->save(channel, menu); !saved.isEmpty()) return r.fail(saved);
     r.ok({{"status", "success"}, {"channelId", QString::number(channel)}});
 
-    // What changed, by role: added and taken off the page.
     QJsonArray added;
     QJsonArray removed;
     for (quint64 roleId : menu.roleIds())
@@ -228,8 +224,8 @@ void RoleMenuHandler::handlePick(ClientRequest& r) {
     if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
     if (ctx.roles.isTimedOut(r.userId)) return r.fail(ErrorCode::TimedOut);
 
-    // Checked against one generation of the roles, and written only if nothing moved since. Anyone else's role change
-    // moves it, a busy page's picks included, so a refusal for that alone is tried again with everything checked afresh.
+    // Checked against one generation of the roles and written only if nothing moved since; anyone's role change moves
+    // it, so a refusal for that alone is retried with everything checked afresh.
     QVector<quint64> dropped;
     const auto attempt = [&]() -> QString {
         dropped.clear();

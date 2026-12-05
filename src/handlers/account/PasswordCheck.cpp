@@ -22,10 +22,8 @@ bool opens(const QString& stored, const QString& accountId, const QString& crede
     // After Second Apoptosis nothing opens, the old hashes included.
     if (synapsys::auth::keysWiped()) return false;
 
-    // What this costs depends on the request alone, never on the account:
-    // an old credential sent costs one Argon2, against the account's old
-    // hash or, for anything else, a hash of nothing. Otherwise a slow
-    // answer would tell which names exist unconverted, or keep an old code.
+    // The cost depends on the request alone: an old credential costs one Argon2, against the old hash or a hash
+    // of nothing. Otherwise a slow answer would tell which names exist unconverted, or keep an old code.
     bool legacyMatch = false;
     if (isTransportHash(legacy)) {
         static const std::string decoyArgon2 = hashPassword(std::string());
@@ -92,8 +90,7 @@ bool verifyCurrentPassword(ClientRequest& r) {
         return false;
     }
 
-    // An account still on its password from before protocol 53, signed in by a
-    // remembered login: converted here, as a login would have.
+    // An account still on an older-format password, signed in by a remembered login: converted here, as at login.
     if (synapsys::auth::isLegacyHash(current.hashedPassword())) {
         try {
             r.ctx.userDatabase.replaceHashedPassword(static_cast<uint64_t>(current.userId()), current.hashedPassword(),

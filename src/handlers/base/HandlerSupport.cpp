@@ -46,9 +46,7 @@ namespace synapsys::controller {
         // A private thread holds nothing for whoever is not let in: it is not there for them.
         if (!ctx.channels.letsIn(userId, id)) return 0;
 
-        // Nobody sends, pins or moves messages where a channel holds none. A
-        // thread has no permissions of its own: its channel's hold there.
-        // And nobody writes before agreeing to the rules.
+        // No message rights where a channel holds no messages; a thread takes its channel's; no writing before the rules.
         return ctx.channels.gatedByRules(userId,
             model::permissionsIn(ctx.channels.channelType(id),
                                  ctx.roles.channelPermissions(userId, ctx.channels.permissionsFrom(id),
@@ -87,8 +85,7 @@ namespace synapsys::controller {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) == userId) {
-                // The presence chosen is not in a record read from the
-                // database; kept, or an invisible account would show online.
+                // The chosen presence is not in the database record; kept, or an invisible account would show online.
                 const model::Presence presence = c.user.presence();
                 c.user = user;
                 c.user.setPresence(presence);
@@ -109,12 +106,8 @@ namespace synapsys::controller {
 
     namespace {
         /**
-         * Tells each connection why it ends, and ends it once that has left.
-         *
-         * Queued, not waited for: whoever ends them (a moderator's worker,
-         * the console, a reflex) goes on at once. Each connection's queue
-         * shuts its socket once the notice has left, or after kFinalFlushMs,
-         * and takes no more requests meanwhile.
+         * @brief Tells each connection why it ends and shuts it once that left, or after kFinalFlushMs, taking no more
+         * requests meanwhile. Not waited for: the caller (a moderator's worker, the console, a reflex) goes on at once.
          */
         void endChannels(const std::vector<std::shared_ptr<model::ClientChannel>>& targets, const QString& reasonCode,
                          QJsonObject notice = {}) {
@@ -132,17 +125,15 @@ namespace synapsys::controller {
         }
 
         /**
-         * Ends every session @p ends picks out, telling each why. Collected
-         * under the lock, told and shut outside it: sendSecure blocks on a
-         * blocking socket, and the accept thread needs this mutex.
+         * @brief Ends every session @p ends picks, telling each why. Collected under the lock, told and shut outside it:
+         * sendSecure blocks on a blocking socket, and the accept thread needs this mutex.
          */
         template <typename Pick>
         int endSessions(ServerContext& ctx, const QString& reasonCode, Pick ends) {
             std::vector<std::shared_ptr<model::ClientChannel>> targets;
             {
                 std::lock_guard<std::mutex> lock(ctx.state.mutex);
-                // Before anything else, so a login checking its password right
-                // now finds out when it comes to register.
+                // First, so a login checking its password right now finds out when it registers.
                 ++revocations;
 
                 ctx.state.eraseClientsIf([&](const model::Client& c) {
@@ -169,9 +160,8 @@ namespace synapsys::controller {
                 if (c.socket == exceptSocket) keptChain = c.resumeChain;
         }
 
-        // The account's chains end before the revocation is counted. A resume
-        // that checked its token before this finds its chain gone when it
-        // comes to register; one that registered before it is ended below.
+        // Chains end before the revocation counts: a resume past its token check finds the chain gone on registering,
+        // and one already registered is ended below.
         ctx.userDatabase.endResumeChains(userId, keptChain);
 
         return endSessions(ctx, reasonCode, [userId, exceptSocket, &keepHash](const model::Client& c) {
@@ -244,7 +234,7 @@ namespace synapsys::controller {
         QStringList chains;
         {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            // As every ending of sessions: a login checking its account right now finds out when it comes to register.
+            // As in endSessions(): a login under way finds out when it registers.
             ++revocations;
 
             ctx.state.eraseClientsIf([&](const model::Client& c) {
@@ -292,15 +282,12 @@ namespace synapsys::controller {
 
     bool isAcceptableChatContent(const QString& content, int maxLength) {
         if (content.isEmpty() || content.size() > maxLength) return false;
-        // Code points, not UTF-16 units: one astral character is two units but
-        // still one code point to the transform.
+        // Code points, not UTF-16 units: an astral character is two units but one code point to the transform.
         return content.toUcs4().size() >= 2;
     }
 
-    // Author names are resolved at read time, from user_id, in one batched
-    // lookup rather than one per message; the role shown is the top one they
-    // hold now, from memory. Cards carry their state as it is now, with what
-    // the viewer answered on them, again in one lookup; forum posts theirs.
+    // Author names, card states with the viewer's answers, and forum states each come from one batched lookup,
+    // not one per message; the top role comes from memory.
     QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer) {
         QSet<uint64_t> authorIds;
         std::vector<uint64_t> cardIds, forumIds, postIds;
@@ -330,8 +317,7 @@ namespace synapsys::controller {
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
 
-        // Replies in a question and answer forum's posts: their votes, and whether the viewer gave one.
-        // Whether a thread is one is asked once for each.
+        // Replies in a question and answer forum: their votes and the viewer's, asked once per thread.
         QHash<uint64_t, bool> answering;
         std::vector<uint64_t> answerIds;
         for (const auto& msg : messages) {
@@ -425,19 +411,14 @@ namespace synapsys::controller {
         if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return QStringLiteral("FORBIDDEN");
         if (role->isEveryone()) return QStringLiteral("BUILTIN");
 
-        // Handing a role on is handing its permissions on: only ones the
-        // actor holds, however low the role sits.
+        // Handing a role on hands its permissions on: only ones the actor holds, however low the role sits.
         if (giving && !canGrant(actorPerms, role->permissions)) return QStringLiteral("CANNOT_GRANT");
 
-        // And what its overwrites allow in channels and categories, or,
-        // taken away, what they deny: each bounded by what the actor
-        // holds where it lands, as an overwrite set by hand would be.
-        // One's own roles included: dropping a role that keeps one out
-        // of a channel is letting oneself in.
+        // Its overwrites too, each bounded where it lands. One's own roles included: dropping a role that keeps
+        // one out of a channel is letting oneself in.
         if (!mayApplyOverwritesOf(ctx, actorId, roleId, giving)) return QStringLiteral("CANNOT_GRANT");
 
-        // A role a lock leaves its channel open to lets in whoever is given it: only for one who could
-        // lift that lock by hand, or who is not kept out by it themselves.
+        // A role a lock exempts lets in whoever gets it: only for one who could lift the lock or is not kept out by it.
         if (giving) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             for (uint64_t channel : ctx.channels.allChannels()) {
@@ -456,7 +437,7 @@ namespace synapsys::controller {
         if (authorId == actorId) return true;
         if (authorId == 0 || authorId == static_cast<uint64_t>(model::User::kDeletedUserId)) return true;
 
-        // A reflex's post is answered for by nobody below anyone: whoever may moderate messages may moderate it.
+        // A reflex's post outranks nobody: whoever may moderate messages may moderate it.
         if (authorId == model::Message::kReflexAuthorId) return true;
         return ctx.roles.canTarget(actorId, authorId);
     }
@@ -473,8 +454,7 @@ namespace synapsys::controller {
             ? othersThreadsOf(ctx, messageId, channel, author)
             : ctx.messageController.threadsGoingWith(messageId.toULongLong(), channel);
 
-        // What is protected is what others wrote: whoever only opened a thread
-        // and wrote nothing in it has nothing in it to lose.
+        // What others wrote is protected: whoever only opened a thread has nothing in it to lose.
         allowed = true;
         for (const model::Thread& t : threads) {
             for (const uint64_t writer : ctx.messages.authorsIn(t.id))
@@ -493,7 +473,7 @@ namespace synapsys::controller {
         return std::nullopt;
     }
 
-    // --- Time-outs, locks, slow mode and the invite pause ---
+    // --- Time-outs, locks and slow mode ---
 
     QString timeoutRefusal(ServerContext& ctx, uint64_t userId) {
         return ctx.roles.isTimedOut(userId) && !ctx.roles.isOwner(userId)
@@ -524,7 +504,6 @@ namespace synapsys::controller {
         if (!thread || (!thread->archived && !thread->locked)) return nullptr;
         if (thread->archived) return "THREAD_ARCHIVED";
 
-        // Locked: only whoever manages threads of its kind, as a private one's own permission says.
         const model::Permission manage = thread->isPrivate ? model::ManagePrivateThreads : model::ManagePublicThreads;
         return model::hasPermission(perms, manage) ? nullptr : "THREAD_LOCKED";
     }

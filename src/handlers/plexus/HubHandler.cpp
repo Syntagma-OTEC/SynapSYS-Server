@@ -33,7 +33,7 @@ namespace {
         return isFp(fp) ? std::optional<QString>(fp) : std::nullopt;
     }
 
-    /** @brief Every answer names the request by @p naming, as it was sent: echoed on its refusals. @return @p naming. */
+    /** @brief Echoes @p naming, as sent, on every refusal. @return @p naming. */
     QJsonObject echoAll(ClientRequest& r, const QJsonObject& naming) {
         for (auto it = naming.constBegin(); it != naming.constEnd(); ++it) r.echo(it.key().toLatin1().constData(), it.value());
         return naming;
@@ -75,7 +75,7 @@ services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, quint32 magic
         const auto it = ctx.state.channels.find(socket);
         if (it != ctx.state.channels.end()) weak = it->second;
     }
-    // Answered on the connection that asked, if it is still the same one; a closed one is not answered.
+    // Answered on the asking connection if still the same one; a closed one gets nothing.
     return [weak, magic](quint8 status, const QJsonObject& payload) {
         const auto channel = weak.lock();
         if (channel && channel->usable()) channel->layer->sendSecure(channel->socket(), magic, status, payload);
@@ -88,7 +88,7 @@ void HubHandler::handle(ClientRequest& r) {
 
     const QJsonObject& o = r.body;
 
-    // A hub that left the host the frame names (protocol 68): MOVED, with where it lives now, whatever was asked.
+    // A hub that left the named host: MOVED, with where it lives now, whatever was asked.
     if (r.magic != MAGIC_HUB_LIST && o.contains(QLatin1String("hub")) && o.contains(QLatin1String("hostFp")) && r.magic != MAGIC_HUB_ADMIN_MOVE_ANSWER) {
         const auto hostFp = hostFpIn(o);
         const QString hub = o.value(QLatin1String("hub")).toString();
@@ -127,8 +127,6 @@ void HubHandler::handle(ClientRequest& r) {
         default:                admin(r); break;
     }
 }
-
-// --- Members ----------------------------------------------------------------------------------------------
 
 void HubHandler::list(ClientRequest& r) {
     if (!within(r, ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(r.userId))) return;
@@ -173,7 +171,7 @@ void HubHandler::history(ClientRequest& r) {
         beforeOk = b.has_value();
         before = b.value_or(0);
     }
-    // A thread's replies (protocol 65): its root post.
+    // A thread's replies, by its root post.
     const QJsonValue threadValue = o.value(QLatin1String("thread"));
     const bool threadGiven = !threadValue.isUndefined() && !threadValue.isNull();
     const QString thread = threadGiven ? threadValue.toString() : QString();
@@ -235,7 +233,7 @@ void HubHandler::roles(ClientRequest& r) {
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
     echoAll(r, { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} });
-    // Protocol 69: the bans page from bansOffset (none: the first).
+    // The bans page from bansOffset (none: the first).
     const auto bansOffset = o.contains(QLatin1String("bansOffset")) ? countIn(o.value(QLatin1String("bansOffset")), kMaxBans) : std::optional<int>(0);
     if (!hostFp || !isId(hub) || !bansOffset) return r.fail(ErrorCode::InvalidFormat);
     if (!within(r, ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(r.userId))) return;
@@ -256,8 +254,6 @@ void HubHandler::search(ClientRequest& r) {
     ctx.plexusHubs->search(r.userId, *hostFp, hub, *query, replyOn(r.socket, r.response));
 }
 
-// --- Calls (protocol 67) ------------------------------------------------------------------------------------
-
 void HubHandler::call(ClientRequest& r) {
     const QJsonObject& o = r.body;
     const auto hostFp = hostFpIn(o);
@@ -276,7 +272,7 @@ void HubHandler::call(ClientRequest& r) {
         case MAGIC_HUB_CALL_TICKET: {
             const QJsonValue voice = o.value(QLatin1String("voice"));
             if (!voice.isUndefined() && !voice.isNull() && !voice.isBool()) return r.fail(ErrorCode::InvalidFormat);
-            // LiveKit knows each device as itself, and a tunnel is its device's alone.
+            // The media server knows each device as itself, and a tunnel is its device's alone.
             if (!linked) return r.fail(ErrorCode::DeviceNotLinked);
             if (!within(r, ctx.services.limiters[app::Limit::Chat], QStringLiteral("hubcall:%1").arg(r.userId))) return;
             calls.ticket(r.userId, r.client.deviceId, *hostFp, hub, channel, voice.toBool(true), replyOn(r.socket, r.response));
@@ -344,7 +340,7 @@ void HubHandler::op(ClientRequest& r) {
     if (!act) return r.fail(why);
     if (!within(r, ctx.services.limiters[app::Limit::Chat], QStringLiteral("hub:%1").arg(r.userId))) return;
 
-    // The owner moves a hub hosted here (protocol 68): the target is asked first, the answer comes when it has said.
+    // Moving a hub hosted here: the target is asked first; the answer comes once it has.
     if (act->op == QLatin1String("move") && hostFp->isEmpty()) {
         const auto reply = replyOn(r.socket, r.response);
         ctx.plexusHubs->ownerMove(r.userId, hub, *act, [reply, naming](const QString& error, const QStringList& unlinked) {
@@ -394,14 +390,12 @@ void HubHandler::avatar(ClientRequest& r) {
     ctx.plexusHubs->avatar(r.userId, *hostFp, hub, fp, *memberId, hash, replyOn(r.socket, r.response));
 }
 
-// --- The operator -------------------------------------------------------------------------------------------
-
 void HubHandler::admin(ClientRequest& r) {
     const QJsonObject& o = r.body;
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
 
-    // What the answer names, so the page knows which of its buttons to give back.
+    // Named in the answer, so the page knows which button to give back.
     QJsonObject naming;
     switch (r.magic) {
         case MAGIC_HUB_INVITE:        naming = { {"hub", hub.left(32)}, {"alias", o.value(QLatin1String("alias")).toString().left(64)} }; break;
@@ -484,7 +478,7 @@ void HubHandler::admin(ClientRequest& r) {
             const bool positionOk = position.isUndefined() || position.isNull() || countIn(position, 10000).has_value();
             const bool settings = op == QLatin1String("settings");
             const bool needsChannel = op == QLatin1String("rename") || op == QLatin1String("remove") || op == QLatin1String("move") || settings;
-            // A streaming channel's streams at once (protocol 67): 1 to 16, the operator's setting alone.
+            // A streaming channel's streams at once: 1 to 16, the operator's setting alone.
             const auto maxStreams = countIn(o.value(QLatin1String("maxStreams")), kMaxStreamsCeiling);
             if (!isId(hub) || (needsChannel && !isId(channel)) || (!name.isUndefined() && !name.isString())
                 || (!type.isUndefined() && !type.isString()) || !positionOk || (settings && (!maxStreams || *maxStreams < 1))) {
@@ -498,7 +492,7 @@ void HubHandler::admin(ClientRequest& r) {
             break;
         }
         case MAGIC_HUB_ADMIN_ROLE: {
-            // role | kick | ban | unban of a member of a hub hosted here, the operator's final say (E2).
+            // role | kick | ban | unban of a member of a hub hosted here: the operator's final say.
             const QString fp = o.value(QLatin1String("fp")).toString().toLower();
             const auto member = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
             const QString op = o.value(QLatin1String("op")).toString();
@@ -514,7 +508,7 @@ void HubHandler::admin(ClientRequest& r) {
             break;
         }
         case MAGIC_HUB_ADMIN_MOVE: {
-            // Move a hub hosted here to a linked server (protocol 68), or call the move off; the target is asked first.
+            // Move a hub hosted here to a linked server, or call it off; the target is asked first.
             const QJsonValue cancel = o.value(QLatin1String("cancel"));
             if (!isId(hub) || (!cancel.isUndefined() && !cancel.isBool())) {
                 error = text(ErrorCode::InvalidFormat);
@@ -575,8 +569,6 @@ void HubHandler::handleTestMove(ClientRequest& r) {
     ctx.plexusHubs->setTestMove(static_cast<qint64>(seconds) * 1000, hold.toBool());
     r.ok({ {"status", "success"}, {"stallSeconds", seconds}, {"holdPull", hold.toBool()} });
 }
-
-// --- Wiring ---------------------------------------------------------------------------------------------------
 
 services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx) {
     services::PlexusHubs::Host host;

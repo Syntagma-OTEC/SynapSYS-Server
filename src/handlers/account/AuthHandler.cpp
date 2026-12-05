@@ -29,31 +29,23 @@
 namespace synapsys::controller {
 
 namespace {
-    // The users table compares names case-insensitively, so "Alice" and
-    // "alice" are one account. The limiter has to see them as one key too,
-    // or every spelling of a name gets a budget of its own.
+    // Names compare case-insensitively in the users table; the limiter folds case too, or each spelling gets its own budget.
     QString limiterKeyFor(const QString& username) {
         return username.trimmed().toLower();
     }
 
     /**
      * @brief The login lockout's key: a name, as guessed at from one address.
-     *
-     * Per address, so a stranger guessing at a name locks out only themselves
-     * and never the name's holder; the name over every address only slows
-     * turns strangers away for a while (app::Limit::LoginName).
+     * Per address, so a stranger locks out only themselves, never the name's holder; the name over every
+     * address only turns strangers away for a while (app::Limit::LoginName).
      */
     QString lockoutKeyFor(const QString& name, const QString& address) {
         return address + QLatin1Char('|') + name;
     }
 
-    /**
-     * @brief What an account's profile becomes when its Apoptosis Code erases it.
-     * @param slot The code that was typed, as read for the login.
-     * @param keepChain The resume chain of the sign-in doing the erasing.
-     */
+    /** @brief What an account's profile becomes when its Apoptosis Code erases it; @p keepChain: the erasing sign-in's resume chain. */
     UserDatabase::ErasedProfile erasedProfileFor(const UserDatabase::ApoptosisSlot& slot, const QString& keepChain) {
-        // No picture: the client makes one of the initial, as for anyone without one.
+        // No picture: the client draws the initial, as for anyone without one.
         UserDatabase::ErasedProfile profile;
         profile.extraHash = slot.hash;
         profile.own = slot.own;
@@ -65,11 +57,7 @@ namespace {
         profile.wipeMark = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(raw), sizeof(raw)).toHex());
         return profile;
     }
-    /**
-     * @brief Whether @p cookie is a known device of the account named @p username, under its present password.
-     *
-     * The database is asked only for a cookie that carries this server's MAC.
-     */
+    /** @brief Whether @p cookie is a known device of @p username under its present password; only a cookie with this server's MAC reaches the database. */
     bool isKnownDevice(ServerContext& ctx, const QString& cookie, const QString& username) {
         const auto known = synapsys::auth::readKnownDevice(cookie);
         if (!known) return false;
@@ -84,10 +72,8 @@ namespace {
     }
 
     /**
-     * @brief How many password logins from devices not known to their account came in lately.
-     *
-     * Over the last ten seconds, server-wide. Above LOGIN_POW_THRESHOLD (100 by
-     * default, 0 for never) such logins carry a proof of work, harder the more
+     * @brief Counts password logins from devices unknown to their account, over ten seconds, server-wide.
+     * Above LOGIN_POW_THRESHOLD (100 by default, 0 for never) they carry a proof of work, harder the more
      * there are, so a crowd of strangers pays for the logins it crowds.
      */
     class StrangerLogins {
@@ -132,11 +118,7 @@ namespace {
     /** @brief Longer than any account's name: the policy allows 32, an account id is 32. */
     constexpr int kMaxLoginNameLength = 64;
 
-    /**
-     * @brief Most sessions one account may have at once, from MAX_SESSIONS_PER_ACCOUNT (5 by default).
-     *
-     * Never fewer than its devices may be: each linked device keeps a session open.
-     */
+    /** @brief Most sessions per account, MAX_SESSIONS_PER_ACCOUNT (5 by default); never fewer than its devices, as each keeps one open. */
     int maxSessionsPerAccount() {
         static const int cap = std::max(std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50), maxDevices());
         return cap;
@@ -185,9 +167,7 @@ void AuthHandler::handleLoginSalt(ClientRequest& r) {
 
     QJsonObject answer{ {"salt", ctx.userDatabase.loginSaltFor(username)} };
 
-    // While strangers crowd the logins, the next one on this connection carries
-    // a proof of work. A known device of the account named is spared, as its
-    // login is (see handleLogin()).
+    // While strangers crowd the logins, the next one here carries a proof of work; a known device is spared, as at login.
     r.client.powChallenge.clear();
     r.client.powBits = 0;
     const int bits = isKnownDevice(ctx, r.body.value("device").toString(), username) ? 0 : StrangerLogins::powBits();
@@ -207,12 +187,10 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
     const QJsonObject& obj = r.body;
     QString username = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
-    // The credential from before protocol 53, beside it while the account may still hold a hash of that one.
+    // The older-format credential, sent while the account may still hold a hash of it.
     const QString legacyHash = obj["legacy"].toString().trimmed();
-    // Whether the device wants to log back in later without the password.
     const bool wantsResume = obj["resume"].toBool(false);
-    // The Apoptosis Code a new account chose before it first signed in, set
-    // if the account has none yet; see setFirstApoptosisCode().
+    // A code a new account chose before its first sign-in, set if it has none; see setFirstApoptosisCode().
     const QString firstCode = obj["apoptosis"].toString().trimmed();
     const bool firstCodeOwn = obj["apoptosisOwn"].toBool(false);
 
@@ -221,9 +199,8 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         return false;
     }
 
-    // A name longer than any account's, or a password that is not a hash,
-    // belongs to nobody, and neither is worth a lookup or a limiter entry.
-    // Refused as credentials, so the answer says nothing more than that.
+    // Too long a name or a password that is not a hash belongs to nobody: no lookup, no limiter entry,
+    // and refused as credentials so the answer says nothing more.
     if (username.size() > kMaxLoginNameLength || !isTransportHash(passwordHash)) {
         r.fail(ErrorCode::Credentials);
         return false;
@@ -232,18 +209,13 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
     const QString nameKey = limiterKeyFor(username);
     const synapsys::net::NetworkKeys network = synapsys::net::networkKeysFor(r.peerIp);
 
-    // A device this account logged in on before, by the cookie it was handed
-    // then: it skips the budgets strangers share and any proof of work, so a
-    // crowd of them never locks a member out. Only a cookie of this server's,
-    // for the account named, makes a known device; the lookup is spent only
-    // on a cookie that is that.
-    // A changed, revoked or recovered password makes every cookie handed out before useless.
+    // A device the account logged in on before, by its cookie, skips the budgets strangers share and any proof of
+    // work, so a crowd never locks a member out. Only this server's cookie for that account counts, and a changed,
+    // revoked or recovered password voids every older cookie.
     const bool knownDevice = isKnownDevice(ctx, obj["device"].toString(), username);
 
-    // The proof of work this connection was asked for, spent either way: each
-    // guess needs a fresh one. Asked for now and never fetched, it is still
-    // owed: a login sent without asking for the salt first does not skip it.
-    // POW_REQUIRED sends the client back for the salt, which carries one.
+    // The proof of work asked for is spent either way, so each guess needs a fresh one. Skipping the salt does not
+    // skip it: POW_REQUIRED sends the client back for the salt, which carries one.
     const QByteArray challenge = r.client.powChallenge;
     const int powBits = r.client.powBits;
     r.client.powChallenge.clear();
@@ -252,8 +224,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         const QByteArray nonce = QByteArray::fromBase64(obj["pow"].toString().toLatin1());
         if (powBits == 0 || nonce.size() != synapsys::auth::kPowNonceBytes
             || synapsys::auth::powZeroBits(challenge, nonce) < powBits) {
-            // Not counted as a login: refused before anything was checked, it costs
-            // nothing, and counting it would let junk keep the work at its hardest.
+            // Not counted as a login: it cost nothing, and counting it would let junk keep the work at its hardest.
             r.fail(ErrorCode::PowRequired);
             return false;
         }
@@ -280,24 +251,16 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
     // The account's known devices share one budget of their own, wherever they are.
     const QString limiterKey = lockoutKeyFor(nameKey, knownDevice ? QStringLiteral("known-devices") : network.host);
 
-    // By name only. Naming the account by id as well would let the limiter's
-    // key, the name, be varied freely while the guesses all land on one account.
-    //
-    // A name guessed at from many addresses: further tries from devices it
-    // does not know are turned away for a while, at once. Waiting instead would
-    // hold a login worker per try, and a crowd holding them all keeps everyone
-    // out, the account's own devices included. Those, and remembered logins,
-    // still get in: the account's holder is not locked out.
+    // By name only: keyed by id too, the name could be varied while the guesses all land on one account.
+    // A name guessed at from many addresses turns unknown devices away for a while, at once. Waiting would hold a
+    // login worker per try, and a crowd holding them all keeps everyone out; known devices still get in.
     if (!knownDevice && !ctx.services.limiters[app::Limit::LoginName].isAllowed(nameKey)) {
         r.fail(ErrorCode::TooManyAttempts, {{"retryAfterSeconds", ctx.services.limiters[app::Limit::LoginName].secondsUntilUnlocked(nameKey)}});
         return false;
     }
-    //
-    // One answer for an unknown name and a wrong password, and one cost: an
-    // unknown name is checked against a hash of nothing, so the time taken
-    // does not say which of the two it was either.
-    // What has been revoked so far; compared again when the connection
-    // becomes the account, below.
+    // An unknown name and a wrong password get one answer at one cost: an unknown name is checked against
+    // a hash of nothing, so the time does not tell them apart.
+    // What has been revoked so far, compared again when the connection becomes the account.
     uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
@@ -309,8 +272,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
     Proof proof;
     proof.password = true;
     {
-        // Asking the limiter, checking the password and telling the limiter
-        // happen as one step per account.
+        // Asking the limiter, checking the password and telling the limiter are one step per account.
         const OneCheckAtATime oneAtATime(nameKey);
         if (!oneAtATime.held()) {
             r.fail(ErrorCode::ServerBusy);
@@ -322,8 +284,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
             return false;
         }
 
-        // Without the avatar and the rest: what is read, and so the time it
-        // takes, must not depend on what the account keeps.
+        // Without the avatar and the rest, so the time taken does not depend on what the account keeps.
         storedUser = ctx.userDatabase.getUserForLogin(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
         const QString accountId = known ? storedUser.accountId() : QString();
@@ -335,13 +296,9 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         else ctx.userDatabase.apoptosisOf(0);
         const bool hasCode = known && slot.kind != UserDatabase::ApoptosisSlot::Kind::None;
 
-        // Waiting too long for a turn at the hash counts against the address
-        // as a failure would: otherwise it is a way to hold a worker for free.
-        //
-        // Armed, every login checks two hashes in the same order, the
-        // password's and then the code's, or a hash of nothing for an
-        // account without one: what the time taken shows is the same for
-        // every account, whichever of the two matched or neither.
+        // Too long a wait for the hash counts against the address, or it would hold a worker for free.
+        // Armed, every login checks two hashes in the same order, the password's then the code's (or a hash of
+        // nothing), so the time taken is the same for every account, whichever matched.
         bool valid = false;
         bool codeMatched = false;
         try {
@@ -364,9 +321,8 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
             proof.viaCode = true;
             proof.erased  = slot.kind == UserDatabase::ApoptosisSlot::Kind::Code;
 
-            // A code from before protocol 53, right once more: kept from now on as
-            // the keyed verifier of the new credential, in the slot or, when it
-            // erases, in what the erase leaves (erasedProfileFor() takes slot.hash).
+            // An older-format code, right once more, is kept as the keyed verifier of the new credential,
+            // in the slot or in what the erase leaves (erasedProfileFor() takes slot.hash).
             if (synapsys::auth::isLegacyHash(slot.hash)) {
                 try {
                     const QString keyed = synapsys::auth::keyedVerifier(accountId, passwordHash);
@@ -390,10 +346,8 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
             return false;
         }
 
-        // A password from before protocol 53, right once more: what is kept of
-        // it is replaced by the keyed verifier of the new credential. Only if
-        // nothing changed it meanwhile; not converted, it is checked the old
-        // way again next time.
+        // An older-format password, right once more, becomes the keyed verifier unless something changed it
+        // meanwhile; not converted, it is checked the old way next time.
         if (!proof.viaCode && synapsys::auth::isLegacyHash(storedUser.hashedPassword())) {
             try {
                 ctx.userDatabase.replaceHashedPassword(static_cast<uint64_t>(storedUser.userId()), storedUser.hashedPassword(),
@@ -403,27 +357,23 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
             }
         }
 
-        // The account's own budget is cleared by its holder logging in; the
-        // address's is not. An address that guesses at other accounts between
-        // its own logins would otherwise never run out of guesses.
+        // A login clears the account's budget, not the address's, or an address guessing at other accounts
+        // between its own logins never runs out.
         ctx.services.limiters[app::Limit::Login].recordSuccess(limiterKey);
         ctx.services.limiters[app::Limit::LoginName].recordSuccess(nameKey);
     }
 
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
 
-    // The password held, the whole account is read, for the session.
     storedUser = ctx.userDatabase.getUser(userId);
     if (storedUser.userId() == 0) {
         r.fail(ErrorCode::ServerBusy);
         return false;
     }
 
-    // The code ends the account's other sessions first, before anything else
-    // is asked: the other sessions it ends do not count against this one, and
-    // a refusal for too many sessions would otherwise tell that the account
-    // is not empty. Every one goes as a revoked one would, so nothing is
-    // written as the account while it is erased. This one stays.
+    // The code ends the other sessions first: they do not count against this one, and a too-many-sessions refusal
+    // would tell that the account is not empty. Each goes as revoked, so nothing is written as the account while
+    // it is erased. This one stays.
     if (proof.erased) {
         disconnectUserSessions(ctx, userId, QStringLiteral("SESSION_REVOKED"), r.socket);
 
@@ -438,9 +388,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         return false;
     }
 
-    // A new account's first code, chosen before it could sign in. Only with
-    // the password, and only into an empty slot: any other change of code
-    // goes through MAGIC_APOPTOSIS_SET.
+    // A new account's first code: only with the password and into an empty slot; any other change goes through MAGIC_APOPTOSIS_SET.
     if (!proof.viaCode && slot.kind == UserDatabase::ApoptosisSlot::Kind::None && isTransportHash(firstCode)
         && firstCode != passwordHash) {
         try {
@@ -453,19 +401,15 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         }
     }
 
-    // A device that asks is handed the first of a chain of resume tokens, to
-    // log back in with instead of its password. None if resuming is off.
+    // A device that asks gets the first of a chain of resume tokens; none if resuming is off.
     Resuming resuming;
     if (wantsResume) {
         resuming.token   = ctx.userDatabase.startResumeChain(userId, resuming.chain, proof.viaCode);
         resuming.started = !resuming.chain.isEmpty();
     }
 
-    // The erase is answered before it is done: what the account is to look
-    // like after it is known already (a new account's profile, the code as an
-    // extra sign-in under the mark chosen here), and the answer is made from
-    // that. The erase runs once the answer has gone, so an erase that takes
-    // seconds is not seconds a login takes.
+    // The erase is answered before it is done, from what the account will look like after it; it runs once the
+    // answer has gone, so a slow erase does not slow the login.
     if (proof.erased) {
         const UserDatabase::ErasedProfile profile = erasedProfileFor(slot, resuming.chain);
 
@@ -495,9 +439,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
 bool AuthHandler::handleResume(ClientRequest& r) {
     if (!freshConnection(r)) return false;
 
-    // The address's budget is the one a wrong password spends. A token cannot
-    // be guessed, but one that is refused still costs, so trying is no cheaper
-    // here than at the password.
+    // The budget a wrong password spends: a token cannot be guessed, but a refused one still costs, so trying is no cheaper here.
     const synapsys::net::NetworkKeys network = synapsys::net::networkKeysFor(r.peerIp);
     if (!withinAddressBudget(r, network)) return false;
 
@@ -520,8 +462,7 @@ bool AuthHandler::handleResume(ClientRequest& r) {
 
     const UserDatabase::Resumption resumption = ctx.userDatabase.resume(token);
 
-    // An old token used again: the chain is ended, and so is every session it
-    // opened, as one of them may be someone else's.
+    // An old token used again ends the chain and every session it opened, as one may be someone else's.
     if (resumption.outcome == UserDatabase::Resumption::Outcome::Replayed) {
         qWarning() << "A resume token of account" << resumption.userId
                    << "was used again; its chain and the sessions it opened are ended";
@@ -544,8 +485,7 @@ bool AuthHandler::handleResume(ClientRequest& r) {
         return refuse();
     }
 
-    // The chain stands and its next token is not handed out: the device
-    // logs back in later with the one it has.
+    // The chain stands and its next token is not handed out: the device retries later with the one it has.
     if (sessionsOf(userId) >= maxSessionsPerAccount()) {
         r.fail(ErrorCode::TooManySessions);
         return false;
@@ -566,17 +506,15 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
 
     decorateWithRoles(ctx, storedUser);
-    // Read before the connection counts as the account's, so an invisible
-    // one is never in a roster as online, not even for an instant.
-    // An erased account is Online, as a new one: what it chose is gone.
+    // Read before the connection counts, so an invisible account is never in a roster as online, even for an instant.
+    // An erased account is Online, as a new one.
     const model::Presence chosen = ctx.userDatabase.presenceOf(userId);
     storedUser.setPresence(proof.slotAfter ? model::Presence::Online : chosen);
 
     QJsonObject payload;
     payload["status"] = "success";
     payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
-    // What the client derives this account's credential with, for the
-    // password checks a session makes: a remembered login never asked.
+    // The salt for the password checks a session makes; a remembered login never asked for it.
     payload["loginSalt"] = storedUser.loginSalt();
     // What the account chose, which only its own sessions are told.
     payload["presence"] = model::presenceName(storedUser.presence());
@@ -585,12 +523,11 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["plexusProfile"] = ctx.userDatabase.plexusProfileShared(userId) ? QStringLiteral("everyone") : QStringLiteral("nobody");
     // How this server takes part in DM calls across links: hosting them, relaying its members into others'.
     payload["calls"] = ctx.plexusCalls ? ctx.plexusCalls->ownCallsJson() : QJsonObject{ {"host", false}, {"relay", false} };
-    // What this account may do, and every role there is; the tree carries
-    // what it may do in each channel it is allowed to see.
+    // What this account may do; the tree carries it per channel it may see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));
     payload["roles"]       = ctx.roles.rolesJson();
     payload["channels"]    = ctx.channels.structureFor(userId);
-    // Whether the GIF picker can search, so it only credits KLIPY where KLIPY is there.
+    // Whether the GIF picker can search, so it only credits the provider where there is one.
     payload["gifSearch"] = ctx.services.gifs.enabled();
     // The largest file this server takes, so a client can say so before uploading.
     payload["attachmentMaxBytes"] = maxAttachmentFileBytes();
@@ -600,13 +537,11 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     QJsonArray expressions;
     for (const auto& e : ctx.userDatabase.expressions()) expressions.append(e.toJson());
     payload["expressions"] = expressions;
-    // The message of the day, shown under the server's name.
-    // The profile as it is now; the animated picture only by its hash, fetched by those who show it.
+    // The message of the day; the animated picture only by its hash, fetched by those who show it.
     const auto profile = ctx.services.profile.current();
     payload["motd"] = profile->motd;
     payload["serverPicture"] = QJsonObject{ {"animated", profile->animatedHash} };
-    // Whom this account blocked, before any history arrives that would show them.
-    // People on linked servers come after, with the server they are on.
+    // Whom this account blocked, before any history that would show them; linked servers' people after, with their server.
     {
         QJsonArray blocks = proof.slotAfter ? QJsonArray() : ctx.services.blocks.json(userId);
         if (!proof.slotAfter && ctx.plexusDm)
@@ -626,34 +561,27 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         };
     }
 
-    // An account with no way back in, such as one just recovered: the client
-    // makes a new seed phrase and backup codes and shows them.
+    // An account with no way back in, such as one just recovered: the client makes and shows a new seed phrase and codes.
     if (!ctx.userDatabase.hasRecoveryKey(userId)) payload["recoveryUnset"] = true;
 
-    // The account's Apoptosis Code as this session may know it, and whether
-    // this device is to erase its own copy: just now, or because its account
-    // was erased since it last saw the mark. Every field is in every answer,
-    // the same size, however the login was proved.
+    // The code as this session may know it, and whether this device erases its own copy (now, or the mark changed).
+    // Every field is in every answer at the same size, however the login was proved.
     const UserDatabase::ApoptosisSlot slot = proof.slotAfter ? *proof.slotAfter : ctx.userDatabase.apoptosisOf(userId);
     payload["apoptosis"]  = apoptosisJson(slot, proof.viaCode);
     payload["localPurge"] = proof.erased ? 1 : 0;
     payload["wipeMark"]   = slot.wipeMark.isEmpty() ? QString(32, QLatin1Char('0')) : slot.wipeMark;
-    // Whether the account was erased by its code, which then signs in as the
-    // password does: a device's vault is under whichever was typed last, and
-    // one that does not open holds nothing worth keeping. Told to every
-    // session alike, for the client's files; it is never shown.
+    // Whether the code erased the account and now signs in as the password does: a device's vault is under whichever
+    // was typed last, and one that does not open holds nothing worth keeping. Told to every session alike, for the client's files; never shown.
     payload["erased"]     = slot.kind == UserDatabase::ApoptosisSlot::Kind::Extra ? 1 : 0;
 
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
 
-    // What this connection's MAGIC_DEVICE_HELLO is to sign with the device's
-    // own key: fresh per connection, so a hello is good on this one only.
+    // What this connection's MAGIC_DEVICE_HELLO signs: fresh per connection, so a hello is good on this one only.
     payload["deviceNonce"] = issueDeviceNonce(r.client);
 
-    // Whether the account still keeps something from before protocol 53, its
-    // password or its code: until it does not, the device sends the old
-    // credential beside the new one. Told only to the account's own session.
+    // Whether the account still keeps an older-format password or code; until not, the device also sends the old
+    // credential. Told only to the account's own session.
     payload["legacyCredential"] = synapsys::auth::isLegacyHash(storedUser.hashedPassword())
                                || synapsys::auth::isLegacyHash(slot.hash);
 
@@ -665,10 +593,8 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
 
     r.ok(payload);
 
-    // The erase of an account whose code was typed: after the answer, and
-    // before the connection is the account's, so nothing it sends is taken
-    // as the account's until the account is empty. Not done, the login goes
-    // and the code stays armed for the next one.
+    // The erase runs after the answer and before the connection is the account's, so nothing it sends counts until
+    // the account is empty. If it fails, the login goes and the code stays armed.
     if (proof.erase && !proof.erase()) {
         if (resuming.started) ctx.userDatabase.endResumeChain(resuming.chain);
         r.client.deviceNonce.clear();
@@ -677,15 +603,9 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         return false;
     }
 
-    // The connection becomes the account only now, with everything above
-    // done: a failure part way must not leave it half logged in, refusing a
-    // second attempt and yet unknown to every handler.
-    // Registered only if nothing was revoked meanwhile. If something was,
-    // the account is read again, and the login stands only if it is still
-    // active, with the same password and the same gate, and still within its
-    // sessions, and its chain if it resumed one. Otherwise the connection
-    // goes: the answer above is not worth a session that a ban or a password
-    // change has already taken away.
+    // Only now does the connection become the account, so a failure part way never leaves it half logged in.
+    // If something was revoked meanwhile, the account is read again and the login stands only if it is still active,
+    // with the same password and gate, within its sessions and its resumed chain; otherwise the connection goes.
     r.client.user = storedUser;
     r.client.resumeChain = resuming.chain;
     r.client.viaCode = proof.viaCode;
@@ -712,8 +632,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     }
 
     if (!registered) {
-        // A chain this login started goes with it: its first token was in
-        // the answer above.
+        // A chain this login started goes with it: its first token was in the answer.
         if (resuming.started) ctx.userDatabase.endResumeChain(resuming.chain);
         r.client.user = User();
         r.client.resumeChain.clear();
@@ -724,8 +643,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         return false;
     }
 
-    // The name as the account has it, not as it was typed. Everyone else
-    // learns of it from the roster, which lists an invisible account as not connected.
+    // The account's own name, not as typed. Others learn of it from the roster, which lists an invisible account as not connected.
     qInfo() << storedUser.username() << " has logged in.";
     return true;
 }
@@ -742,9 +660,7 @@ QJsonObject AuthHandler::apoptosisJson(const UserDatabase::ApoptosisSlot& slot, 
         case Kind::Extra: state = QStringLiteral("extra"); break;
         case Kind::None:  state = QStringLiteral("none");  break;
     }
-    // The same size whatever the slot holds: the time at its full 13 digits,
-    // and a filler for the one or two characters "code", "none" and true
-    // are shorter than "extra" and false.
+    // The same size whatever the slot holds: the time at 13 digits, and filler for what "code", "none" and true lack.
     const qint64 usedMs = kind == Kind::Extra ? std::clamp<qint64>(slot.usedMs, 0, 9999999999999LL) : 0;
     const int filler = (5 - static_cast<int>(state.size())) + (slot.own ? 1 : 0);
     return QJsonObject{
@@ -758,8 +674,7 @@ QJsonObject AuthHandler::apoptosisJson(const UserDatabase::ApoptosisSlot& slot, 
 bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedProfile& profile) {
     if (userId == 0) return false;
 
-    // What it wrote in the channels, and its files: gone outright, whatever
-    // the server keeps of deleted messages otherwise. Others' words stay.
+    // Its channel messages and files go outright, whatever the server keeps of deleted messages. Others' words stay.
     QSet<QString> changedChannels;
     try {
         changedChannels = ctx.messageController.purgeAuthor(userId, true, true, true);
@@ -775,18 +690,16 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
     // Then what the users database holds, the code last.
     if (!ctx.userDatabase.eraseAccountData(userId, profile)) return false;
 
-    // As a deleted account that left no trace: each linked server forgets it, its hub posts and reactions go, its calls
-    // end. Nothing says which it was.
+    // As a deleted account that left no trace: linked servers forget it, its hub posts and reactions go, its calls end.
+    // Nothing says which it was.
     members.depart(leaving, QStringLiteral("deleted"), true, true);
 
     // Memory follows the rows: whom it blocked, the invites it made.
     ctx.services.blocks.forgetBlocksBy(userId);
     ctx.services.invites.forgetUser(QString::number(userId));
 
-    // Everyone else sees an account like a new one, and channels that lost
-    // messages reload. Nothing names why, and not all at the same moment:
-    // each channel is told at a time of its own within a few seconds, so
-    // members' screens do not show when the erase happened.
+    // Others see a new-looking account. Channels that lost messages reload, nothing names why, each at its own time
+    // within a few seconds, so screens do not show when the erase happened.
     ServerContext& context = ctx;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (const QString& channelId : changedChannels) {
@@ -812,9 +725,7 @@ void AuthHandler::handleApoptosisSet(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
     if (!verifyCurrentPassword(r)) return;
 
-    // The password just checked is the account's: a code equal to it would
-    // never be told apart at sign-in. Both credentials are derived the same
-    // way, so equal codes give equal credentials.
+    // A code equal to the password could never be told apart at sign-in; both are derived the same way.
     if (code == current) return r.fail(ErrorCode::CodeIsPassword);
 
     QString hash;

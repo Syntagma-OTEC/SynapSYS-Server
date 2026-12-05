@@ -284,10 +284,7 @@ void ForumHandler::handleVote(ClientRequest& r) {
 }
 
 namespace {
-    /**
-     * @return The post with @p postId, if @p actorId sees it, manages its forum's posts and outranks its
-     *         author; @p error set to why not otherwise.
-     */
+    /** @return The post, if @p actorId sees it, manages its forum's posts and outranks its author; else @p error says why. */
     std::optional<services::MessageDatabase::ForumPostRecord> moderatedPost(ServerContext& ctx, uint64_t postId, uint64_t actorId,
                                                                            ErrorCode* error) {
         const auto post = ctx.messages.forumPost(postId);

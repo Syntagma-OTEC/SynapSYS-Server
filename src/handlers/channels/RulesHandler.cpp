@@ -116,7 +116,6 @@ void RulesHandler::handleArchive(ClientRequest& r) {
         || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
-    // Who may post here.
     const QJsonArray posters = rolesAllowedIn(ctx, channel, CreateAnnouncements);
     r.ok({
         {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messages.postArchive(channel)},

@@ -2,11 +2,6 @@
  * @file SchedulingHandler.h
  * @brief Scheduling channels: their availability poll, who is free when, and who has not said.
  * @author SashexSRB
- *
- * A scheduling channel has one poll at a time. Whoever may add events starts
- * one, which replaces the one before; whoever sees the channel says when they
- * are free with Send Messages. Its asker and Manage Events close it, and remind
- * those who have not answered, no more than once every twelve hours.
  */
 
 #pragma once

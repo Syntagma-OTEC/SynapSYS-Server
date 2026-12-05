@@ -19,12 +19,7 @@ namespace {
     /** @brief Longest reference a client may have echoed back. */
     constexpr int kMaxRefLength = 64;
 
-    /**
-     * @brief An id as the protocol sends ids (json::idFrom).
-     * @param value The field; missing, null or empty for none.
-     * @param ok Set to false when it is there but not an id.
-     * @return The id, or 0 for none.
-     */
+    /** @brief An id as the protocol sends ids, 0 for none (missing, null or empty); @p ok: false when present but not an id. */
     uint64_t optionalId(const QJsonValue& value, bool& ok) {
         const uint64_t id = json::idFrom(value);
         ok = id != 0 || value.isUndefined() || value.isNull() || (value.isString() && value.toString().isEmpty());
@@ -58,22 +53,16 @@ namespace {
               managesPermissions_(hasPermission(viewerPerms, ManagePermissions)), tree_(readTree(ctx)) {}
 
         /**
-         * @brief A channel or category as this reader may know it.
-         * @param category True for a category.
-         * @param id Its id.
-         * @param storedName Its name when the entry was written.
-         * @return {id, name} when it may be named; {hidden} for one they
-         *         cannot see, not even its id, which is all it takes to act
-         *         on it; {id, deleted, name?} for one that is gone, named to
-         *         administrators only.
+         * @brief A channel or category as this reader may know it; @p storedName: its name when the entry was written.
+         * @return {id, name}; {hidden} for one they cannot see, not even its id, which is all it takes to act on it;
+         *         {id, deleted, name?} for one that is gone, named to administrators only.
          */
         QJsonObject ref(bool category, uint64_t id, const QString& storedName) {
             QJsonObject out{ {"id", QString::number(id)} };
             const QHash<uint64_t, QString>& names = category ? tree_.categories : tree_.channels;
             const auto it = names.constFind(id);
 
-            // A thread, which the tree does not list: told as its channel is,
-            // so one in a channel the reader cannot see stays hidden.
+            // A thread, not in the tree, is told as its channel is, so one in a hidden channel stays hidden.
             if (!category && it == names.constEnd()) {
                 const uint64_t parent = ctx_.channels.parentOf(id);
                 if (parent != 0) return ref(false, parent, QString());
@@ -100,13 +89,10 @@ namespace {
             return can;
         }
 
-        /** @return Whether the reader is an administrator, who may read a deleted item's name. */
+        /** @return Whether the reader is an administrator, who alone may read a deleted item's name, as nobody can tell who once saw it. */
         bool admin() const { return admin_; }
 
-        /**
-         * @return Whether the reader may read the overwrite tables, which
-         *         say who is let into or kept out of what: as for the tree.
-         */
+        /** @return Whether the reader may read the overwrite tables, which say who is let into or kept out of what. */
         bool managesPermissions() const { return managesPermissions_; }
 
     private:
@@ -120,10 +106,7 @@ namespace {
 
     /**
      * @brief An entry's details as this reader may read them.
-     *
-     * A channel or category named inside, under a key ending in Channel or
-     * Category, is resolved like the target. Nothing else in details names
-     * a place, and nothing at all names a person.
+     * Keys ending in Channel or Category resolve like the target; nothing else names a place, and nothing names a person.
      */
     QJsonObject readableDetails(const QJsonObject& details, Sight& sight) {
         QJsonObject out = details;
@@ -154,8 +137,7 @@ void AuditHandler::handleRequest(ClientRequest& r) {
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidFormat);
 
-    // Every filter is one there is, or the request is refused: nothing a
-    // client sends goes further than a value bound into a prepared query.
+    // An unknown filter is refused: nothing a client sends goes further than a value bound into a prepared query.
     AuditQuery query;
     bool ok = true;
     query.before = optionalId(r.body["before"], ok);
@@ -195,8 +177,7 @@ void AuditHandler::handleRequest(ClientRequest& r) {
     auto person = [&](uint64_t id, uint64_t alias) {
         QJsonObject out{ {"id", QString::number(id)} };
         if (id == 0) {
-            // Forgotten: no id and no name, only a few digits of its alias,
-            // so that what one deleted account did still reads as one.
+            // Forgotten: only a few digits of its alias, so what one deleted account did still reads as one.
             out["forgotten"] = true;
             if (alias != 0) out["alias"] = QString::number(alias, 16).left(6).toUpper();
             return out;
@@ -219,8 +200,7 @@ void AuditHandler::handleRequest(ClientRequest& r) {
         };
 
         QJsonObject details = readableDetails(e.details, sight);
-        // Who was let in or kept out, and of what, is for those who could
-        // read the overwrite tables themselves.
+        // Who was let in or kept out of what is for those who could read the overwrite tables themselves.
         if (e.action.startsWith(QLatin1String("overwrite.")) && !sight.managesPermissions()) {
             for (const char* key : { "role", "member", "allow", "deny", "allowBefore", "denyBefore", "detached" })
                 details.remove(QLatin1String(key));
@@ -231,8 +211,7 @@ void AuditHandler::handleRequest(ClientRequest& r) {
 
         switch (e.targetKind) {
             case AuditTarget::User:
-                // A message deleted somewhere the reader cannot see says
-                // nothing of whose it was: that they post there is not theirs to learn.
+                // A message deleted where the reader cannot see says nothing of whose it was.
                 if (details["inChannel"].toObject()["hidden"].toBool()) entry["target"] = QJsonObject{ {"hidden", true} };
                 else entry["target"] = person(e.targetId, 0);
                 break;

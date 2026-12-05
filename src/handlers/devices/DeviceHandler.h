@@ -3,13 +3,8 @@
  * @brief Linked devices: a connection naming its device, and the account's signed device list.
  * @author SashexSRB
  *
- * An account runs on up to MAX_DEVICES devices that share its identity key.
- * Which devices those are is a list the identity key signs, at a version
- * that only goes up. The server keeps the list, checks its signature
- * against the account's key, and serves it signed by itself as well; it
- * cannot add a device to it. Direct-message frames, prekeys and mailboxes
- * are per device, so each connection names its device first
- * (MAGIC_DEVICE_HELLO) and is served according to whether the list holds it.
+ * The identity key signs the list at a version that only goes up; the server checks it, countersigns it and
+ * cannot add a device. DMs, prekeys and mailboxes are per device, so a connection names its device first.
  */
 
 #pragma once
@@ -48,16 +43,7 @@ namespace synapsys::controller {
         };
     };
 
-    /**
-     * @brief Tells the account's sessions, and every account it has an accepted conversation with, that its list changed.
-     *
-     * Fire and forget: MAGIC_DEVICE_LIST_CHANGED {userId, version}, version 0
-     * once the list is gone.
-     *
-     * @param ctx The server's shared state and services.
-     * @param userId The account.
-     * @param version The list's version now.
-     */
+    /** @brief Tells the account's sessions and accepted conversations that its list changed; @p version: 0 once the list is gone. */
     void announceDeviceList(ServerContext& ctx, uint64_t userId, quint32 version);
 
 }

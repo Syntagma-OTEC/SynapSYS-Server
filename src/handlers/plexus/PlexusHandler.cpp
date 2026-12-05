@@ -50,7 +50,7 @@ namespace {
 }
 
 bool PlexusHandler::admit(ClientRequest& r) {
-    // Every refusal names what was asked about, so the page knows which of its buttons to give back.
+    // Refusals name what was asked about, so the page knows which button to give back.
     if (userIdOn(ctx, r.socket) == 0) {
         r.fail(ErrorCode::NotConnected);
         return false;
@@ -61,7 +61,6 @@ bool PlexusHandler::admit(ClientRequest& r) {
         return false;
     }
 
-    // The query budget, as every admin request is held to.
     const QString budgetKey = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Query].take(budgetKey)) {
         r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", ctx.services.limiters[app::Limit::Query].secondsUntilUnlocked(budgetKey)}});
@@ -143,7 +142,7 @@ void PlexusHandler::handleBlock(ClientRequest& r) {
     const QJsonValue blocked = r.body.value(QStringLiteral("blocked"));
     if (!fingerprint || !blocked.isBool()) return r.fail(ErrorCode::InvalidFormat);
 
-    // Named back as the server reads it, once it reads as one.
+    // Named back as parsed, once it parses.
     QString shown;
     const QString error = ctx.plexus->setBlocked(*fingerprint, blocked.toBool(), r.userId, false, &shown);
     if (!shown.isEmpty()) named = shown;
@@ -177,7 +176,7 @@ void PlexusHandler::handleUserBlock(ClientRequest& r) {
     answer(r, error, {{"fingerprint", shown.value(QStringLiteral("fingerprint"))}, {"userId", shown.value(QStringLiteral("userId"))},
                       {"blocked", blocked.toBool()}});
 
-    // Those who see the page fetch it again; a block takes the person out of every hub hosted here.
+    // A block also takes the person out of every hub hosted here.
     if (error.isEmpty()) plexusLinksChanged(ctx);
     if (error.isEmpty() && blocked.toBool() && ctx.plexusHubs) hubsBlockUser(ctx, shown);
 }
@@ -215,7 +214,7 @@ void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown) {
 }
 
 void plexusLinksChanged(ServerContext& ctx) {
-    // Who is online and on which connections, under the lock; who may see the page, outside it.
+    // Connections under the lock; who may see the page outside it.
     QHash<uint64_t, bool> sees;
     for (const auto& [channel, userId] : ctx.state.signedInSessions(model::everyone())) {
         auto it = sees.find(userId);

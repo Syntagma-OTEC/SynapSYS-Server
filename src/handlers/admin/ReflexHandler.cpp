@@ -115,7 +115,7 @@ void ReflexHandler::handlePauseAll(ClientRequest& r) {
     r.ok({{"status", "success"}, {"paused", paused}});
 }
 
-// --- Commands and actions: for anyone, checked by the engine on every use ---
+// Commands and actions: for anyone, checked by the engine on every use.
 
 void ReflexHandler::handleCommands(ClientRequest& r) {
     if (!r.loggedIn()) return;
@@ -239,8 +239,6 @@ void ReflexHandler::handleForm(ClientRequest& r, bool answered) {
     if (!error.isEmpty()) return r.fail(error);
     r.ok({{"status", "success"}, {"runId", QString::number(runId)}});
 }
-
-// --- Test runs, history, schedules, versions and saved values ---
 
 void ReflexHandler::handleTest(ClientRequest& r) {
     if (!allowed(r, true)) return;

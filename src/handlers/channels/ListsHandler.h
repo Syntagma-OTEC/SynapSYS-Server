@@ -2,12 +2,6 @@
  * @file ListsHandler.h
  * @brief List channels: their items, columns and labels, votes and comments.
  * @author SashexSRB
- *
- * Whoever sees a list reads its items. Whoever may create posts there adds
- * them; an item is changed, moved, checked off and deleted by whoever made
- * it, whoever it is assigned to, or whoever manages messages there. Voting
- * and commenting are sending. The columns and labels are set by whoever
- * manages the list's channels.
  */
 
 #pragma once

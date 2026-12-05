@@ -23,11 +23,8 @@ namespace {
 
     /**
      * @brief Sends the files fetched for one request from @p from on, or hands the rest over while the peer is behind.
-     *
-     * A page of previews can be tens of megabytes. Once the connection is
-     * ahead of its peer, the rest goes from its own worker after the peer has
-     * caught up, and the worker serves others meanwhile. The layer lives as
-     * long as the connection, which is as long as the rest can run.
+     * A page of previews can be tens of megabytes: when ahead, the rest goes from the connection's own worker once the
+     * peer catches up. The layer lives as long as the connection, so as long as the rest can run.
      */
     void sendMedia(const std::shared_ptr<const QVector<services::GifSearch::Media>>& all, qsizetype from, bool full,
                    SocketType clientSocket, SecureLayer* secureLayer) {
@@ -83,8 +80,7 @@ void GifHandler::handleMedia(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
     const bool full = r.body["full"].toBool();
-    // The limit is read off the array before anything is compared: a frame
-    // can hold tens of thousands of ids, and this runs before the rate limit.
+    // Capped before comparing: a frame can hold tens of thousands of ids, and this runs before the rate limit.
     const int limit = full ? 1 : kMaxPreviewsPerRequest;
     const QJsonArray asked = r.body["ids"].toArray();
     QStringList ids;
@@ -104,8 +100,7 @@ void GifHandler::handleMedia(ClientRequest& r) {
     if (!ctx.services.gifs.enabled()) return refuseAll(ErrorCode::GifsDisabled);
     const QString limiterKey = QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Gif].isAllowed(limiterKey)) return refuseAll(ErrorCode::RateLimited);
-    // Each file is a fetch from the provider and megabytes back, so each
-    // counts, not the request that asked for a page of them.
+    // Each file is a provider fetch and megabytes back, so each counts, not the request.
     for (int i = 0; i < ids.size(); ++i) ctx.services.limiters[app::Limit::Gif].recordFailure(limiterKey);
 
     sendMedia(std::make_shared<const QVector<services::GifSearch::Media>>(ctx.services.gifs.media(ids, full, limiterKey)), 0, full,

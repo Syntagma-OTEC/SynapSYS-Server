@@ -16,8 +16,7 @@
 namespace synapsys::controller {
 
     void announceTimeoutChange(ServerContext& ctx, uint64_t userId) {
-        // Their channels' permissions, from which their client draws what it
-        // offers, and the badge everyone sees on them.
+        // Their channel permissions, which drive what their client offers, and the badge everyone sees.
         ctx.messageController.sendChannelStructureToUser(userId);
         if (ctx.presence) ctx.presence->refreshUserList();
     }
@@ -104,7 +103,7 @@ namespace synapsys::controller {
         };
 
         Sweep sweeps[] = {
-            // What is kept only for a while goes once its time is up, not only at a restart: now, then hourly.
+            // Expired data goes when due, not only at a restart: now, then hourly.
             { "retention-sweep", "retention sweep", 0, 3600 * 1000,
               [](ServerContext& ctx) { pruneAuditLog(ctx); ctx.userDatabase.sweepExpired(); ctx.services.invites.prune(); } },
             // Expired attachment records go within minutes; lookups skip them meanwhile.

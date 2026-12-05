@@ -11,13 +11,8 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /**
-     * @brief Calls in voice and streaming channels: tickets, joining, leaving, muting, moderating, listing,
-     *        and voice channels' rooms and talk modes.
-     *
-     * Per connection and stateless; what calls share is CallService's. Each
-     * request that reaches LiveKit blocks its worker for up to
-     * LiveKit::kTimeoutMs, as a database request may. See "Calls (0x19)" in
-     * docs/PROTOCOL.md for the requests and answers.
+     * @brief Calls in voice and streaming channels: tickets, joining, moderating, rooms and talk modes; stateless,
+     *        shared state is CallService's. A request to the media server blocks its worker up to LiveKit::kTimeoutMs.
      */
     class CallHandler : public FramesOf<CallHandler> {
     public:
@@ -38,7 +33,7 @@ namespace synapsys::controller {
         void handleVoice(ClientRequest& r);
         void handleStream(ClientRequest& r);
 
-        /** @brief A DM call's ticket, the two of them only: a conversation both accepted, no block either way; nothing of the call is kept, its key never reaches the server. */
+        /** @brief A DM call's ticket for the two only, accepted and unblocked; nothing of the call is kept, its key never reaches the server. */
         void handleDmTicket(ClientRequest& r);
 
         /** @brief One signal connection of a DM call hosted on a linked server, from the member's device; never answered (plexus/calls/PlexusCalls.h). */
@@ -55,7 +50,7 @@ namespace synapsys::controller {
         /** @brief CALL_DM_TICKET for a person on a linked server: {peerId, toServer, callId, host: here|there}. */
         void handleRemoteDmTicket(ClientRequest& r);
 
-        /** @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may. @return Nothing when done, Unchanged when it already was so, or why not. */
+        /** @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may. @return Nothing, Unchanged, or why not. */
         std::optional<ErrorCode> moderateStage(uint64_t channel, uint64_t target, const QString& action);
 
     public:

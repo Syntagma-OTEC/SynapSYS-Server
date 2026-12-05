@@ -29,12 +29,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Ends the login lockouts on a name, from every address, and its slow-down.
-     *
-     * Keyed as AuthHandler counts password guesses: "<address>|<name>", the
-     * name trimmed and lower-cased.
-     */
+    /** @brief Ends the login lockouts on a name from every address, and its slow-down; keyed as AuthHandler counts guesses. */
     void clearLoginLockoutsOf(ServerContext& ctx, const QString& name) {
         const QString key = name.trimmed().toLower();
         if (key.isEmpty()) return;
@@ -69,21 +64,16 @@ void RecoveryHandler::handleRecoveryRequest(ClientRequest& r) {
     // The shape every account id has; anything else is nobody's, and says so without a lookup.
     if (!isAccountId(accountId)) return r.fail(ErrorCode::MissingAccountId);
 
-    // Issued whether or not the account exists. Answering differently would
-    // make this endpoint an oracle for which account ids are real; an unknown
-    // account simply fails at verify, like a wrong key would.
-    // A connection asking about account after account is not recovering
-    // anything; what it may make this side remember is kept small.
+    // Issued whether or not the account exists, or this would be an oracle for real account ids; an unknown
+    // account fails at verify like a wrong key. What one connection can make this side remember is kept small.
     static constexpr int kMaxPendingChallenges = 16;
     if (pendingChallenges.size() >= kMaxPendingChallenges && !pendingChallenges.contains(accountId))
         pendingChallenges.clear();
     const QString challengeHex = randomChallengeHex();
     pendingChallenges[accountId] = challengeHex;
 
-    // The salt the recovery key was derived with. Stored at registration, so
-    // a later rename cannot change it out from under the seed phrase.
-    // A stable, unguessable one for an account that has none, so the
-    // answer is the same shape whether or not the account exists.
+    // The recovery key's salt, stored at registration so a rename cannot change it under the seed phrase.
+    // An account without one gets a stable, unguessable one, so the answer has one shape either way.
     QString salt = ctx.userDatabase.getRecoverySalt(accountId);
     if (salt.size() != 32) salt = ctx.userDatabase.decoyRecoverySalt(accountId);
 
@@ -117,9 +107,8 @@ void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
     QByteArray signature = QByteArray::fromHex(signatureHex.toLatin1());
     QByteArray challenge = QByteArray::fromHex(challengeHex.toLatin1());
 
-    // Not the bare challenge: under a domain of its own, naming this server,
-    // the account and the credential being set, so the signature is good for
-    // this recovery and for nothing else the key could be made to sign.
+    // Not the bare challenge: its own domain, naming this server, the account and the new credential,
+    // so the signature is good for this recovery and nothing else.
     const QByteArray signedMessage = synapsys::auth::recoveryMessage(
         ctx.services.identity.publicKeyBytes(), accountId, challenge, newSalt, newPasswordHash);
     const bool verified =
@@ -144,28 +133,23 @@ void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
         return r.fail(ErrorCode::ServerError);
     }
 
-    // By account id only. getUser() also matches usernames, and a username can
-    // be registered that looks exactly like someone else's account id.
+    // By account id only: getUser() also matches usernames, and a username can look like someone else's account id.
     User user = ctx.userDatabase.getUserByAccountId(accountId);
     if (user.userId() == 0) return r.fail(ErrorCode::AccountNotFound);
 
     if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt))
         return r.fail(ErrorCode::UpdateFailed);
 
-    // The address's budget is not given back: recovering one's own account
-    // must not buy guesses at everybody else's.
-    // Recovery means the account was lost. Whoever still holds a session has it
-    // on the old password.
+    // The address's budget is not given back: recovering one's own account must not buy guesses at others'.
+    // Recovery means the account was lost, so sessions on the old password end.
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
 
-    // Whoever kept the name locked out by guessing at it no longer keeps its
-    // holder out: the new password works at once.
+    // Whoever kept the name locked out by guessing no longer keeps its holder out: the new password works at once.
     clearLoginLockouts(ctx, user);
 
     r.ok({{"status", "success"}});
 
-    // A recovery is a new password nobody logged in to choose: if it was not
-    // the account's holder, this is where an administrator can see it.
+    // A new password nobody logged in to choose: if it was not the holder, an administrator sees it here.
     recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::AuditAction::MemberRecover,
                 synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "seed"} });
 }
@@ -186,8 +170,7 @@ void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
     if (!isAccountId(accountId) || UserDatabase::backupCodeDigest(verifier).isEmpty() || !isTransportHash(newPasswordHash)
         || !synapsys::auth::isLoginSalt(newSalt)) return r.fail(ErrorCode::MissingFields);
 
-    // Before the code is spent, so a server too busy to hash cannot cost
-    // the user one of their codes for nothing.
+    // Before the code is spent, so a server too busy to hash cannot cost the user a code for nothing.
     std::string argon2Hash;
     try {
         argon2Hash = synapsys::auth::keyedVerifier(accountId, newPasswordHash).toStdString();
@@ -196,10 +179,8 @@ void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
         return r.fail(ErrorCode::ServerError);
     }
 
-    // The check and the reset are one transaction: whatever fails on the way,
-    // the code is not spent. Same answer for an unknown account and a wrong code.
-    // A code with a wrap opens it too, in the same transaction: its
-    // wrap of the code key, the keyring wrap and an admit token come back.
+    // Check and reset are one transaction, so a failure never spends the code. Same answer for an unknown account
+    // and a wrong code. A code with a wrap also hands back its wraps and an admit token.
     uint64_t userId = 0;
     UserDatabase::CodeOpening opening;
     switch (ctx.userDatabase.resetWithBackupCode(accountId, verifier, QString::fromStdString(argon2Hash), newSalt, userId,
@@ -212,8 +193,7 @@ void RecoveryHandler::handleBackupCodeRecovery(ClientRequest& r) {
         return r.fail(ErrorCode::UpdateFailed);
     }
 
-    // The password is changed by now: nothing below may keep the old sessions
-    // alive, or leave the reply unsent, if a read fails.
+    // The password is changed: a failed read below must not keep old sessions alive or leave the reply unsent.
     disconnectUserSessions(ctx, userId, QStringLiteral("PASSWORD_CHANGED"));
 
     try {

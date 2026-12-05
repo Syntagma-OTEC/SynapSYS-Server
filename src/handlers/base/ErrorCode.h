@@ -5,7 +5,7 @@
 
 namespace synapsys::controller {
 
-    /** @brief An error a request is refused with; wire(code) is the string the client reads, unchanged since before the enum. */
+    /** @brief An error a request is refused with; wire(code) is the string the client reads, which must not change. */
     enum class ErrorCode {
         AccountNotFound, ActionFailed, AlbumFull, AlbumNotFound, AlreadyHeld, AlreadyLoggedIn, AlreadyMoved,
         AlreadySent, AlreadySet, AssigneeInvalid, AttachmentInvalid, AttachmentTooLarge, AudioOnly, AvatarInvalid,

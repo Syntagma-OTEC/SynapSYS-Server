@@ -2,18 +2,9 @@
  * @file PlexusDmHandler.h
  * @brief Cross-server DMs: the client frames, read strictly, and handed to plexus/dm/PlexusDm.
  *
- * The existing DM frames (0xEE) take an optional `toServer` (sends, requests,
- * answers, endings), or `server` (key, list and key log fetches): a frame
- * that names a server is this handler's alone, and DMHandler refuses any
- * that does, so a remote id can never be read as a local one. A frame
- * without one is local and keeps its pre-60 shape exactly. New frames:
- * PLEXUS_PEERS_FETCH, PLEXUS_DM_LOOKUP, PLEXUS_REQUESTS_SET; with the dm/v2 feature
- * BLOCK_SET takes `server` too, and PLEXUS_PROFILES_FETCH is new.
- *
- * Answers to the client name the server as it was asked (`server`, or
- * `toServer` for sends) and add `alias`, the operator's name for it, for
- * display only. Sends are answered at once ({status: success, queued: true,
- * sendId}); what became of one comes later as PLEXUS_DM_STATUS.
+ * A DM frame naming a server (`toServer` or `server`) is this handler's alone and DMHandler refuses it, so a remote
+ * id is never read as local; local frames keep their old shape. Answers echo the server as asked, plus a display-only
+ * `alias`; sends are answered at once as queued, their outcome comes later as PLEXUS_DM_STATUS.
  */
 
 #pragma once
@@ -37,12 +28,7 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /**
-         * @brief Whether a request body may name a server: read whole only when it might.
-         *
-         * A body without "erver" and without any \\u escape cannot hold the
-         * key toServer, fromServer or server; anything else is parsed.
-         */
+        /** @brief Whether a body may name a server: without "erver" and without any \\u escape it cannot, else it is parsed. */
         static bool mayNameServer(const std::string& body);
 
         /** @brief A DM frame that names a server, as its row's request (the caller checked the row takes one and namesServer()). */

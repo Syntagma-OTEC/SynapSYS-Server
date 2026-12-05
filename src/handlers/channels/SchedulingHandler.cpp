@@ -109,8 +109,7 @@ void SchedulingHandler::handleGet(ClientRequest& r) {
     QJsonArray countsJson;
     for (int c : std::as_const(counts)) countsJson.append(c);
 
-    // Who may answer and has not; the first so many by name. Everyone who may answer is worked
-    // out once until the roles, the channels or the accounts change, not for every opening.
+    // Who may answer and has not, the first so many by name; worked out once until roles, channels or accounts change.
     const uint64_t membersAt = ctx.userDatabase.membersGeneration();
     const auto writers = ctx.channels.membersWho(ChannelDirectory::Reach::Writes, channel, membersAt, [this] {
         std::vector<uint64_t> active;
@@ -232,7 +231,6 @@ void SchedulingHandler::handleClose(ClientRequest& r) {
     const auto access = changeable(r, pollId);
     if (!access) return;
 
-    // Closed already is closed.
     sc::PollInfo poll = *access->poll;
     const bool wasOpen = poll.open(QDateTime::currentMSecsSinceEpoch());
     if (!poll.closed && !ctx.messages.closePoll(pollId)) return r.fail(ErrorCode::PollNotFound);

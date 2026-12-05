@@ -30,7 +30,7 @@ namespace {
         return serverIn(o.value(QLatin1String(key)));
     }
 
-    /** @brief Echoes the server under @p key as sent, cut short and lower-cased ("" when not text). @return That text. */
+    /** @brief Echoes the server under @p key as sent, cut short and lower-cased ("" when not text), and returns it. */
     QString echoServer(ClientRequest& r, const char* key) {
         const QJsonValue v = r.body.value(QLatin1String(key));
         const QString shown = v.isString() ? v.toString().left(64).toLower() : QString();
@@ -44,7 +44,7 @@ namespace {
         r.echo(key, id ? QString::number(*id) : QString());
     }
 
-    /** @brief Only toServer for a frame that goes somewhere, only server for a fetch: anything else is malformed. */
+    /** @brief Only toServer for a frame that goes somewhere, only server for a fetch; anything else is malformed. */
     bool onlyKey(const QJsonObject& o, const char* wanted) {
         for (const char* key : { "toServer", "fromServer", "server" })
             if (qstrcmp(key, wanted) != 0 && o.contains(QLatin1String(key))) return false;
@@ -91,16 +91,14 @@ void PlexusDmHandler::handleRemote(ClientRequest& r) {
     }
 }
 
-// --- Fetches ------------------------------------------------------------------------------------------
-
 void PlexusDmHandler::fetch(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
-    // Every refusal names the server and the account asked about.
+    // Refusals name the server and account asked about.
     echoServer(r, "server");
     echoUser(r, "userId");
 
-    // The same budget a local fetch spends, under a key of its own.
+    // A local fetch's budget, under its own key.
     if (!ctx.services.limiters[app::Limit::Prekey].take(QStringLiteral("plx:") + QString::number(r.userId))) return r.fail(ErrorCode::RateLimited);
 
     const auto server = serverNamed(r.body, "server");
@@ -109,7 +107,7 @@ void PlexusDmHandler::fetch(ClientRequest& r) {
     const auto knownSize = known.isUndefined() ? std::optional<uint64_t>(0) : sizeIn(known);
     if (!onlyKey(r.body, "server") || !server || !target || !knownSize) return r.fail(ErrorCode::InvalidFormat);
 
-    // The answer comes later, to this device: only a linked one asks (a list fetch is allowed to any device locally).
+    // The answer comes later to this device, so only a linked one asks (locally any device may fetch a list).
     if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
@@ -135,7 +133,7 @@ void PlexusDmHandler::keyLogHead(ClientRequest& r) {
     if (!server || !onlyKey(r.body, "server")) return r.fail(ErrorCode::InvalidFormat);
     if (!route) return r.fail(ErrorCode::NotLinked);
 
-    // The head this server verified of that server: signed by it, so the client checks it as it would its own server's.
+    // The head this server verified, signed by that server, so the client checks it as it would its own server's.
     r.echo("alias", route->alias);
     const auto held = route->forked ? std::nullopt : ctx.plexusDm->heldHead(*route);
     if (!held) return r.fail(route->forked ? ErrorCode::PeerLogForked : ErrorCode::NoHead);
@@ -161,13 +159,11 @@ void PlexusDmHandler::keyLogConsistency(ClientRequest& r) {
     if (const QString error = ctx.plexusDm->askConsistency(*route, r.userId, r.client.deviceId, *from, *to); !error.isEmpty()) r.fail(error);
 }
 
-// --- Requests and their answers ------------------------------------------------------------------------
-
 void PlexusDmHandler::request(ClientRequest& r) {
     if (!r.loggedIn()) return;
     refuseAsLocal(r);
 
-    // Of a shape, or dropped as a malformed local request is.
+    // Malformed ones are dropped, as locally.
     RequestItem item;
     const auto server = serverNamed(r.body, "toServer");
     const auto to = userIdIn(r.body.value(QLatin1String("toUserId")));
@@ -177,14 +173,13 @@ void PlexusDmHandler::request(ClientRequest& r) {
     item.fromDeviceId = r.client.deviceId;
     item.toUserId = *to;
 
-    // As locally: a device session under a budget of its own, a person's request under the control budget.
+    // As locally: device sessions under their own budget, a person's request under the control budget.
     const QString key = (item.device ? QStringLiteral("devsession:") : QString()) + QString::number(item.fromUserId);
     if (!ctx.services.limiters[app::Limit::Prekey].take(key)) return;
 
     // A timed-out member starts no new conversations; ones already accepted go on.
     if (!item.device && !timeoutRefusal(ctx, item.fromUserId).isEmpty()) return r.fail(ErrorCode::TimedOut);
 
-    // The first message rides in a person's request.
     if (r.body.contains(QLatin1String("first"))) {
         QString why;
         if (item.device) return;
@@ -234,12 +229,10 @@ void PlexusDmHandler::end(ClientRequest& r) {
     if (const QString error = ctx.plexusDm->end(*route, r.userId, r.client.deviceId, *to); !error.isEmpty()) r.fail(error);
 }
 
-// --- Sends --------------------------------------------------------------------------------------------
-
 void PlexusDmHandler::send(ClientRequest& r, bool edit) {
     if (!r.loggedIn()) return;
 
-    // Every send is answered, in the order sent, naming the conversation, the send and an edit's message.
+    // Every send is answered in order, naming the conversation, the send and an edit's message.
     const QString toServer = echoServer(r, "toServer");
     echoUser(r, "toUserId");
     const auto sendId = idIn(r.body.value(QLatin1String("sendId")));
@@ -255,7 +248,7 @@ void PlexusDmHandler::send(ClientRequest& r, bool edit) {
     PlexusDm::Send s;
     if (const QString error = parseEnvelope(r.body, true, &s.envelope); !error.isEmpty()) return r.fail(error);
 
-    // the sender's uploads for this person, pushed before the message; at most ten, each once.
+    // The sender's uploads for this person, pushed before the message; at most ten, each once.
     if (r.body.contains(QLatin1String("files"))) {
         const QJsonValue files = r.body.value(QLatin1String("files"));
         const QJsonArray named = files.toArray();
@@ -267,7 +260,7 @@ void PlexusDmHandler::send(ClientRequest& r, bool edit) {
         }
     }
 
-    // As locally: the chat limiter's budget for direct messages.
+    // The local direct message budget.
     const QString key = QStringLiteral("dm:") + QString::number(r.userId);
     if (!ctx.services.limiters[app::Limit::Chat].take(key))
         return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key))}});
@@ -285,19 +278,17 @@ void PlexusDmHandler::send(ClientRequest& r, bool edit) {
     const PlexusDm::Refusal refusal = ctx.plexusDm->send(*route, s);
     if (!refusal.error.isEmpty()) return r.fail(refusal.error, listVersion(refusal));
 
-    // Answered at enqueue, so answers still come in the order sent; what became of it comes as PLEXUS_DM_STATUS.
+    // Answered at enqueue to keep answers in order; the outcome comes as PLEXUS_DM_STATUS.
     QJsonObject queued{ {"toServer", toServer}, {"toUserId", QString::number(*to)}, {"sendId", b64(*sendId)}, {"status", "success"},
                         {"queued", true}, {"alias", route->alias} };
     if (edit) queued.insert(QStringLiteral("messageId"), messageId);
     r.ok(queued);
 }
 
-// --- Blocks -----------------------------------------------------------------------------------
-
 void PlexusDmHandler::blockSet(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
-    // Every answer names the person as it was asked about.
+    // Answers name the person as asked about.
     const auto server = serverNamed(r.body, "server");
     const auto who = userIdIn(r.body.value(QLatin1String("userId")));
     const QString shown = echoServer(r, "server");
@@ -320,13 +311,10 @@ void PlexusDmHandler::blockSet(ClientRequest& r) {
 
     r.ok({{"server", shown}, {"userId", QString::number(*who)}, {"status", "success"}, {"alias", route->alias}});
 
-    // Every device of the account hides them, or shows them again, at once.
     deliverToAccounts(ctx, QSet<uint64_t>{ by }, MAGIC_BLOCKS_CHANGED,
                       {{"server", route->fp}, {"alias", route->alias}, {"userId", QString::number(*who)}, {"blocked", blocked},
                        {"at", QString::number(atMs)}});
 }
-
-// --- Profiles ---------------------------------------------------------------------------------
 
 void PlexusDmHandler::handleProfilesFetch(ClientRequest& r) {
     if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("profiles:") + QString::number(r.userId))) return;
@@ -346,11 +334,9 @@ void PlexusDmHandler::handleProfilesFetch(ClientRequest& r) {
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) return r.fail(ErrorCode::NotLinked);
 
-    // Only of people the member began or accepted a conversation with; the others are left out without a word.
+    // Only people the member talks with; others are left out silently.
     r.ok({{"server", shown}, {"status", "success"}, {"alias", route->alias}, {"profiles", ctx.plexusDm->profilesJson(r.userId, *route, wanted)}});
 }
-
-// --- The new frames -----------------------------------------------------------------------------------
 
 void PlexusDmHandler::handlePeersFetch(ClientRequest& r) {
     if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Query], QStringLiteral("peers:") + QString::number(r.userId))) return;
@@ -374,7 +360,7 @@ void PlexusDmHandler::handleLookup(ClientRequest& r) {
         r.layer->sendSecure(r.socket, r.response, 1, out);
     };
 
-    // The same budget a local bundle fetch spends, under a key of its own; the hourly one is the service's.
+    // A local bundle fetch's budget under its own key; the hourly one is the service's.
     if (!ctx.services.limiters[app::Limit::Prekey].take(QStringLiteral("plx:") + QString::number(r.userId)))
         return answer(QStringLiteral("rateLimited"));
 
@@ -383,13 +369,12 @@ void PlexusDmHandler::handleLookup(ClientRequest& r) {
     const auto knownSize = known.isUndefined() ? std::optional<uint64_t>(0) : sizeIn(known);
     if (!onlyKey(r.body, "server") || !server || !nameValue.isString() || !knownSize) return r.fail(ErrorCode::InvalidFormat);
 
-    // The answer comes later, to this device.
     if (r.client.deviceState != DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) return answer(QStringLiteral("notLinked"));
 
-    // A name no server would give anyone is found nowhere: answered as not found, as the other server would.
+    // A name no server would give is answered not found, as the other server would.
     if (!isLookupName(name)) return answer(QStringLiteral("notFound"), route->alias);
 
     PlexusDm::Question q;
@@ -413,7 +398,7 @@ void PlexusDmHandler::handleLookup(ClientRequest& r) {
 void PlexusDmHandler::handleRequestsSet(ClientRequest& r) {
     if (!r.loggedIn() || !r.budget(ctx.services.limiters[app::Limit::Chat], QStringLiteral("plxreq:") + QString::number(r.userId))) return;
 
-    // Requests linked or off; banner, bio and status for everyone or nobody there. Either or both, each one of its words.
+    // Requests linked or off; profile shown to everyone or nobody there. Either or both.
     const QJsonObject& o = r.body;
     const QString mode = o.value(QLatin1String("mode")).toString(), profile = o.value(QLatin1String("profile")).toString();
     const bool modeOk = mode == QLatin1String("linked") || mode == QLatin1String("off");
@@ -426,7 +411,7 @@ void PlexusDmHandler::handleRequestsSet(ClientRequest& r) {
         || (profileOk && !ctx.userDatabase.setPlexusProfile(userId, profile == QLatin1String("everyone"))))
         return r.fail(ErrorCode::ServerError);
 
-    // Who sees the banner, bio and status changed: the people there who talk with them get the profile again, hubs a new card.
+    // Profile visibility changed: their contacts there get it again, hubs a new card.
     if (profileOk && ctx.plexusDm) ctx.plexusDm->profileChanged(userId);
     if (profileOk && ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);
     r.ok({{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
@@ -446,8 +431,6 @@ void PlexusDmHandler::handleTestTtl(ClientRequest& r) {
     ctx.plexusDm->setTestTtl(static_cast<qint64>(seconds) * 1000);
     r.ok({{"status", "success"}, {"ttlSeconds", seconds}});
 }
-
-// --- Wiring -------------------------------------------------------------------------------------------
 
 services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
     services::PlexusDm::Host host;
@@ -471,7 +454,7 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
     };
 
     host.online = [&ctx](uint64_t userId) {
-        // Invisible counts as connected here: the sender's text reaches them live anyway, so nothing new is told.
+        // Invisible counts as connected: the text reaches them live anyway, so this tells nothing new.
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients)
             if (static_cast<uint64_t>(c.user.userId()) == userId) return true;

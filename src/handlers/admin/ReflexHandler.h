@@ -3,9 +3,8 @@
  * @brief The server's reflexes, listed, read, saved, deleted, switched and paused.
  * @author SashexSRB
  *
- * Managing them needs Manage Reflexes. What a reflex does is checked by the
- * engine against what the one saving it may do; see ReflexEngine. Commands
- * and actions are for anyone a reflex lets use them, checked on every use.
+ * Managing them needs Manage Reflexes; the engine checks a reflex against what its saver may do.
+ * Commands and actions are checked on every use.
  */
 
 #pragma once
@@ -54,7 +53,7 @@ namespace synapsys::controller {
         /** @brief Uses an action on a message or a member. */
         void handleAction(ClientRequest& r);
 
-        // --- Test runs, history, schedules, versions and saved values: Manage Reflexes ---
+        // Test runs, history, schedules, versions and saved values: Manage Reflexes.
 
         void handleTest(ClientRequest& r);
         void handleHistory(ClientRequest& r);

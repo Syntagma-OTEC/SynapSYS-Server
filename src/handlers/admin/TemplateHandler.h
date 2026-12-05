@@ -3,12 +3,8 @@
  * @brief Importing a server template: roles, categories, channels and their permissions, in one go.
  * @author SashexSRB
  *
- * Only the owner imports. The client has already turned the other app's
- * template into a model::tmpl::Plan; this checks it against the server as it
- * stands, then makes the roles, places them above every existing one, makes
- * the categories and channels with their overwrites, and, when replacing,
- * removes what was there before. What fails half-way is undone. One audit
- * entry records the import.
+ * Only the owner imports a model::tmpl::Plan the client made. New roles go above every existing one; when replacing,
+ * what was there goes. What fails half-way is undone, and one audit entry records the import.
  */
 
 #pragma once

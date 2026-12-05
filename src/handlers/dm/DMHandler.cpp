@@ -35,14 +35,9 @@ namespace synapsys::controller {
 using model::DeviceState;
 
 /**
- * @brief One device's delivery of its mailbox, a page at a time.
- *
- * Nothing is deleted when it is read: the device acknowledges what it has
- * handled, and only that goes. The next page is read once the last one has
- * gone out, so one page at most is held, and the connection's own pace
- * sets how fast. A page is not waited on for its acknowledgement: a request
- * the client keeps unanswered must not hold back the messages after it.
- * What is never acknowledged comes again at the next login.
+ * @brief One device's delivery of its mailbox, a page at a time; only what the device acknowledges is deleted.
+ * One page at most is held, read once the last has gone out; acknowledgements are not waited on, so an unanswered
+ * request cannot hold back later messages. What is never acknowledged comes again at the next login.
  */
 struct MailboxDrain {
     enum class Table { Controls, Messages };
@@ -63,10 +58,7 @@ struct MailboxDrain {
 
     /**
      * @brief The highest row of a table an acknowledgement may delete now.
-     *
-     * A frame sent live carries a row too, and may be acknowledged before
-     * the rows under it have been sent: what this delivery has not sent
-     * yet is not deleted. Nothing is held back once it is past the table.
+     * A live frame's row may be acknowledged before the rows under it were sent; those unsent are not deleted.
      */
     quint64 deletableUpTo(Table which) const {
         if (finished) return std::numeric_limits<quint64>::max();
@@ -102,7 +94,7 @@ namespace {
         return payload;
     }
 
-    /** @brief The control kinds a mailbox holds, and the magic each goes out as; 0 for one this server no longer queues. */
+    /** @brief The magic a mailbox control kind goes out as; 0 for a kind no longer queued. */
     quint32 controlMagic(const QString& kind) {
         if (kind == QLatin1String("REQUEST")) return MAGIC_DM_REQUEST;
         if (kind == QLatin1String("ACCEPT"))  return MAGIC_DM_REQUEST_ACCEPT;
@@ -115,20 +107,8 @@ namespace {
     }
 
     /**
-     * @brief A held or live message as its device receives it.
-     *
-     * The same whether it goes out live or from the mailbox: a received
-     * message as MAGIC_DM_MESSAGE_RECEIVE, a copy of the sender's own as
-     * MAGIC_DM_MESSAGE_SENT_COPY, each with this device's key.
-     *
-     * A row that came over a Plexus link, or a copy of what went to one,
-     * carries that server and its alias (rules/plexus/PlexusDmRules.h);
-     * empty when that link is gone.
-     *
-     * @param m The message.
-     * @param toDeviceId The device it is for.
-     * @param magic Set to the magic it goes out as.
-     * @param label {server, alias} of a link; needed only for such a row.
+     * @brief A message as its device receives it, live or held, with this device's key; @p magic: set to RECEIVE or SENT_COPY.
+     * A row over a link, or a copy of one sent over it, carries that server and alias (@p label); empty once the link is gone.
      */
     QJsonObject messageFrame(const UserDatabase::MailboxedDmMessage& m, const QString& toDeviceId, quint32* magic,
                              const std::function<std::optional<std::pair<QString, QString>>(quint64)>& label = {}) {
@@ -175,11 +155,8 @@ namespace {
 
     /**
      * @brief Sends what is left of the page, or hands the rest over while the peer is behind.
-     *
-     * Once the connection is ahead of its peer, the rest goes from its own
-     * worker after the peer has caught up, before anything else it asks for,
-     * and the worker serves others meanwhile. The layer lives as long as the
-     * connection, which is as long as the rest can run.
+     * The rest then goes from the connection's own worker once the peer catches up, before anything else it asks for.
+     * The layer lives as long as the connection, so as long as the rest can run.
      */
     void sendHeld(const std::shared_ptr<MailboxDrain>& held, SocketType clientSocket, SecureLayer* secureLayer) {
         const auto later = [&] {
@@ -193,7 +170,7 @@ namespace {
 
             const auto& m = held->control[held->nextControl++];
             const quint32 magic = controlMagic(m.kind);
-            if (magic == 0) continue;   // a kind this server no longer queues; its row goes with the rest at an acknowledgement
+            if (magic == 0) continue;   // a kind no longer queued; its row goes at the next acknowledgement
             secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(m.payload, m.id, "controls"));
             held->controlsSent = m.id;
         }
@@ -211,12 +188,7 @@ namespace {
         if (held->pageSent) held->pageSent();
     }
 
-    /**
-     * @brief Spends one write from the account's budget, quietly.
-     *
-     * For the uploads nothing answers: each is a database write, and one
-     * past the budget is dropped as a malformed one would be.
-     */
+    /** @brief Spends one write from the account's budget for uploads nothing answers; one past it is dropped like a malformed one. */
     bool quietWriteBudget(ServerContext& ctx, const Client& client, const QString& prefix = QString()) {
         const QString key = prefix + QString::number(client.user.userId());
         if (!ctx.services.limiters[app::Limit::Chat].take(key)) return false;
@@ -224,14 +196,9 @@ namespace {
     }
 
     /**
-     * @brief Sends a frame to every session one account has open.
-     *
-     * Looked up under the lock, sent outside it: a send can block on a slow
-     * peer, and holding state.mutex across it wedges the accept thread. Each
-     * whole channel is kept, so a connection ending mid-send cannot have its
-     * descriptor reissued underneath the send.
-     *
-     * @return Whether at least one session took it.
+     * @brief Sends a frame to every session one account has open. @return Whether at least one took it.
+     * Looked up under the lock, sent outside it: a send can block, and holding state.mutex wedges the accept thread.
+     * Each channel is kept whole, so an ending connection cannot have its descriptor reissued mid-send.
      */
     bool deliverToSessions(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& payload) {
         return deliverToAccounts(ctx, QSet<uint64_t>{ userId }, magic, payload) > 0;
@@ -243,10 +210,7 @@ namespace {
     /** @brief Most one-time prekeys held for one device; anything past it is dropped. */
     constexpr int kMaxOpksPerDevice = 300;
 
-    /**
-     * @brief The largest first message a request to someone here carries on, in bytes of its compact JSON (a
-     *        friend request, a few hundred bytes); well inside what the control mailbox holds.
-     */
+    /** @brief Compact JSON bytes of a request's first message (a friend request is a few hundred); well inside the control mailbox. */
     constexpr int kMaxLocalFirstBytes = 16 * 1024;
 
     using devices::isBase64Of;
@@ -271,12 +235,8 @@ namespace {
 
     /**
      * @brief Whether this account may send another session control message now.
-     *
-     * A request, an answer or an ending each reaches, or is held for, one
-     * other device, and there is no reason to send many a minute. Counted
-     * under the prekey limiter, whose budget is of the same order; the
-     * silent requests that set up sessions between devices under a key of
-     * their own, as each conversation takes one per device.
+     * Each reaches or is held for one device, and few a minute are needed: the prekey limiter's budget, with silent
+     * device session requests under their own key, as each conversation takes one per device.
      */
     bool dmControlBudget(ServerContext& ctx, const Client& client, const char* prefix = "") {
         const QString key = QLatin1String(prefix) + QString::number(client.user.userId());
@@ -284,14 +244,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Whether this account may send another direct message now.
-     *
-     * The chat limiter's budget, under a key of its own, so direct messages
-     * and channel messages each get the operator's rate rather than sharing it.
-     *
-     * @return 0 when allowed, otherwise seconds to wait.
-     */
+    /** @brief Seconds to wait before another direct message, 0 when allowed; the chat budget under its own key, not shared with channels. */
     int dmMessageWait(ServerContext& ctx, const Client& client) {
         const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
         if (!ctx.services.limiters[app::Limit::Chat].take(key)) return std::max(1, ctx.services.limiters[app::Limit::Chat].secondsUntilUnlocked(key));
@@ -325,13 +278,12 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
     const bool same = current.found && current.dhPublicKey.toLower() == dhPubKeyHex && current.signPublicKey == signPubKeyB64;
 
     if (!reset) {
-        // Keys are given once: only starting over replaces them, and the same
-        // keys again are no change. Asked again in the write's transaction,
-        // so two first devices uploading at once cannot both set theirs.
+        // Keys are set once; only starting over replaces them. Checked again in the write's transaction, so two
+        // first devices uploading at once cannot both set theirs.
         if (same) return;
 
-        // Tried twice: the write can lose a deadlock to other writes of the row or of the key log, and the
-        // device's first list follows right behind it. A second failure is said, so the device does not wait on keys never kept.
+        // Tried twice: the write can lose a deadlock, and the first list follows right behind. A second failure
+        // is reported, so the device does not wait on keys never kept.
         UserDatabase::KeyWrite written = ctx.userDatabase.setFirstDmIdentityKeys(userId, dhPubKeyHex, signPubKeyB64);
         if (written == UserDatabase::KeyWrite::Failed)
             written = ctx.userDatabase.setFirstDmIdentityKeys(userId, dhPubKeyHex, signPubKeyB64);
@@ -350,8 +302,8 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
         return;
     }
 
-    // Start over: new keys, and nothing left of any device, its sync log included. The caller is the first device of the account now.
-    // The files the old log kept are its no more, let go of in the same turn of the account's pins.
+    // Start over: new keys, every device wiped with its sync log, and the caller is the first device. Files the old
+    // log kept are let go of in the same turn of the account's pins.
     bool cleared = false;
     {
         const auto pinLock = lockSyncPins(userId);
@@ -365,7 +317,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
         return;
     }
 
-    // Every other connection and every other way back in without the password ends with the old devices.
+    // Every other connection and every way back in without the password ends with the old devices.
     disconnectUserSessions(ctx, userId, QStringLiteral("DEVICE_REMOVED"), r.socket);
     endAccountLink(userId, nullptr, QStringLiteral("RESET"));
     endAccountSyncPeers(userId, QStringLiteral("RESET"));
@@ -374,7 +326,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
     ctx.userDatabase.bindResumeChainDevice(r.client.resumeChain, userId, r.client.deviceId);
     drain_.reset();
 
-    // The nonce is the one the last hello answer handed out, not spent yet: told again, as every hello answer does.
+    // The last hello's unspent nonce, sent again as every hello answer does.
     r.layer->sendSecure(r.socket, MAGIC_DEVICE_HELLO_RESPONSE, 0,
                         {{"status", "success"}, {"state", "first"}, {"maxDevices", maxDevices()},
                          {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
@@ -382,7 +334,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
     announceDeviceList(ctx, userId, 0);
     recordAudit(ctx, userId, model::AuditAction::DeviceReset, model::AuditTarget::User, userId);
 
-    // Its hub cards name the old signing key: new ones go out.
+    // Hub cards named the old signing key: new ones go out.
     if (ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);
 }
 
@@ -409,7 +361,7 @@ void DMHandler::handlePrekeyUpload(ClientRequest& r) {
     if (!quietWriteBudget(ctx, r.client)) return;
     if (!r.wellFormed) return;
 
-    // Under the device this connection named: each device has its own.
+    // Each device has its own prekeys.
     const uint64_t userId = r.userId;
     const QString deviceId = r.client.deviceId;
 
@@ -422,17 +374,14 @@ void DMHandler::handlePrekeyUpload(ClientRequest& r) {
         if (!isKeyId(keyIdStr) || !isBase64Of(pubKey, crypto_scalarmult_BYTES) || !isBase64Of(sig, crypto_sign_BYTES)) {
             qWarning() << "Ignoring a malformed signed prekey from" << userId;
         } else if (!signedPrekeyIsValid(userId, deviceId, keyIdStr.toLongLong(), pubKey, sig)) {
-            // Every peer would refuse it anyway; not handing it out keeps a
-            // stale or broken client from leaving a key nobody can use.
+            // Every peer would refuse it; dropping it keeps a broken client from leaving an unusable key.
             qWarning() << "Ignoring a signed prekey from" << userId << "that its identity key did not sign for its device";
         } else {
             ctx.userDatabase.upsertSignedPrekey(userId, deviceId, keyIdStr.toLongLong(), pubKey, sig, createdAtMs);
         }
     }
 
-    // The whole set the device holds, sent in place of what was on file:
-    // a key it no longer has would be handed out, and the request made with
-    // it could never be answered.
+    // The device's whole set replaces the file: a key it no longer has would be handed out and never answered.
     if (r.body["replace"].toBool() && r.body["opks"].isArray())
         ctx.userDatabase.deleteOneTimePrekeys(userId, deviceId);
 
@@ -447,7 +396,7 @@ void DMHandler::handlePrekeyUpload(ClientRequest& r) {
                 keys.push_back({keyIdStr.toLongLong(), pubKey});
         }
 
-        // Bounded per device: the table is not a place to park data.
+        // The table is not a place to park data.
         const int room = kMaxOpksPerDevice - ctx.userDatabase.countOneTimePrekeys(userId, deviceId);
         if (room < keys.size()) keys.resize(std::max(0, room));
         if (!keys.isEmpty())
@@ -463,7 +412,7 @@ void DMHandler::handleDmIdentityRequest(ClientRequest& r) {
         int wait = ctx.services.limiters[app::Limit::Prekey].secondsUntilUnlocked(requesterKey);
         return r.fail(ErrorCode::RateLimited, {{"retryAfter", wait}});
     }
-    ctx.services.limiters[app::Limit::Prekey].recordFailure(requesterKey);   // count this request toward the window
+    ctx.services.limiters[app::Limit::Prekey].recordFailure(requesterKey);   // every request counts
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
@@ -494,23 +443,18 @@ void DMHandler::handlePrekeyBundleRequest(ClientRequest& r) {
     r.echo("userId", userIdStr);
     const bool own = targetUserId == r.userId;
 
-    // A bundle starts a conversation, and spends one of the target's keys.
     if (!own) {
         if (const auto refusal = blockRefusal(ctx, r.userId, targetUserId)) return r.fail(*refusal);
     }
 
-    // The devices the signed list holds; one's own without the asking device,
-    // which sets up sessions with its siblings.
+    // The signed list's devices; one's own without the asking device, which sets up sessions with its siblings.
     const UserDatabase::DeviceList list = ctx.userDatabase.deviceList(targetUserId);
     if (!list.found) return r.fail(ErrorCode::NoPrekeyBundle);
     QStringList wanted = list.devices;
     if (own) wanted.removeAll(r.client.deviceId);
 
-    // Bounded for the target as well: each answer spends one of each device's
-    // one-time keys, and a pool anyone could drain would be no pool. Past
-    // that, the bundle comes without them rather than not at all: refused,
-    // one member asking over and over would keep everyone else from
-    // reaching the target.
+    // Bounded per target too, since each answer spends one-time keys; past it the bundle comes without them,
+    // not refused, so one member asking over and over cannot keep everyone else from reaching the target.
     const QString targetKey = QStringLiteral("target:") + userIdStr;
     const bool spendsOpk = ctx.services.limiters[app::Limit::Prekey].isAllowed(targetKey);
     if (spendsOpk) ctx.services.limiters[app::Limit::Prekey].recordFailure(targetKey);
@@ -537,7 +481,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
     const QString toUserIdStr = QString::number(toUserId);
     const QString messageId = obj["messageId"].toString().trimmed();
 
-    // Every refusal names the conversation, and an edit's the message it was for.
+    // Refusals name the conversation, and an edit's the message.
     r.echo("toUserId", toUserIdStr);
     if (edit) r.echo("messageId", messageId);
     bool refused = false;
@@ -546,8 +490,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         r.fail(code, std::move(extra));
     };
 
-    // Every send is answered, taken or not, in the order sent: the sender
-    // matches the answers to its sends and resends only what was refused.
+    // Every send is answered in order, taken or not: the sender matches answers and resends only what was refused.
     // Never a success while an exception unwinds: the caller answers that one.
     const int exceptionsAtEntry = std::uncaught_exceptions();
     const auto answer = qScopeGuard([&] {
@@ -562,13 +505,13 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         return;
     }
 
-    // Opaque, but of a shape: each device hands these to its own crypto.
+    // Opaque but shaped: each device hands these to its own crypto.
     devices::Envelope envelope;
     if (const QString error = devices::parseEnvelope(obj, maxDevices(), &envelope); !error.isEmpty()) {
         refuse(error);
         return;
     }
-    // A number, as the sender's clock says; carried, never trusted.
+    // The sender's clock: carried, never trusted.
     const QJsonValue sentAt = obj["timestamp"];
     const qint64 timestampMs = sentAt.isDouble() ? sentAt.toInteger() : sentAt.toString().toLongLong();
 
@@ -585,23 +528,20 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         return;
     }
 
-    // To oneself: a control for the account's other devices only (a request
-    // answered, a device's name, new account keys), keyed to them alone. Never an edit.
+    // To oneself: a control for the account's other devices only, keyed to them alone. Never an edit.
     const bool toSelf = toUserId == fromUserId;
     if (toSelf && edit) {
         refuse(ErrorCode::InvalidFormat);
         return;
     }
 
-    // Only between two people who agreed to talk. Without this any account
-    // could push ciphertext, and fill the mailbox, of anyone on the server.
+    // Only between people who agreed to talk, or anyone could push ciphertext into anyone's mailbox.
     if (!toSelf && !ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
         refuse(ErrorCode::NoDmSession);
         return;
     }
 
-    // Exactly the devices that can read it, at the lists it was made for: a
-    // device added or removed meanwhile would otherwise get nothing, or a key
+    // Exactly the devices of the lists it was made for: one added or removed meanwhile would get nothing, or a key
     // it should not have. The sender fetches the lists again and resends.
     const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(fromUserId, true);
     const UserDatabase::DeviceList theirs = toSelf ? UserDatabase::DeviceList{} : ctx.userDatabase.deviceList(toUserId, true);
@@ -609,7 +549,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
     ourOthers.removeAll(fromDeviceId);
     const quint32 theirVersion = toSelf ? (ours.found ? ours.version : 0) : (theirs.found ? theirs.version : 0);
 
-    // The caller's device as the list has it now, not as it had it at hello: a device removed since sends nothing.
+    // The caller's device as listed now, not at hello: one removed since sends nothing.
     if (!ours.found || !ours.devices.contains(fromDeviceId)) {
         refuse(ErrorCode::DeviceNotLinked);
         return;
@@ -663,8 +603,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         held.copyTo = copyTo;
     };
 
-    // One's own control: held for each of the other devices, as their copies of what one sends are,
-    // and within the same share of each one's mailbox.
+    // One's own control: held for each other device like sent copies, within the same mailbox share.
     if (toSelf) {
         for (const devices::KeyEntry& key : envelope.keys) {
             fill(key, fromUserId);
@@ -680,10 +619,8 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         return;
     }
 
-    // Each of the recipient's devices. For a recipient who keeps a mailbox it
-    // is held first, and goes out with its row: a frame written into a
-    // connection that is already dying is then not lost. Bounded per device,
-    // and per sender within that.
+    // With the mailbox on it is held first and goes out with its row, so a frame written into a dying connection
+    // is not lost. Bounded per device, and per sender within that.
     const bool mailboxOn = ctx.userDatabase.getDmMailboxPreference(toUserId);
     bool reached = false, full = false, failed = false;
     for (const devices::KeyEntry& key : envelope.keys) {
@@ -707,17 +644,15 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         if (deliverToDevice(ctx, toUserId, key.deviceId, magic, frame)) reached = true;
     }
 
-    // Told, not assumed: a message that reached no device would otherwise
-    // vanish with the sender none the wiser. Its own copies do not go then.
+    // A message that reached no device is reported, not silently lost; its own copies then do not go.
     if (!reached) {
         if (!mailboxOn) refuse(ErrorCode::RecipientOfflineNoMailbox);
         else refuse(full && !failed ? ErrorCode::MailboxFull : ErrorCode::ServerError);
         return;
     }
 
-    // The sender's other devices keep the conversation too: held whatever the
-    // mailbox switch says, as the account's own, within the share any one
-    // sender has of a device's mailbox, so one's own copies cannot fill it.
+    // The sender's other devices get copies, held whatever the mailbox switch says, within one sender's share so
+    // they cannot fill it.
     for (const devices::KeyEntry& key : envelope.keys) {
         if (!key.own) continue;
         fill(key, toUserId);
@@ -740,13 +675,13 @@ void DMHandler::handleDmMailboxPrefUpdate(ClientRequest& r) {
 
     bool enabled = r.body["enabled"].toBool(true);
     ctx.userDatabase.setDmMailboxPreference(r.userId, enabled);
-    r.client.user.setDmMailboxEnabled(enabled);   // keep the in-memory Client copy in sync too
+    r.client.user.setDmMailboxEnabled(enabled);   // keep the in-memory copy in sync
 }
 
 void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
 
-    // This device's own count: each device keeps its own pool.
+    // Each device keeps its own pool.
     const int opkCount = ctx.userDatabase.countOneTimePrekeys(userId, client.deviceId);
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
 
@@ -762,7 +697,7 @@ void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secure
     if (!drain_ || drain_->finished) return;
     MailboxDrain& d = *drain_;
 
-    // The page before has to have gone out in full first.
+    // The page before must have gone out in full.
     if (d.pageTop != 0 && (d.nextControl < d.control.size() || d.nextMessage < d.messages.size())) return;
 
     d.pageTop = 0;
@@ -771,9 +706,7 @@ void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secure
     d.nextControl = 0;
     d.nextMessage = 0;
 
-    // Controls first, as the conversations they belong to come before the
-    // messages in them. A page of only kinds this server no longer queues is
-    // skipped over, as there is nothing in it to wait for.
+    // Controls first: conversations come before their messages. A page of only dropped kinds is skipped.
     while (d.table == MailboxDrain::Table::Controls && d.pageTop == 0) {
         d.control = ctx.userDatabase.dmControlPage(d.userId, d.deviceId, d.controlsRead, kMailboxPageRows, kMailboxPageBytes);
         if (d.control.isEmpty()) {
@@ -803,8 +736,7 @@ void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secure
 }
 
 void DMHandler::handleDmMailboxAck(ClientRequest& r) {
-    // Quietly, like the other fire-and-forget uploads: nothing answers an
-    // acknowledgement, and one that is refused comes again with the next.
+    // Quiet: nothing answers an acknowledgement, and a refused one comes again with the next.
     if (!r.loggedIn()) return;
 
     const QString key = QString::number(r.userId);
@@ -812,23 +744,21 @@ void DMHandler::handleDmMailboxAck(ClientRequest& r) {
     if (!r.wellFormed) return;
     const QJsonObject& obj = r.body;
 
-    // Either key may be missing; one that is there has to be a good id, or
-    // the whole frame is dropped.
+    // Either key may be missing; a bad id drops the whole frame.
     std::optional<quint64> messages, controls;
     if (obj.contains("messages") && !(messages = json::userIdIn(obj.value("messages")))) return;
     if (obj.contains("controls") && !(controls = json::userIdIn(obj.value("controls")))) return;
     if (!messages && !controls) return;
 
-    // An id only goes up: a lower one is a late copy of what was acknowledged.
-    // And no higher than what this connection's own delivery has sent, as a
-    // live frame's id can be acknowledged before the rows under it were sent.
+    // An id only goes up, a lower one being a late copy; and never past what this delivery has sent, as a live
+    // frame can be acknowledged before the rows under it were sent.
     const quint64 messagesCap = drain_ ? drain_->deletableUpTo(MailboxDrain::Table::Messages) : 0;
     const quint64 controlsCap = drain_ ? drain_->deletableUpTo(MailboxDrain::Table::Controls) : 0;
     const quint64 messagesUpTo = messages ? std::min(*messages, messagesCap) : 0;
     const quint64 controlsUpTo = controls ? std::min(*controls, controlsCap) : 0;
     if (messagesUpTo <= ackedMessages_ && controlsUpTo <= ackedControls_) return;
 
-    // Only this device's rows: another device of the account still has its own to fetch.
+    // Only this device's rows: the account's other devices still have their own to fetch.
     if (!ctx.userDatabase.acknowledgeDmMailbox(r.userId, r.client.deviceId,
                                                messagesUpTo > ackedMessages_ ? messagesUpTo : 0,
                                                controlsUpTo > ackedControls_ ? controlsUpTo : 0))
@@ -842,14 +772,13 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, const QString& toDevice
                                       const QString& fromDeviceId, const QString& kind, quint32 liveMagic,
                                       const QJsonObject& relayPayload, bool alwaysHold)
 {
-    // For a recipient who keeps a mailbox it is held first and goes out with
-    // its row, as a message does: a frame written into a dying connection is
-    // not lost, the device acknowledges the row when it has handled it.
+    // With the mailbox on it is held first and goes out with its row, as a message does, so a dying connection
+    // loses nothing; the device acknowledges the row once handled.
     const bool mailboxOn = alwaysHold || ctx.userDatabase.getDmMailboxPreference(toUserId);
     quint64 rowId = 0;
     if (mailboxOn) rowId = ctx.userDatabase.queueDmControl(toUserId, toDeviceId, fromUserId, fromDeviceId, kind, relayPayload);
 
-    // Same as the message path: the one connection that device has open.
+    // The one connection that device has open.
     const bool delivered = deliverToDevice(ctx, toUserId, toDeviceId, liveMagic,
                                            rowId != 0 ? withMailboxRow(relayPayload, rowId, "controls") : relayPayload);
     if (delivered || mailboxOn) {
@@ -857,8 +786,7 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, const QString& toDevice
         return;
     }
 
-    // An edit is a message: held only for someone who has the mailbox on,
-    // like the message it changes. Nothing waits for one who has it off.
+    // An edit is held only with the mailbox on, like the message it changes.
     if (kind == QLatin1String("EDIT")) return;
 
     if (ctx.userDatabase.queueDmControl(toUserId, toDeviceId, fromUserId, fromDeviceId, kind, relayPayload) == 0) {
@@ -879,17 +807,15 @@ void DMHandler::handleDmRequest(ClientRequest& r) {
     if (obj.contains("device") && !obj["device"].isBool()) return;
     if (obj.contains("replaces") && !obj["replaces"].isBool()) return;
 
-    // A device session is silent: one more device of a conversation already
-    // agreed to, or one of the account's own. Otherwise it asks a person.
+    // A device session is silent: another device of an agreed conversation, or of the account. Otherwise it asks a person.
     const bool deviceSession = obj["device"].toBool(false);
     const uint64_t fromUserId = r.userId;
     const QString fromDeviceId = r.client.deviceId;
     const bool own = fromUserId == toUserId;
     if (own && (!deviceSession || toDeviceId == fromDeviceId)) return;
 
-    // A person's request may carry its first message (a friend request to someone here, sealed like any
-    // message and read by nobody here). Read as a linked server's first message is; only the recipient device's key
-    // goes on with it, as their server hands a device its own. One that does not read drops the whole frame.
+    // A request may carry its first message, sealed and read by nobody here; only the recipient device's key goes
+    // on with it. One that does not parse drops the whole frame.
     QJsonObject first;
     if (obj.contains("first")) {
         if (deviceSession || own) return;
@@ -904,7 +830,7 @@ void DMHandler::handleDmRequest(ClientRequest& r) {
 
     if (!dmControlBudget(ctx, r.client, deviceSession ? "devsession:" : "")) return;
 
-    // Someone who is there to answer: not a banned account, not an id nobody has.
+    // Not a banned account, nor an id nobody has.
     if (!own && !ctx.userDatabase.userExists(toUserId)) return;
 
     if (!own) {
@@ -912,15 +838,14 @@ void DMHandler::handleDmRequest(ClientRequest& r) {
             return r.fail(*refusal, {{"toUserId", QString::number(toUserId)}});
     }
 
-    // To a device the recipient's list holds: one removed or never listed gets nothing.
+    // A device removed or never listed gets nothing.
     if (!isListedDevice(ctx, toUserId, toDeviceId))
         return r.fail(ErrorCode::DevicesChanged, {{"toUserId", QString::number(toUserId)}, {"toDeviceId", toDeviceId}});
 
     if (deviceSession) {
         if (!own && !ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
     } else {
-        // A timed-out member starts no new conversations; ones already accepted
-        // go on, end to end, between the two of them.
+        // A timed-out member starts no new conversations; accepted ones go on.
         if (!timeoutRefusal(ctx, fromUserId).isEmpty()) return r.fail(ErrorCode::TimedOut);
 
         if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
@@ -939,8 +864,7 @@ void DMHandler::handleDmRequest(ClientRequest& r) {
     relayPayload["spkKeyId"]            = obj["spkKeyId"].toString();
     if (obj.contains("opkKeyId")) relayPayload["opkKeyId"] = obj["opkKeyId"].toString();
     relayPayload["ephemeral"]           = obj["ephemeral"].toBool(false);
-    // The requester held a session with that device when it built this one: a
-    // replacement, never a crossing of two first setups.
+    // A replacement of a session the requester held, never a crossing of two first setups.
     relayPayload["replaces"]            = deviceSession && obj["replaces"].toBool(false);
 
     relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, fromDeviceId, QStringLiteral("REQUEST"), MAGIC_DM_REQUEST,
@@ -962,14 +886,13 @@ void DMHandler::handleDmRequestAccept(ClientRequest& r) {
     // A request sent before the block is left waiting; rejecting it still works.
     if (const auto refusal = blockRefusal(ctx, fromUserId, toUserId)) return r.fail(*refusal);
 
-    // Answered to the device that asked, which must still be one of the requester's.
+    // The asking device must still be one of the requester's.
     if (!isListedDevice(ctx, toUserId, toDeviceId)) return;
 
-    // Only the person the request was sent to can accept it, and only once:
-    // their other devices learn of it from this one, not from here.
+    // Only the person asked accepts, once: their other devices learn of it from this one, not from here.
     if (!ctx.userDatabase.acceptDmSession(fromUserId, toUserId)) {
-        // Accepted already (another device of the same person was first): silent, as before. No request left at all
-        // (canceled, or the requester gone; protocol 62): said, so the device drops it quietly. Nothing else is told.
+        // Accepted already by another of their devices: silent. No request left (canceled, or the requester
+        // gone): said, so the device drops it quietly. Nothing else is told.
         if (ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
             qWarning() << "Ignoring a DM accept from" << fromUserId << "for" << toUserId << "accepted already";
             return;
@@ -998,9 +921,7 @@ void DMHandler::handleDmRequestReject(ClientRequest& r) {
     if (!dmControlBudget(ctx, r.client)) return;
     if (!isListedDevice(ctx, toUserId, toDeviceId)) return;
 
-    // Not declined but unanswerable: made with a key this device no longer
-    // holds. A device session's request is answered so in an accepted
-    // conversation, or between one's own devices, and changes nothing here.
+    // KEYS: made with a key this device no longer holds; in an accepted conversation or between own devices it changes nothing here.
     const bool unanswerable = obj["reason"].toString() == QLatin1String("KEYS");
     const bool deviceLevel = unanswerable && (own || ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId));
     if (!deviceLevel && (own || !ctx.userDatabase.rejectDmSession(fromUserId, toUserId))) return;
@@ -1028,12 +949,10 @@ void DMHandler::handleDmSessionEnd(ClientRequest& r) {
     if (fromUserId == toUserId) return;
     if (!dmControlBudget(ctx, r.client)) return;
 
-    // Nothing to end means nothing to tell the other side: otherwise anyone
-    // could fill anyone's mailbox with endings of conversations never had.
+    // Nothing to end, nothing told, or anyone could fill a mailbox with endings of conversations never had.
     if (!ctx.userDatabase.endDmSession(fromUserId, toUserId)) return;
 
-    // The conversation ends on every device of both: each of the recipient's,
-    // and each of the sender's but this one, which is told whose conversation it was.
+    // Ends on every device of both but this one; the sender's others are told whose conversation it was.
     const QString fromDeviceId = r.client.deviceId;
     const QJsonObject toThem{ {"fromUserId", QString::number(fromUserId)}, {"fromDeviceId", fromDeviceId} };
     for (const QString& device : ctx.userDatabase.deviceList(toUserId).devices)
@@ -1057,8 +976,7 @@ void DMHandler::handleBlockSet(ClientRequest& r) {
     r.echo("userId", whoStr);
     const uint64_t by = r.userId;
 
-    // Each change reaches every device of the account; a loop of them would
-    // be a way to make all of them redraw everything over and over.
+    // Each change redraws every device of the account, so a loop of them is bounded.
     const QString key = QStringLiteral("block:") + QString::number(by);
     auto& limiter = ctx.services.limiters[app::Limit::Chat];
     if (!limiter.take(key)) return r.fail(ErrorCode::RateLimited, {{"retryAfter", std::max(1, limiter.secondsUntilUnlocked(key))}});
@@ -1069,7 +987,7 @@ void DMHandler::handleBlockSet(ClientRequest& r) {
     if (!blocked) {
         error = ctx.services.blocks.unblock(by, who);
     } else if (who != by && !ctx.userDatabase.userExists(who)) {
-        // Only someone who is there: not an id nobody has, which would only fill the list.
+        // An id nobody has would only fill the list.
         error = text(ErrorCode::InvalidUserId);
     } else if (ctx.plexusDm && ctx.services.blocks.between(by, who) != services::BlockList::Between::First
                && static_cast<int>(ctx.services.blocks.blockedBy(by).size()) + ctx.plexusDm->memberBlockCount(by) >= services::BlockSet::kMaxPerUser) {
@@ -1083,7 +1001,6 @@ void DMHandler::handleBlockSet(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"userId", whoStr}});
 
-    // Every device of the account hides them, or shows them again, at once.
     deliverToSessions(ctx, by, MAGIC_BLOCKS_CHANGED,
                       {{"userId", whoStr}, {"blocked", blocked}, {"at", QString::number(atMs)}});
 }

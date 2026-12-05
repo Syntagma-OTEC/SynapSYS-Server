@@ -3,15 +3,8 @@
  * @brief Media channels: their galleries and albums.
  * @author SashexSRB
  *
- * Whoever sees a media channel reads its gallery, all of it or one kind of
- * item, a page at a time, and its albums. Items themselves are posted as
- * messages (ChatHandler, kind "media"), and edited, deleted and reacted to as
- * any message is; their comments are their threads' messages.
- *
- * An album holds only the channel's own items, each checked to be one when
- * it is put in. Whoever may add items there makes albums; their maker, or
- * whoever manages media there, changes or deletes them, the latter on the
- * record.
+ * Items are posted as messages (ChatHandler). An album holds only the channel's own items, checked when put in;
+ * its maker or a media manager (on the record) changes or deletes it.
  */
 
 #pragma once

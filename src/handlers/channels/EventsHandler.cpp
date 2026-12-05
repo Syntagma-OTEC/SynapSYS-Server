@@ -55,11 +55,7 @@ namespace {
         return QStringLiteral("events:") + QString::number(userId);
     }
 
-    /**
-     * @brief Reads what an event is from a request: its words, its times, how it repeats, and the rest.
-     * @param error Set to why, when the request is not one.
-     * @return Whether it was one.
-     */
+    /** @brief Reads an event from a request: words, times, repeats and the rest; @p error says why when it is not one. */
     bool readEvent(ServerContext& ctx, uint64_t actorId, const QJsonObject& o, EventRecord& r, ErrorCode* error) {
         auto fail = [error](ErrorCode why) { *error = why; return false; };
 
@@ -338,10 +334,8 @@ void EventsHandler::handleRsvp(ClientRequest& r) {
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) return r.fail(ErrorCode::EventNotFound);
     if (!hasPermission(access.perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
-    // An answer is a row per occurrence, with its form answers. A repeating
-    // event takes them for its last kMaxOccurrences occurrences and up to a
-    // year ahead, not occurrence after occurrence from its first to 2200.
-    // Taking an answer back is always possible; a one-off event has one.
+    // An answer is a row per occurrence. A repeating event takes them for its last kMaxOccurrences occurrences and
+    // up to a year ahead, not every one to 2200. Taking an answer back is always possible.
     const events::EventInfo& info = access.event->info;
     if (!status.isEmpty() && info.repeat != events::Repeat::None) {
         static constexpr qint64 kYearMs = 366ll * 24 * 3600 * 1000;

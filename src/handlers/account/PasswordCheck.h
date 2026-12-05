@@ -7,7 +7,7 @@
 
 namespace synapsys::controller {
 
-    /** @brief Whether @p credential, or the pre-53 @p legacy one beside it, opens @p stored (a password or a code) of @p accountId. */
+    /** @brief Whether @p credential, or the older-format @p legacy one beside it, opens @p stored (a password or a code) of @p accountId. */
     bool opens(const QString& stored, const QString& accountId, const QString& credential, const QString& legacy);
 
     /** @brief The budget key for password checks made from inside a session. */
@@ -16,7 +16,7 @@ namespace synapsys::controller {
     /** @brief Holds one password check per account from asking the limiter to telling it, so parallel guesses all count. */
     class OneCheckAtATime {
     public:
-        /** @param key The account, as the limiter knows it; a second check waits briefly for its turn. */
+        /** @brief @p key: the account as the limiter knows it; a second check waits briefly for its turn. */
         explicit OneCheckAtATime(const QString& key);
         ~OneCheckAtATime();
         OneCheckAtATime(const OneCheckAtATime&) = delete;

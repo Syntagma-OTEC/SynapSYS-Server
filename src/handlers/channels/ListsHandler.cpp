@@ -341,10 +341,8 @@ void ListsHandler::handleDelete(ClientRequest& r) {
     if (!access.item || !hasPermission(access.perms, ViewChannel)) return r.fail(ErrorCode::ItemNotFound);
     if (!access.mayChange) return r.fail(ErrorCode::Forbidden);
 
-    // Deleting is its maker's, not its assignee's: being given an item to do
-    // is not being given it to throw away. Its comments go with it, so its
-    // maker deletes it alone only while every comment is theirs too; past
-    // either, it is moderation, and goes on the record.
+    // Deleting is its maker's, not its assignee's. Its comments go with it, so the maker deletes alone only while
+    // every comment is theirs; past either, it is moderation, on the record.
     const bool moderator = hasPermission(access.perms, ManageListItems)
                         && mayModerateAuthor(ctx, r.userId, access.item->info.createdBy);
     const bool maker = access.item->info.createdBy == r.userId;
@@ -355,8 +353,7 @@ void ListsHandler::handleDelete(ClientRequest& r) {
     const bool othersComments = ctx.messageController.othersWroteIn(comments, r.userId);
     if (!moderator && (!maker || othersComments)) return r.fail(ErrorCode::Forbidden);
 
-    // The comments go with it: only if the deleter outranks every author in
-    // them. Whoever only opened the thread and wrote nothing has nothing in it.
+    // The comments go with it only if the deleter outranks every author in them.
     if (!comments.empty()) {
         for (const uint64_t writer : ctx.messages.authorsIn(threadId))
             if (!mayModerateAuthor(ctx, r.userId, writer)) return r.fail(ErrorCode::Forbidden);
@@ -430,8 +427,6 @@ void ListsHandler::handleSettingsSave(ClientRequest& r) {
                 { {"name", ctx.messages.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
 }
-
-// --- Templates --------------------------------------------------------------------------
 
 void ListsHandler::handleTemplates(ClientRequest& r) {
     if (!r.loggedIn()) return;

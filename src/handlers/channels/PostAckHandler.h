@@ -3,11 +3,8 @@
  * @brief Announcement posts that ask their readers to confirm: Got it, how many did, and reminding the rest.
  * @author SashexSRB
  *
- * A post asks when its author ticked "Ask readers to confirm": the server
- * keeps who pressed Got it. Everyone who sees the channel learns how many
- * did, of how many could; its author and whoever manages posts there learn
- * who has not, and may remind them once every 12 hours. A reminder is told
- * at once to those online and kept for the inbox, until they press Got it.
+ * Readers learn only how many confirmed; its author and managers learn who has not. A reminder reaches those
+ * online at once and stays in the inbox until they press Got it.
  */
 
 #pragma once

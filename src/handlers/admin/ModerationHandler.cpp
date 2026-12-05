@@ -29,8 +29,7 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
     UserAction action = userActionFromString(actionStr);
     if (action == UserAction::Unknown) return r.fail(ErrorCode::UnknownAction);
 
-    // Read live, not from client.user: a role taken away five seconds ago
-    // still shows on the connection's copy.
+    // Read live: a role taken away a moment ago still shows on the connection's copy.
     const uint64_t actorId = r.userId;
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     if (!hasPermission(actorPerms, static_cast<Permission>(permissionFor(action)))) return r.fail(ErrorCode::Forbidden);
@@ -46,9 +45,8 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
     User target = ctx.userDatabase.getUserAnyStatus(targetUserId);
     if (target.userId() == 0) return r.fail(ErrorCode::UserNotFound);
 
-    // Nobody outranks the owner, and a moderator acts only on people below
-    // them. A role is given or taken on the same terms, one's own roles
-    // aside, and is bounded by the role as well, below.
+    // Nobody outranks the owner, and a moderator acts only on people below them. Roles are given or taken
+    // on the same terms, one's own aside, and bounded by the role too.
     MemberActions members(ctx);
     const auto by = members.authorize(Actor::user(actorId), targetUserId,
                                       actionNeedsRank(action) ? MemberActions::Rank::Always : MemberActions::Rank::NotOnSelf);
@@ -83,14 +81,12 @@ void ModerationHandler::handleUserManagement(ClientRequest& r) {
             break;
 
         case UserAction::Delete:
-            // What the account wrote stays, under its id: removing it is the
-            // account holder's choice, made when they delete it themselves.
+            // What the account wrote stays under its id: removing it is the holder's choice when they delete it themselves.
             if (!members.deleteAccount(*by, target, services::AccountDeletion{})) return r.fail(ErrorCode::ActionFailed);
             break;
 
         case UserAction::Timeout: {
-            // Nobody stops an administrator writing: they could lift it
-            // themselves, and the permission check never applies it to them.
+            // Nobody stops an administrator writing: they could lift it, and the check never applies it to them.
             if (ctx.roles.isOwner(targetUserId) || hasPermission(ctx.roles.serverPermissions(targetUserId), Administrator))
                 return r.fail(ErrorCode::CannotTimeOutAdmin);
             if (!target.isActive()) return r.fail(ErrorCode::UserNotFound);

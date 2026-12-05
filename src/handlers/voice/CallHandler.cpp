@@ -33,7 +33,7 @@ namespace {
             && holdsCalls(ctx.channels.channelType(channel));
     }
 
-    /** @return Whether calls are on: LiveKit configured. */
+    /** @return Whether calls are on: the media server configured. */
     bool callsOn(ServerContext& ctx) {
         return ctx.calls && ctx.calls->liveKit().enabled();
     }
@@ -80,14 +80,14 @@ void CallHandler::handleTicket(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // One answer for a channel that is not there and one this account may not see.
+    // Missing and hidden answer alike.
     const quint64 perms = isCallChannel(ctx, channel) ? channelPermissions(ctx, r.userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     const QString timedOut = timeoutRefusal(ctx, r.userId);
     if (!timedOut.isEmpty()) return r.fail(timedOut);
     if (!hasPermission(perms, Connect)) return r.fail(ErrorCode::Forbidden);
 
-    // Someone already in it may always come back; a newcomer needs a free place.
+    // Someone already in may always come back; a newcomer needs a free place.
     CallService& calls = *ctx.calls;
     if (calls.registry().callOf(r.userId) != channel && calls.registry().size(channel) >= CallRegistry::kMaxMembers)
         return r.fail(ErrorCode::CallFull);
@@ -115,10 +115,10 @@ void CallHandler::handleJoined(ClientRequest& r) {
 
     const uint64_t channel = r.named("channelId");
 
-    // How they join, muted or not, may come along; if it does, it is two booleans.
+    // Optional muted and deafened, booleans when present.
     const bool badSelf = (r.body.contains("muted") && !r.body["muted"].isBool()) || (r.body.contains("deafened") && !r.body["deafened"].isBool());
 
-    // A room to go straight into may come along too: 0 or none is the lobby.
+    // An optional room to go straight into; 0 or none is the lobby.
     const std::optional<uint64_t> roomId = r.body.contains("roomId") ? idOrZero(r.body["roomId"]) : std::optional<uint64_t>(0);
     if (channel == 0 || badSelf || !roomId) return r.fail(ErrorCode::InvalidFormat);
     if (!callsOn(ctx)) return r.fail(ErrorCode::VoiceUnavailable);
@@ -131,12 +131,12 @@ void CallHandler::handleJoined(ClientRequest& r) {
         calls.registry().takeTicket(userId, channel, QDateTime::currentMSecsSinceEpoch());
     if (!grant) return r.fail(ErrorCode::NoTicket);
 
-    // Still theirs to join: the ticket may be older than a change of roles.
+    // Checked again: the ticket may be older than a change of roles.
     const quint64 perms = isCallChannel(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, Connect)) return r.fail(ErrorCode::Forbidden);
 
-    // The key goes only to someone LiveKit has seen come in with the ticket.
+    // The key goes only to someone the media server has seen come in with the ticket.
     const QString room = LiveKit::roomFor(channel);
     const QString identity = LiveKit::identityFor(userId);
     switch (calls.liveKit().presence(room, identity)) {
@@ -161,14 +161,13 @@ void CallHandler::handleJoined(ClientRequest& r) {
         return r.fail(ErrorCode::CallFull);
     }
 
-    // One call at a time: the one they were in goes on without them.
+    // One call at a time: the old one goes on without them.
     if (left.channelId != 0) {
         calls.liveKit().remove(LiveKit::roomFor(left.channelId), identity);
         calls.afterDeparture(left, userId);
     }
 
-    // Straight into the room asked for, as a move of their own would: never seen in the lobby on the way.
-    // Refused, they stay in the lobby and are told why.
+    // Straight into the room asked for, never seen in the lobby on the way; refused, they stay there and are told why.
     std::optional<ErrorCode> roomError;
     if (*roomId != 0) {
         const std::optional<VoiceRooms::Room> found = isVoiceChannel(ctx, channel) ? calls.rooms().room(channel, *roomId) : std::nullopt;
@@ -183,7 +182,7 @@ void CallHandler::handleJoined(ClientRequest& r) {
         }
     }
 
-    // What changed between ticket and join, and the room they are in, reaches LiveKit now.
+    // Changes since the ticket, and their room, reach the media server now.
     calls.refreshGrants(userId);
 
     QJsonObject joined{
@@ -201,7 +200,6 @@ void CallHandler::handleLeave(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // Leaving a call they are not in is already done.
     if (ctx.calls) ctx.calls->takeOut(r.userId, -1, QString());
     r.ok({{"status", "success"}});
 }
@@ -228,7 +226,6 @@ void CallHandler::handleModerate(ClientRequest& r) {
     const QString action = r.body["action"].toString();
     r.echo("action", action.left(16));
 
-    // What each action needs, and what it is recorded as.
     struct Kind { const char* name; Permission needs; model::AuditAction audited; };
     static const Kind kinds[] = {
         { "mute",       MuteMembers,   AuditAction::MemberCallMute },
@@ -269,13 +266,12 @@ void CallHandler::handleModerate(ClientRequest& r) {
         return;
     }
 
-    // Muting, deafening and disconnecting reach someone in this call; lifting
-    // a mute or a deafen reaches them wherever they are, as it was set for all.
+    // Setting needs the target in this call; lifting reaches them anywhere, as it was set for all calls.
     CallService& calls = *ctx.calls;
     const bool lifting = action == QLatin1String("unmute") || action == QLatin1String("undeafen");
     if (!lifting && calls.registry().callOf(target) != channel) return r.fail(ErrorCode::NotInCall);
 
-    // What a higher moderator set stays: lifting needs rank over whoever set it too, unless the owner or an Administrator does.
+    // Lifting needs rank over whoever set it too, unless by the owner or an Administrator.
     if (lifting) {
         const CallRegistry::Moderation held = calls.registry().moderation(target);
         const bool actorFree = ctx.roles.isOwner(actorId) || hasPermission(ctx.roles.serverPermissions(actorId), Administrator);
@@ -290,7 +286,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
         const std::optional<CallRegistry::Member> m = calls.registry().member(target);
         changed = m && m->live();
         if (changed) {
-            // With the target's own permissions: they still speak, only the picture ends.
+            // They still speak; only the picture ends.
             const quint64 targetPerms = channelPermissions(ctx, target, QString::number(channel));
             const QString error = calls.setStream(target, channel, false, false, QString(), targetPerms);
             if (!error.isEmpty()) return r.fail(error);
@@ -312,8 +308,7 @@ void CallHandler::handleModerate(ClientRequest& r) {
         }
     }
 
-    // Asking for what already holds changes nothing, and records nothing. The
-    // channel goes in as a deleted message's does, hidden from who cannot see it.
+    // No change, no record. The audit's channel is hidden from who cannot see it, as for a deleted message.
     if (changed) {
         recordAudit(ctx, actorId, kind->audited, AuditTarget::User, target,
                     { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
@@ -334,7 +329,7 @@ std::optional<ErrorCode> CallHandler::moderateStage(uint64_t channel, uint64_t t
         if (m->handSinceMs == 0) return ErrorCode::Unchanged;
         calls.registry().setHand(target, 0);
     } else if (action == QLatin1String("stage_up")) {
-        // Up only with Speak and a free seat; they start muted, which their own app does on seeing it.
+        // Up only with Speak and a free seat; their app mutes them on seeing it.
         if (m->onStage) return ErrorCode::Unchanged;
         if (!hasPermission(channelPermissions(ctx, target, QString::number(channel)), Speak)) return ErrorCode::CannotSpeak;
         if (!calls.registry().trySetStage(target, channel, room->id, room->maxSpeakers, false, false)) return ErrorCode::StageFull;
@@ -357,7 +352,7 @@ void CallHandler::handleHand(ClientRequest& r) {
         return r.fail(ErrorCode::InvalidFormat);
     if (!callsOn(ctx)) return r.fail(ErrorCode::VoiceUnavailable);
 
-    // A raised hand reaches every moderator's screen: one a few seconds, whatever the button is pressed like.
+    // A raised hand reaches every moderator's screen: one per few seconds.
     static services::RateLimiter hands = services::RateLimiter::refilling(1, 5);
     if (!r.budget(action == QLatin1String("raise") ? hands : ctx.services.limiters[app::Limit::Chat])) return;
 
@@ -370,14 +365,14 @@ void CallHandler::handleHand(ClientRequest& r) {
     if (!room || !room->stage) return r.fail(ErrorCode::NotStage);
 
     if (action == QLatin1String("raise")) {
-        // From the floor, while the room takes hands; one hand each, its place in line kept.
+        // From the floor while the room takes hands; one each, its place in line kept.
         if (m->onStage) return r.fail(ErrorCode::OnStage);
         if (!room->hands) return r.fail(ErrorCode::HandsOff);
         if (m->handSinceMs == 0) calls.registry().setHand(userId, QDateTime::currentMSecsSinceEpoch());
     } else if (action == QLatin1String("lower")) {
         calls.registry().setHand(userId, 0);
     } else {
-        // Off the stage of their own accord; their role does not take them back up until they come in again.
+        // Leaving the stage: their role does not take them back up until they rejoin.
         if (!m->onStage) return r.fail(ErrorCode::NotOnStage);
         calls.registry().setStage(userId, false, false, true);
         calls.refreshGrants(userId);
@@ -392,7 +387,7 @@ void CallHandler::handleList(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    // Only the calls of channels they see; with calls off, there are none.
+    // Only calls of channels they see.
     QJsonArray out;
     if (ctx.calls) {
         for (const auto& [channel, members] : ctx.calls->registry().calls()) {
@@ -410,7 +405,7 @@ void CallHandler::handleRooms(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    // Rooms are readable without calls on: they are the channel's, not a call's.
+    // Rooms are the channel's, readable with calls off.
     if (!ctx.calls || !isCallChannel(ctx, channel) || !hasChannelPermission(ctx, r.userId, QString::number(channel), ViewChannel))
         return r.fail(ErrorCode::ChannelNotFound);
 
@@ -429,7 +424,7 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
     const std::optional<uint64_t> roomId = idOrZero(obj["roomId"]);
     const std::optional<int> limit = intIn(obj["limit"], 0, VoiceRooms::kMaxLimit);
     const std::optional<std::vector<uint64_t>> roles = idList(obj["roles"], VoiceRooms::kMaxRoles, false);
-    // A stage's own: its speaker roles, how many on its stage, and whether hands go up. Its limit is its audience's.
+    // A stage's speaker roles, seats and hands; its limit is its audience's.
     const bool stage = obj["stage"].toBool(false);
     const std::optional<int> stageLimit = intIn(obj["limit"], 1, VoiceRooms::kMaxAudience);
     const std::optional<std::vector<uint64_t>> speakers =
@@ -453,8 +448,7 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
     const bool isNew = *roomId == 0;
     const bool manages = hasPermission(perms, ManageChannels);
 
-    // A new room is permanent with Manage Channels, else temporary with
-    // Create rooms; a room keeps the kind it was made as.
+    // Permanent with Manage Channels, else temporary with Create rooms; a room keeps its kind.
     VoiceRooms::Room room;
     if (isNew) {
         room.temporary = obj["temporary"].toBool(!manages);
@@ -466,7 +460,7 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
             return r.fail(ErrorCode::Forbidden);
         }
 
-        // The room limit and one temporary room each are checked in saveRoom(), with the write.
+        // Room limits are checked in saveRoom(), with the write.
         room.id = generateSnowflake();
         room.channelId = channel;
         room.createdBy = actorId;
@@ -491,7 +485,7 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
         room.speakerRoles.append(role);
     }
     room.roles.clear();
-    room.rolesGone = false;  // Saved by a manager: its roles are what they chose, none included.
+    room.rolesGone = false;  // A manager's choice, none included.
     for (uint64_t role : *roles) {
         const std::optional<model::RoleDef> def = ctx.roles.role(role);
         if (!def || def->divider || def->isEveryone()) return r.fail(ErrorCode::RoleNotFound);
@@ -499,16 +493,15 @@ void CallHandler::handleRoomSave(ClientRequest& r) {
     }
     if (const QString invalid = VoiceRooms::checkRoom(room); !invalid.isEmpty()) return r.fail(invalid);
 
-    // Switching a stage on or off changes what everyone in the room may send: not in a loop.
+    // A stage flip changes what everyone may send: not in a loop.
     if (flipsStage && !calls.allowStageFlip(room.id)) return r.fail(ErrorCode::RateLimited);
 
     if (const QString error = calls.saveRoom(room, isNew); !error.isEmpty()) return r.fail(error);
 
-    // The one who made a temporary room goes into it, if they are in the call;
-    // whoever the room's roles no longer take goes to the lobby.
-    // Its mode may have changed too: everyone still in it is placed on its stage or its floor again.
+    // A temporary room's maker goes into it; whoever its roles no longer take goes to the lobby, and the rest
+    // are placed on its stage or floor again.
     if (isNew && room.temporary) calls.registry().move(actorId, channel, room.id, 0);
-    // Their grants are worked out on a worker, each one a call to LiveKit that may wait; the room itself is announced now.
+    // Grants go on a worker, each a media server call that may wait; the room is announced now.
     std::vector<uint64_t> inRoom;
     for (const CallRegistry::Member& m : calls.registry().members(channel)) {
         if (m.roomId != room.id) continue;
@@ -575,8 +568,7 @@ void CallHandler::handleMove(ClientRequest& r) {
         room = *found;
     }
 
-    // Anyone moves themselves where they may go and there is room; a
-    // moderator moves someone else past the limit, never past the roles.
+    // Anyone moves themselves where allowed and there is room; a moderator moves others past the limit, never past roles.
     const uint64_t target = *named == 0 ? actorId : *named;
     const bool self = target == actorId;
     if (!self) {
@@ -586,7 +578,7 @@ void CallHandler::handleMove(ClientRequest& r) {
     const quint64 targetPerms = self ? perms : channelPermissions(ctx, target, QString::number(channel));
     if (!calls.mayEnter(target, room, targetPerms)) return r.fail(ErrorCode::Forbidden);
 
-    // A stage's limit is its audience's: a speaker (the owner, or a speaker role with Speak) is let in past it.
+    // A stage's limit is its audience's: a speaker is let in past it.
     const bool speaker = room.stage && calls.isSpeakerOf(target, room, targetPerms);
     const int limit = self && !speaker ? room.limit : 0;
 
@@ -595,7 +587,7 @@ void CallHandler::handleMove(ClientRequest& r) {
         case CallRegistry::Move::Full:      return r.fail(ErrorCode::RoomFull);
         case CallRegistry::Move::AlreadyThere: break;
         case CallRegistry::Move::Moved:
-            // The room decides their microphone now: a stage's floor has none.
+            // A stage's floor has no microphone.
             calls.refreshGrants(target);
             calls.announce(channel);
             if (!self)
@@ -630,7 +622,7 @@ void CallHandler::handleTalk(ClientRequest& r) {
     if (!kind || (whisper && (!users || !rooms || (users->empty() && rooms->empty())))) return r.fail(ErrorCode::InvalidFormat);
     if (!callsOn(ctx)) return r.fail(ErrorCode::VoiceUnavailable);
 
-    // Keys go up and down often: a budget of their own, not the chat's.
+    // Keys go up and down often: their own budget, not the chat's.
     const uint64_t userId = r.userId;
     CallService& calls = *ctx.calls;
     if (!r.budget(calls.talkBudget())) return;
@@ -644,7 +636,7 @@ void CallHandler::handleTalk(ClientRequest& r) {
         if (!hasPermission(perms, *kind->needs)) return r.fail(ErrorCode::Forbidden);
     }
 
-    // Whispers stay in the call: other people's rooms and accounts elsewhere reach nobody.
+    // Whispers stay in the call; targets elsewhere reach nobody.
     std::vector<uint64_t> toUsers, toRooms;
     if (whisper) {
         for (uint64_t id : *users)
@@ -653,8 +645,7 @@ void CallHandler::handleTalk(ClientRequest& r) {
             if (id == 0 || calls.rooms().room(channel, id)) toRooms.push_back(id);
     }
 
-    // Only a broadcast or a priority speaker shows to the channel; a whisper
-    // and its end reach only the routes.
+    // Only broadcast and priority show to the channel; a whisper and its end reach only the routes.
     const std::optional<CallRegistry::Member> before = calls.registry().member(userId);
     calls.registry().setTalk(userId, kind->talk, toUsers, toRooms);
     auto shown = [](CallRegistry::Talk t) { return t == CallRegistry::Talk::Broadcast || t == CallRegistry::Talk::Priority; };
@@ -685,14 +676,14 @@ void CallHandler::handleVoiceSettings(ClientRequest& r) {
     if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::ChannelNotFound);
     if (!hasPermission(perms, ManageChannels)) return r.fail(ErrorCode::Forbidden);
 
-    // Left out, the video settings stay as they are (a client from before streaming).
+    // Left out by older clients, the video settings stay as they are.
     const VoiceRooms::Settings current = ctx.calls->rooms().settings(channel);
     const VoiceRooms::Settings settings{ *bitrate, obj["tempRooms"].toBool(), *maxRooms, *defaultLimit,
                                          *videoCap < 0 ? current.videoCap : *videoCap,
                                          *maxStreams < 0 ? current.maxStreams : *maxStreams };
     if (!VoiceRooms::validSettings(settings)) return r.fail(ErrorCode::InvalidSettings);
 
-    // Saving what already holds changes nothing, and records nothing.
+    // No change, no record.
     CallService& calls = *ctx.calls;
     if (!(calls.rooms().settings(channel) == settings)) {
         if (const QString error = calls.saveSettings(channel, settings); !error.isEmpty()) return r.fail(error);
@@ -761,7 +752,7 @@ void CallHandler::handleWatch(ClientRequest& r) {
 void CallHandler::handleDmTicket(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
-    // A person on a linked server: their own form, never read as a local id.
+    // A linked server's person has their own form, never read as a local id.
     if (r.body.contains(QLatin1String("toServer"))) return handleRemoteDmTicket(r);
 
     const uint64_t peer = r.named("peerId");
@@ -770,11 +761,11 @@ void CallHandler::handleDmTicket(ClientRequest& r) {
     if (!callsOn(ctx)) return r.fail(ErrorCode::VoiceUnavailable);
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // As for the conversation's messages: two people who agreed to talk, neither blocking the other.
+    // As for DM messages: agreed to talk, neither blocking the other.
     if (const std::optional<ErrorCode> blocked = blockRefusal(ctx, userId, peer)) return r.fail(*blocked);
     if (!ctx.userDatabase.dmSessionAccepted(userId, peer)) return r.fail(ErrorCode::NoDmSession);
 
-    // Joined as the device, not the account: two devices of one account in the call are two participants.
+    // Joined as the device: two devices of one account are two participants.
     if (r.client.deviceState != model::DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
 
     const qint64 now = QDateTime::currentSecsSinceEpoch();
@@ -799,13 +790,12 @@ void CallHandler::handleRemoteDmTicket(ClientRequest& r) {
     const auto callId = services::plexuscall::hex32In(obj.value(QLatin1String("callId")));
     const QString host = obj.value(QLatin1String("host")).toString();
 
-    // Every refusal names the conversation and the call, as sent when they read.
+    // Refusals name the conversation and the call, as sent when they parse.
     const QJsonValue sentServer = obj.value(QLatin1String("toServer"));
     r.echo("toServer", sentServer.isString() ? sentServer.toString().left(64).toLower() : QString());
     r.echo("peerId", peer ? QString::number(*peer) : QString());
     r.echo("callId", callId.value_or(QString()));
 
-    // Exactly the four fields, each as it must be.
     bool onlyKnown = true;
     for (const QString& key : obj.keys())
         onlyKnown = onlyKnown && (key == QLatin1String("peerId") || key == QLatin1String("toServer") || key == QLatin1String("callId")
@@ -815,7 +805,7 @@ void CallHandler::handleRemoteDmTicket(ClientRequest& r) {
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return;
 
-    // Joined as the device, and the answer of a call hosted there comes later to this very device.
+    // Joined as the device; a remote host's answer comes later to this very device.
     if (r.client.deviceState != model::DeviceState::Linked) return r.fail(ErrorCode::DeviceNotLinked);
     if (!ctx.plexusCalls || !ctx.plexusDm) return r.fail(ErrorCode::NotSupported);
     const auto route = ctx.plexusDm->route(*server);
@@ -827,7 +817,7 @@ void CallHandler::handleRemoteDmTicket(ClientRequest& r) {
 }
 
 void CallHandler::handleCallTunnel(ClientRequest& r) {
-    // Only a linked device holds a ticket a tunnel could be for; anything else is nobody's.
+    // Only a linked device can hold a ticket a tunnel is for.
     if (!ctx.plexusCalls || r.client.deviceState != model::DeviceState::Linked || r.client.user.userId() <= 0) return;
 
     if (!r.wellFormed) return;

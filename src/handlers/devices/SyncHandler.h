@@ -3,22 +3,8 @@
  * @brief The sync log of an account's devices, and catch-up between them.
  * @author SashexSRB
  *
- * Each linked device appends sealed entries to its account's log
- * (MAGIC_SYNC_APPEND) and reads back what the others appended
- * (MAGIC_SYNC_READ): settings and state always, kept conversations while the
- * account's history switch is on (MAGIC_SYNC_SET_ENABLED). The server
- * numbers the entries, refuses a second copy of a message entry, keeps the
- * DM files a message entry names past their usual deletion, and holds the
- * whole to MAX_SYNC_LOG_MB. One device at a time folds the log into
- * snapshot pages (MAGIC_SYNC_COMPACT_BEGIN, _COMMIT). What any entry says,
- * the server cannot read.
- *
- * A device back after a while may also ask a sibling that is online for
- * what it missed (MAGIC_SYNC_PEER_OFFER): the server relays opaque payloads
- * between the two (MAGIC_SYNC_PEER_MSG) until either ends it
- * (MAGIC_SYNC_PEER_END), as it does for linking, but several pairs per
- * account at once, each named by a pair id. Nothing of a catch-up is stored.
- *
+ * Entries are sealed and the server cannot read them; it numbers them, refuses duplicate message entries, keeps the
+ * DM files they name and caps the log at MAX_SYNC_LOG_MB. Catch-up relays opaque payloads and stores nothing.
  * Linked devices only; the dispatcher's device gate refuses the rest.
  */
 
@@ -96,35 +82,19 @@ namespace synapsys::controller {
     void endAccountSyncPeers(uint64_t userId, const QString& reason);
 
     /**
-     * @brief Takes the account's pin stripe: every change to its sync log's pins runs under it, from MongoDB to SQL and back.
-     *
-     * A pin is kept in two stores without a shared transaction (MongoDB's
-     * syncPins, SQL's sync_log_pins); an append, a commit, the history
-     * switch, Start over and the sweep each hold this across both, so they
-     * never interleave for one account. Lock order: taken first, before the
-     * account's database transaction and any MongoDB call, never while
-     * holding ctx.state.mutex, the relay's lock or another stripe; nothing
-     * is sent to a connection while it is held.
-     *
-     * @param userId The account.
-     * @return The held lock.
+     * @brief Takes the account's pin stripe, held across both pin stores (no shared transaction) so pin changes never interleave.
+     * Taken first: before the account's transaction and any MongoDB call, never under ctx.state.mutex, the relay's
+     * lock or another stripe. Nothing is sent to a connection while it is held.
      */
     std::unique_lock<std::mutex> lockSyncPins(uint64_t userId);
 
     /**
      * @brief Lets go in MongoDB of the files among @p ids that the account's sync log holds no pin for.
-     *
-     * The caller holds lockSyncPins(userId) and has written SQL first. A
-     * file sync_log_pins still holds stays kept; when SQL cannot be asked,
-     * nothing is let go of and the sweep comes back to it.
+     * The caller holds lockSyncPins(userId) and wrote SQL first; when SQL cannot be asked, nothing goes and the sweep returns.
      */
     void releaseSyncPins(ServerContext& ctx, uint64_t userId, const QStringList& ids);
 
-    /**
-     * @brief The periodic sweep: lapsed compactions' pages go, and MongoDB keeps no file for a log that holds no pin for it.
-     *
-     * Runs on the retention sweep's thread; takes each account's pin stripe in turn.
-     */
+    /** @brief The periodic sweep, on the retention thread: lapsed compaction pages and unpinned files go, one pin stripe at a time. */
     void sweepSyncLog(ServerContext& ctx);
 
 }

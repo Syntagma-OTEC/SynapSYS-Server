@@ -81,10 +81,8 @@ namespace {
     constexpr qint64 kAckPushDelayMs = 2000;
 
     /**
-     * @brief Tells whoever sees the channel how many have pressed Got it, once for a burst of presses.
-     *
-     * Each press would otherwise push to every viewer: a post read by R members costs R times R frames. The first
-     * press of a burst schedules the push; the ones after it, inside its delay, are in the count it reads then.
+     * @brief Tells whoever sees the channel how many pressed Got it, once per burst.
+     * Pushing per press would cost R times R frames for R readers; the first press schedules one push for the burst.
      */
     void announceAckSoon(ServerContext& ctx, uint64_t channel, uint64_t messageId, uint64_t author) {
         const QString key = QStringLiteral("postack:") + QString::number(messageId);
@@ -125,8 +123,8 @@ void PostAckHandler::handleAck(ClientRequest& r) {
     const auto f = asked(r, messageId);
     if (!f) return;
 
-    // Once each. The count is read again after the press, from what is kept, so two presses at once are both in
-    // it, and counts only those who still see the channel, as the list of who read does.
+    // Once each. The count is reread from what is kept, so simultaneous presses are both in it, and counts only
+    // those who still see the channel.
     const bool added = f->post->userId() != r.userId && ctx.messages.addPostAcker(messageId, r.userId);
     const auto now = added ? ctx.messages.postAck(messageId) : f->ack;
     const int count = countAmong(readersOf(ctx, f->channel, f->post->userId()), (now ? now : f->ack)->ackers);
@@ -184,8 +182,7 @@ void PostAckHandler::handleRemind(ClientRequest& r) {
         return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(wait)} });
     }
 
-    // And each account a few times in 12 hours over all its posts: every post has its own turn, and one announcer
-    // with many of them could otherwise remind everyone for each, back to back.
+    // And a few times per account over all its posts, or one announcer with many posts could remind everyone back to back.
     int budgetWait = 0;
     if (!reminds().trySpend(QString::number(r.userId), 1.0, &budgetWait))
         return r.fail(ErrorCode::RemindTooSoon, { {"retryAfterSeconds", static_cast<double>(std::max(1, budgetWait))} });

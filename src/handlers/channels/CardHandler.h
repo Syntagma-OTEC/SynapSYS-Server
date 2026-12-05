@@ -3,10 +3,7 @@
  * @brief Polls and forms: making them, voting, answering, closing, reading the answers.
  * @author SashexSRB
  *
- * A card is a message (model/Card.h), made where its author may write;
- * voting and answering count as writing there. Its author, or whoever
- * manages the channel's messages, closes it and reads a form's answers.
- * Every shape, vote and answer is checked against the card's spec before
+ * Voting and answering count as writing. Every shape, vote and answer is checked against the card's spec before
  * anything is kept.
  */
 

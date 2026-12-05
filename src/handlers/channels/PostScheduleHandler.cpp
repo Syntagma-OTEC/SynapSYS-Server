@@ -86,8 +86,7 @@ namespace {
         const auto post = ctx.messages.scheduledPost(id);
         if (!post) return;
 
-        // Gone from the waiting ones first: a restart halfway sends it once, not twice. Taken only if it was still
-        // there: one cancelled meanwhile, or sent by another run, is not sent again.
+        // Removed first, so a restart halfway sends it once, not twice; one cancelled or sent meanwhile is not sent again.
         if (!ctx.messages.removeScheduledPost(id)) return;
         const uint64_t channel = post->channelId;
         const auto failed = [&](const QString& reason) {

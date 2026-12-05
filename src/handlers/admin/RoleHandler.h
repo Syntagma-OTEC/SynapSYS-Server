@@ -3,10 +3,7 @@
  * @brief Creating, changing, ordering and deleting roles; minting invites.
  * @author SashexSRB
  *
- * The rules are Role.h's: a role manager touches only roles below their own
- * top, grants only permissions they hold, and never the owner role. What
- * changes here changes who sees which channel, so every success is followed
- * by a fresh role list, a fresh channel tree and a fresh roster for everyone.
+ * A role manager touches only roles below their own top and grants only permissions they hold, never the owner role.
  */
 
 #pragma once
@@ -65,14 +62,7 @@ namespace synapsys::controller {
         /** @brief Removes an emoji or a sticker, and every reaction with it, for those who may manage them. */
         void handleExpressionDelete(ClientRequest& r);
 
-        /**
-         * @brief Sends everyone the role list, their channel tree and the roster.
-         *
-         * Called after any change to roles or assignments, from here, from
-         * moderation and from the console.
-         *
-         * @param ctx The server's shared state and services.
-         */
+        /** @brief Sends everyone the role list, their channel tree and the roster, after any change to roles or assignments. */
         static void announceRoleChange(ServerContext& ctx);
 
         static constexpr FrameSpec kFrames[] = {

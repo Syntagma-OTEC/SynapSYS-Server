@@ -3,17 +3,9 @@
  * @brief Linking a new device: a live relay between it and one of the account's linked devices.
  * @author SashexSRB
  *
- * A device the account's list does not hold waits (MAGIC_LINK_WAIT); a
- * linked device of the same account joins it (MAGIC_LINK_JOIN), and from
- * then on the two exchange opaque payloads through the server
- * (MAGIC_LINK_MSG) until either ends it (MAGIC_LINK_END). What they say is
- * sealed under a key they agree on from six words the person types on the
- * linked device; the server sees only sizes.
- *
- * Nothing is stored: one pending link per account, in memory, gone after ten
- * minutes unpaired, two hours paired, or when either connection ends. The
- * link succeeds when the linked device publishes a list with the new device
- * in it, and the server then ends it.
+ * Payloads are sealed under a key agreed from six words typed on the linked device; the server sees only sizes.
+ * Nothing is stored: one link per account in memory, gone after ten minutes unpaired, two hours paired, when
+ * either connection ends, or once a published list holds the new device.
  */
 
 #pragma once
@@ -57,12 +49,7 @@ namespace synapsys::controller {
     /** @brief Ends whatever link a connection that is ending was part of; the other side is told. */
     void linkConnectionClosed(SocketType socket);
 
-    /**
-     * @brief Ends an account's pending link once a list holds its new device, or at once when @p listed is null.
-     * @param userId The account.
-     * @param listed The account's new list, or null to end it whatever it holds.
-     * @param reason What both sides are told.
-     */
+    /** @brief Ends an account's pending link once @p listed holds its new device, or at once when it is null; both sides are told @p reason. */
     void endAccountLink(uint64_t userId, const QStringList* listed, const QString& reason);
 
 }

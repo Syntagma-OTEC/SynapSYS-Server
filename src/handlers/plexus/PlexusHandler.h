@@ -2,19 +2,8 @@
  * @file PlexusHandler.h
  * @brief Server Settings › Plexus: the links, as an Administrator or the owner sees and changes them.
  *
- * Every request is the Administrator's or the owner's alone (anyone else is
- * told NO_PERMISSION), counted against the query budget, and every change is
- * audited under the account that made it (plexus/link/PlexusLinks.h records it)
- * and followed by MAGIC_PLEXUS_LINKS_CHANGED to everyone online who may see
- * the page. Errors: INVALID_FORMAT, NO_PERMISSION, ALIAS_TAKEN, ALIAS_INVALID,
- * ADDRESS_INVALID, FINGERPRINT_INVALID, OWN_SERVER, ALREADY_LINKED,
- * TOO_MANY_LINKS, BLOCKED, NOT_FOUND, NOT_KEY_CHANGED, FINGERPRINT_MISMATCH,
- * SERVER_ERROR.
- *
- * With PLEXUS_TEST_HOOKS=1 only, two more requests let a test queue an item
- * of a test/ kind and read what arrived and what expired. Their magics are
- * here and not in the shared protocol header: a server without the hooks
- * knows them as nothing, as it knows any magic it does not handle.
+ * Only theirs (else NO_PERMISSION), within the query budget; every change is audited and followed by
+ * MAGIC_PLEXUS_LINKS_CHANGED. The test hook magics stay out of the shared header: without the hooks they are unknown.
  */
 
 #pragma once
@@ -82,10 +71,7 @@ namespace synapsys::controller {
     /** @brief Tells everyone online who may see the Plexus page that it changed (MAGIC_PLEXUS_LINKS_CHANGED). */
     void plexusLinksChanged(ServerContext& ctx);
 
-    /**
-     * @brief The operator blocked a person on another server (@p shown as PlexusDm::setUserBlock() names them): out of every
-     *        hub hosted here, as a ban.
-     */
+    /** @brief The operator blocked a person on another server (@p shown as PlexusDm::setUserBlock() names them): banned from every hub hosted here. */
     void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown);
 
 }

@@ -11,12 +11,9 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /**
-     * @brief A Roles channel's requests: its page, saving it, and members picking roles there. MAGIC_ROLEMENU_*.
-     *
-     * Every pick is a change to the member's own roles, so each is checked
-     * as one: the role is on this page, members may pick it now, the member
-     * may see the channel and has agreed to the rules, and the group's limit
-     * holds. A modified client can take no other role this way.
+     * @brief A Roles channel's requests: its page, saving it, and members picking roles there.
+     * Each pick is checked: role on this page and pickable, channel visible, rules agreed, group limit held,
+     * so a modified client can take no other role this way.
      */
     class RoleMenuHandler : public FramesOf<RoleMenuHandler> {
     public:
@@ -40,11 +37,6 @@ namespace synapsys::controller {
         };
     };
 
-    /**
-     * @brief How often one member may pick or drop: thirty times a minute, across every handler.
-     *
-     * Each change goes to every session of theirs and into everyone's member
-     * list, so the bound is per account and shared by its connections.
-     */
+    /** @brief Thirty picks or drops a minute per account, shared by its connections, as each change reaches everyone's member list. */
     services::RateLimiter& rolePickLimiter();
 }

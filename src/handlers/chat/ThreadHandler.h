@@ -3,15 +3,7 @@
  * @brief Starts, lists, renames, deletes and follows threads.
  * @author SashexSRB
  *
- * A thread is a conversation branching off a text channel. Whoever may
- * write in the channel may start one, from one of its messages or from
- * nothing; whoever may see the channel sees its threads and may follow
- * them. Its starter or someone who manages the channel's messages renames
- * it; only the latter deletes it, with everything said in it.
- *
- * Its messages go through the channel requests like any channel's, under
- * the thread's id: ChannelDirectory knows a thread by its channel and
- * gives it the channel's permissions; it shares the channel's key.
+ * Its messages go through the channel requests under the thread's id, with the channel's permissions and key.
  */
 
 #pragma once
@@ -55,10 +47,7 @@ namespace synapsys::controller {
         void handleAudience(ClientRequest& r);
 
     private:
-        /**
-         * @return Why a private thread's roles and people may not be these, or nothing: roles that are there and
-         *         not @everyone, accounts that are there and not its starter. Those in @p had are not looked up again.
-         */
+        /** @return Why a private thread's roles and people may not be these, or nothing; @p had: not looked up again. */
         QString checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
                               const QVector<quint64>& had);
 

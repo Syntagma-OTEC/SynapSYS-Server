@@ -64,10 +64,8 @@ namespace {
         }
         return ErrorCode::ServerError;
     }
-    // An animated picture is megabytes, so an answer is read a few at a time
-    // and sent in frames of about kAvatarFrameBytes. Past kAvatarRequestBytes
-    // the rest are named as deferred, for the client to ask for again,
-    // instead of all of them riding on one request.
+    // An animated picture is megabytes, so an answer is read a few at a time in frames of about kAvatarFrameBytes.
+    // Past kAvatarRequestBytes the rest are named as deferred, for the client to ask for again.
     constexpr qsizetype kAvatarReadBatch    = 8;
     constexpr qsizetype kAvatarFrameBytes   = 2 * 1024 * 1024;
     constexpr qsizetype kAvatarRequestBytes = 32 * 1024 * 1024;
@@ -145,9 +143,7 @@ namespace {
             }
         }
 
-        // Hashes with no row are simply left out. The client records what it asked
-        // for and does not ask again, so an avatar that has since been replaced
-        // costs one unanswered request rather than a loop.
+        // Hashes with no row are left out. The client does not ask twice, so a replaced avatar costs one request, not a loop.
         QJsonObject last{{"avatars", frame}};
         if (!answer->deferred.isEmpty()) last["deferred"] = answer->deferred;
         secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, last);
@@ -177,12 +173,10 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         return r.fail(ErrorCode::TooManyAttempts, {{"retryAfterSeconds", wait}});
     }
 
-    // Paused by a moderator, often against a raid: refused before the invite
-    // is looked at, so it is neither spent nor counted as a wrong guess.
+    // Paused by a moderator, often against a raid: refused before the invite is read, so it is neither spent nor a wrong guess.
     if (ctx.services.invitePause.paused()) return r.fail(ErrorCode::InvitesPaused);
 
-    // Chosen before the invite is spent, so the invite records the account by
-    // id: a name is personal data, and the invite file is not sealed.
+    // Chosen before the invite is spent, so it records the account by id: a name is personal data and the invite file is not sealed.
     const uint64_t userId = generateSnowflake();
 
     auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, QString::number(userId));
@@ -195,9 +189,8 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         }
     }
 
-    // From here the invite is given back on every way out but an account
-    // made, a thrown error included (a database too busy to answer): a
-    // single-use code must not be burned on a registration that never was.
+    // From here the invite is given back on every way out but an account made, a throw included:
+    // a single-use code must not be burned on a registration that never was.
     struct GiveBackUnlessUsed {
         InviteCodeService& invites;
         const QString& code;
@@ -208,16 +201,14 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         }
     } inviteBack{ ctx.services.invites, inviteCode };
 
-    // A taken name gives the invite back, but not the address's budget: a
-    // valid code is not a way to probe names for free.
-    // A name that passes for one already taken counts as taken.
+    // A taken name, or one that passes for it, gives the invite back but not the address's budget:
+    // a valid code is not a way to probe names for free.
     if (ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() != 0
         || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
         ctx.services.limiters[app::Limit::InviteIp].recordFailure(r.peerIp);
         return r.fail(ErrorCode::UserExists);
     }
 
-    // Account id: 16 random bytes as 32 hex characters.
     unsigned char rawId[16];
     randombytes_buf(rawId, sizeof(rawId));
     QString accountId;
@@ -264,9 +255,7 @@ void AccountHandler::handleRegister(ClientRequest& r) {
     if (inserted) broadcastInvites(ctx);
 
     if (inserted) {
-        // Store recovery public key
-        // 32 bytes of Ed25519 public key as 64 hex characters, or nothing:
-        // anything else could never verify and would only mislead later.
+        // An Ed25519 public key as 64 hex characters, or nothing: anything else could never verify and would only mislead.
         static const QRegularExpression recoveryKeyShape(QStringLiteral("\\A[0-9a-fA-F]{64}\\z"));
         static const QRegularExpression recoverySaltShape(QStringLiteral("\\A[0-9a-fA-F]{32}\\z"));
         QString recoveryKey  = obj["recoveryKey"].toString().trimmed();
@@ -274,9 +263,8 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         if (recoveryKeyShape.match(recoveryKey).hasMatch() && recoverySaltShape.match(recoverySalt).hasMatch()) {
             ctx.userDatabase.storeRecoveryKey(userId, recoveryKey, recoverySalt);
         } else if (!recoveryKey.isEmpty()) {
-            // Without its own random salt a key is not stored: one derived
-            // with the username would hand that name to anyone who asks for
-            // the account's salt. The account can set recovery up again.
+            // Without its own random salt a key is not stored: one derived with the username would hand that name
+            // to anyone who asks for the account's salt. The account can set recovery up again.
             qWarning() << "Ignoring a malformed recovery key from" << username;
         }
 
@@ -285,8 +273,7 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         payload["user"]      = user.toJsonObject(User::AvatarField::Inline);
         payload["accountId"] = accountId;
         r.ok(payload);
-        // By id: the name is looked up when the log is read. Not the invite
-        // code, which someone reading the log could otherwise try elsewhere.
+        // By id, the name looked up when the log is read. Not the invite code, which a log reader could try elsewhere.
         recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::AuditAction::MemberRegister,
                     synapsys::model::AuditTarget::User, static_cast<uint64_t>(userId));
 
@@ -294,9 +281,8 @@ void AccountHandler::handleRegister(ClientRequest& r) {
         if (ctx.reflexes) ctx.reflexes->memberJoined(static_cast<uint64_t>(userId));
     } else {
         r.fail(ErrorCode::UserExists);
-        // No close() here: ClientConnection owns this socket and closes it once
-        // its loop ends. Closing it from under itself risks a double close, and
-        // with it a close() on a descriptor another thread has since reused.
+        // No close(): ClientConnection owns the socket, and closing it here risks a double close
+        // on a descriptor another thread has since reused.
     }
 }
 
@@ -311,8 +297,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
     const QJsonObject& obj = r.body;
 
     const qint64 userId = r.client.user.userId();
-    // Each one ends in a roster rebuilt and sent to everyone, and may carry
-    // two images to decode.
+    // Each one rebuilds and sends the roster to everyone, and may carry two images to decode.
     if (!r.budget(ctx.services.limiters[app::Limit::Chat])) return false;
 
     QString username = obj.value("username").toString();
@@ -322,9 +307,8 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
     const bool clearAvatar = obj.value("clearAvatar").toBool(false);
     if (clearAvatar) avatar.clear();
 
-    // What everyone sees of an account is writing too: a timed-out member
-    // changes none of it until the time-out ends. Their password, and
-    // clearing what they had, stay possible.
+    // What everyone sees of an account is writing too, so a timed-out member changes none of it;
+    // the password, and clearing what they had, stay possible.
     if (!timeoutRefusal(ctx, static_cast<uint64_t>(userId)).isEmpty()) {
         const auto setsText = [&](const char* key) { return !obj.value(key).toString().isEmpty(); };
         const bool renames = !username.isEmpty() && username != r.client.user.username();
@@ -355,9 +339,8 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
         return false;
     }
 
-    // Unbounded avatars are a denial of service any account can mount, and
-    // none is stored as uploaded: what every other client decodes is what
-    // this server produced or put back together, within fixed bounds.
+    // Unbounded avatars are a denial of service any account can mount, and none is stored as uploaded:
+    // other clients decode only what this server produced or rebuilt, within fixed bounds.
     if (!avatar.isEmpty()) {
         const picture::Result result = picture::normalize(avatar, picture::avatar());
         if (result != picture::Result::Ok) {
@@ -366,9 +349,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
         }
     }
 
-    // The member card's fields. A bio and a custom status are text, bounded
-    // and stripped of control characters; a banner is an image, normalised
-    // like the avatar.
+    // A bio and a custom status are bounded text without control characters; a banner is normalised like the avatar.
     UserDatabase::ProfileExtras extras;
     if (obj.contains("bio")) {
         const QString bio = User::cleanBio(obj.value("bio").toString());
@@ -401,8 +382,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
             return false;
         }
 
-        // Shown wherever the account is named, so never what a mention of everyone
-        // reads as, nor anything that passes for another member's username.
+        // Shown wherever the account is named, so never what a mention of everyone reads as, nor another member's username.
         if (!displayName.isEmpty()) {
             const QString key = utils::lookAlikeKey(displayName);
             if (key.isEmpty() || key == QLatin1String("everyone") || key == QLatin1String("here")
@@ -431,16 +411,12 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
         extras.banner = banner;
     }
 
-    // A password change is a password guess with a session attached. It
-    // shares the login limiter's budget, under a key of the session's own:
-    // a session somebody else got hold of cannot be turned into the password
-    // by trying, and a stranger locking the name out at the door cannot stop
-    // its holder changing the password from inside.
+    // A password change is a guess with a session attached. It spends the login budget under the session's own key:
+    // a stolen session cannot be turned into the password by trying, and a stranger locking the name out at the
+    // door cannot stop its holder changing the password from inside.
     const QString limiterKey = sessionLimiterKeyFor(r.client);
 
-    // One guess at a time per account, as verifyCurrentPassword() has it:
-    // otherwise every session the account holds could each have one in
-    // flight before the first failure counted.
+    // One guess at a time per account, or each of its sessions could have one in flight before the first failure counted.
     std::optional<OneCheckAtATime> oneAtATime;
     if (!newPwd.isEmpty()) {
         oneAtATime.emplace(limiterKey);
@@ -457,10 +433,9 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
 
     if (!newPwd.isEmpty() && !spendPasswordOp(r)) return false;
 
-    // The current password is checked before the new one is hashed, and
-    // before the database is touched: a wrong guess costs one hash, and no
-    // pooled connection or row lock waits on a hashing slot. updateUser()
-    // then writes only while the hash checked here is still the stored one.
+    // The current password is checked before hashing the new one or touching the database: a wrong guess costs one
+    // hash, and no pooled connection or row lock waits on a hashing slot. updateUser() writes only while the hash
+    // checked here is still the stored one.
     std::string checkedHash;
     QString accountId;
     if (!newPwd.isEmpty()) {
@@ -488,9 +463,8 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
         try {
             argon2NewPwd = synapsys::auth::keyedVerifier(accountId, newPwd).toStdString();
 
-            // A password equal to the account's Apoptosis Code would leave the
-            // code unable to be told apart at sign-in, and so do nothing. A code
-            // from before protocol 53 is compared with the new password's old credential.
+            // A password equal to the Apoptosis Code would make the code useless at sign-in.
+            // An older-format code is compared with the new password's old credential.
             const UserDatabase::ApoptosisSlot slot = ctx.userDatabase.apoptosisOf(static_cast<uint64_t>(userId));
             if (slot.kind != UserDatabase::ApoptosisSlot::Kind::None
                 && opens(slot.hash, accountId, newPwd, obj.value("newLegacy").toString())) {
@@ -541,9 +515,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
 
             const model::Presence presence = r.client.user.presence();
 
-            // Read without the picture, which is megabytes and mostly
-            // unchanged by an edit of the bio or the status: this session's
-            // copy is kept while the hash still names it.
+            // Read without the picture, which is megabytes and seldom changed: this session's copy stays while the hash names it.
             User fresh = ctx.userDatabase.getUserWithoutAvatar(static_cast<uint64_t>(userId));
             if (fresh.userId() != 0 && !fresh.profilePictureHash().isEmpty()
                 && fresh.profilePictureHash() == r.client.user.profilePictureHash() && !r.client.user.profilePicture().isEmpty())
@@ -557,8 +529,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
             r.client.user = fresh;
             r.client.user.setPresence(presence);
             decorateWithRoles(ctx, r.client.user);
-            // ServerState holds a separate copy per login, and that is what
-            // the roster is built from, so it has to be updated too.
+            // ServerState holds a copy per login, which the roster is built from.
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), r.client.user);
             r.ok({{"status", "success"}, {"user", r.client.user.toJsonObject(User::AvatarField::Inline)}});
 
@@ -569,9 +540,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
         }
 
         case UserDatabase::UpdateResult::NoChange:
-            // Nothing to persist and nothing wrong - report the record we
-            // already hold rather than an error the user cannot act on, and
-            // skip the pointless re-read.
+            // Nothing to persist and nothing wrong: report the record held, not an error the user cannot act on.
             r.ok({{"status", "success"},{"user", r.client.user.toJsonObject(User::AvatarField::Inline)}});
             break;
 
@@ -602,8 +571,7 @@ void AccountHandler::handleAvatarRequest(ClientRequest& r) {
     for (const QJsonValue& v : r.body.value("hashes").toArray()) {
         const QString hash = v.toString();
 
-        // 64 lowercase hex characters and nothing else, so the IN list only
-        // ever holds values the index can match.
+        // 64 lowercase hex characters only, so the IN list holds only values the index can match.
         static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
         if (!hex.match(hash).hasMatch()) continue;
 
@@ -639,8 +607,7 @@ void AccountHandler::handleAccountDelete(ClientRequest& r) {
 
     r.ok({{"status", "success"}});
 
-    // This connection is nobody's now: no "has logged out" for an account
-    // that asked to leave no trace.
+    // This connection is nobody's now: no "has logged out" for an account that asked to leave no trace.
     r.client.user = User();
 
     // No name: whoever asked for their metadata to go should not find it here.
@@ -651,9 +618,8 @@ void AccountHandler::handleAccountDelete(ClientRequest& r) {
 void AccountHandler::handleBackupCodeRegenerate(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
-    // A backup code is a password, so minting new ones takes the current one:
-    // a session on its own must not be able to give itself a way back in
-    // that outlives the password being changed.
+    // A backup code is a password, so new ones take the current one: a session alone must not give itself
+    // a way back in that outlives a password change.
     const QJsonObject& obj = r.body;
     // The codes are made on the device and never sent; these are their verifiers.
     const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
@@ -672,8 +638,7 @@ void AccountHandler::handleBackupCodeRegenerate(ClientRequest& r) {
 
     if (!verifyCurrentPassword(r)) return;
 
-    // An account with a device list recovers on any device only with wraps:
-    // a new set without them would take that away, so it is refused.
+    // An account with a device list recovers on any device only with wraps, so a set without them is refused.
     const QVector<UserDatabase::CodeWrap> stored = storedWraps(wraps);
     const UserDatabase::KeyringWrap ring = storedKeyring(keyring);
     const auto written = ctx.userDatabase.replaceBackupCodes(r.userId, *verifiers, withWraps ? &stored : nullptr,

@@ -3,15 +3,8 @@
  * @brief Announcement posts set to go out later, and to several channels at once.
  * @author SashexSRB
  *
- * A post waiting is sealed by its author's client as it will be sent, one
- * copy per channel, each under that channel's key; the server keeps it, its
- * cover held for it, and sends it at its time as the author, as long as they
- * may still post there. Waiting posts outlive a restart: every one is set up
- * again when the server starts, and one whose time passed meanwhile goes at
- * once.
- *
- * Its author sees, changes and cancels it; whoever manages posts in a
- * channel sees every post waiting there and may cancel it, on the record.
+ * Each copy is sealed by the author's client under its channel's key and sent as the author only while they may
+ * still post there. Waiting posts outlive a restart; one whose time passed goes at once.
  */
 
 #pragma once

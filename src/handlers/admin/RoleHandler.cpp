@@ -50,10 +50,7 @@ namespace {
 
     enum class Picture { Ok, TooLarge, Invalid };
 
-    /**
-     * @brief Replaces an uploaded picture with what may be stored in its place.
-     * @param animated Set to whether it is a GIF.
-     */
+    /** @brief Replaces an uploaded picture with what may be stored in its place; sets @p animated for a GIF. */
     Picture normalizeExpression(QString& base64, ex::Kind kind, bool& animated) {
         const qint64 maxBytes = ex::maxBytesOf(kind);
         const int edge = ex::edgeOf(kind);
@@ -139,8 +136,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
         const quint64 roleId = json::idFrom(obj["roleId"]);
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return r.fail(ErrorCode::RoleNotFound);
-        // The owner role is nobody's to manage, but its holder may give it
-        // a name and a colour; the service keeps everything else fixed.
+        // The owner role is nobody's to manage, but its holder may rename and recolour it; the rest stays fixed.
         if (existing->isOwner() ? !actorOwner : !canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
 
         // A divider takes a new name and nothing else, so nothing else is read or logged.
@@ -211,8 +207,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
             if (id == 0 || order.contains(id)) return r.fail(ErrorCode::InvalidFormat);
             const auto existing = ctx.roles.role(id);
             if (!existing) return r.fail(ErrorCode::RoleNotFound);
-            // The listed roles swap among the slots they already hold, all of
-            // which are below the actor, so nothing rises above them.
+            // The listed roles swap among slots they already hold, all below the actor, so nothing rises above them.
             if (!canManageRole(actorTop, actorOwner, *existing)) return r.fail(ErrorCode::Forbidden);
             order.append(id);
         }
@@ -240,8 +235,7 @@ void RoleHandler::handleManage(ClientRequest& r) {
 }
 
 void RoleHandler::handleSettingsRequest(ClientRequest& r) {
-    // Only while the session stands: one being ended (banned, kicked, its password
-    // changed) is out of the clients at once, though its last frames may still arrive.
+    // Only while the session stands: an ended one leaves the clients at once, though its last frames may still arrive.
     if (!r.loggedIn()) return;
     if (!hasServerPermission(ctx, r.userId, Administrator)) return r.fail(ErrorCode::Forbidden);
 
@@ -351,8 +345,7 @@ void RoleHandler::handleServerProfileUpdate(ClientRequest& r) {
         if (pictureChanged) details["picture"] = icon.isEmpty() ? QStringLiteral("removed") : QStringLiteral("set");
         recordAudit(ctx, actorId, AuditAction::SettingsServerProfile, AuditTarget::None, 0, details);
 
-        // Everyone online at once; the still picture only when it changed (up to 256 KB to each of them), the
-        // animated one asked for by its hash.
+        // Everyone online at once; the still picture only when changed (up to 256 KB each), the animated one by its hash.
         const auto saved = ctx.services.profile.current();
         QJsonObject changed{ {"name", saved->name}, {"motd", saved->motd}, {"animated", saved->animatedHash} };
         if (pictureChanged) changed["icon"] = saved->iconBase64;
@@ -372,8 +365,7 @@ void RoleHandler::handleServerPictureRequest(ClientRequest& r) {
     if (hash.isEmpty() || now->animated.isEmpty() || hash != now->animatedHash)
         return r.fail(ErrorCode::NotFound, {{"hash", hash.left(128)}});
 
-    // Once a connection: a client keeps what it was sent, and asking again and again would make this server send
-    // up to a megabyte each time.
+    // Once a connection: a client keeps what it was sent, and each repeat would cost up to a megabyte.
     if (r.client.servedPictureHash == hash) return r.fail(ErrorCode::AlreadySent, {{"hash", hash}});
     r.client.servedPictureHash = hash;
     r.ok({{"hash", hash}, {"gif", QString::fromLatin1(now->animated.toBase64())}});
@@ -428,8 +420,7 @@ void RoleHandler::handleInviteRevoke(ClientRequest& r) {
     static const QRegularExpression shape(QStringLiteral("\\A[A-Z0-9]{4}-[A-Z0-9]{5}\\z"));
     if (!shape.match(code).hasMatch()) return r.fail(ErrorCode::InvalidFormat);
 
-    // Whoever made a code withdraws it; so does someone above them, and the owner and administrators any.
-    // A code of the console's, made by nobody, is for those last alone.
+    // Its maker or someone above them withdraws a code; the owner and administrators any, the console's codes included.
     const auto creator = ctx.services.invites.creatorOf(code);
     if (!creator) return r.fail(ErrorCode::InviteInvalid);
 
@@ -439,8 +430,7 @@ void RoleHandler::handleInviteRevoke(ClientRequest& r) {
 
     if (!ctx.services.invites.revoke(code)) return r.fail(ErrorCode::InviteInvalid);
 
-    // Never the code itself: whoever reads the log could not use it now, but it says nothing they need.
-    // Whose it was is on the record, unless it was nobody's.
+    // Never the code itself, which says nothing a log reader needs; whose it was is recorded, unless nobody's.
     QJsonObject detail;
     if (creatorId != 0) detail["member"] = QJsonObject{ {"id", QString::number(creatorId)} };
     recordAudit(ctx, actorId, AuditAction::InviteRevoke, AuditTarget::Invite, 0, detail);
@@ -523,8 +513,7 @@ void RoleHandler::handleExpressionAdd(ClientRequest& r) {
     case Picture::Ok:       break;
     }
 
-    // Counted first: two uploads at the same moment can overshoot by one,
-    // which is one too many, not a way past the limit.
+    // Counted first: two uploads at once can overshoot by one, not a way past the limit.
     const QString setting = slotSetting(*kind, animated);
     const int max = ctx.services.settings.value(setting);
     int held = 0;

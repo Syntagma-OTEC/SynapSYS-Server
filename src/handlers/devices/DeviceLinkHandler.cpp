@@ -57,11 +57,8 @@ namespace {
     };
 
     /**
-     * @brief Every pending link, by account; one per account.
-     *
-     * Its lock covers only its own tables. Frames are sent after it is let
-     * go, as every fan-out on this server: a send must not hold up another
-     * connection's worker.
+     * @brief Every pending link, one per account.
+     * Its lock covers only its tables; frames go after it is let go, so a send never holds up another connection's worker.
      */
     class Relay {
     public:
@@ -81,8 +78,7 @@ namespace {
             std::lock_guard<std::mutex> lock(mutex_);
             sweep(out);
 
-            // One per account: an older one that waits is told it was replaced.
-            // A paired one is a transfer under way, which no wait cuts short.
+            // One per account: an older waiting one is told it was replaced; a paired one is a transfer no wait cuts short.
             if (auto it = links_.find(userId); it != links_.end()) {
                 if (it->second.paired) return text(ErrorCode::LinkBusy);
                 const bool same = it->second.fresh.socket == fresh.socket;
@@ -124,10 +120,7 @@ namespace {
 
         /**
          * @brief One frame from a paired side: an acknowledgement, a payload, or both.
-         * @param ack How many payloads the sender has received, 0 for none.
-         * @param payload The payload's base64, empty for none.
-         * @param decoded Its decoded size.
-         * @param notPaired Set when the sender is in no paired link, and nothing was relayed.
+         * @p ack: payloads received, 0 for none. @p payload: base64, empty for none. @p notPaired: set when nothing was relayed.
          */
         std::vector<Outgoing> relay(SocketType from, int ack, const QString& payload, qint64 decoded, bool* notPaired) {
             std::vector<Outgoing> out;
@@ -208,10 +201,7 @@ namespace {
     private:
         using Links = std::unordered_map<uint64_t, Link>;
 
-        /**
-         * @brief Ends a link, telling its sides why.
-         * @param tellFresh Whether the new device is told too; the old one always is, once it joined.
-         */
+        /** @brief Ends a link, telling its sides why; the old side always, once joined, the new one when @p tellFresh. */
         void endLocked(Links::iterator it, const QString& reason, std::vector<Outgoing>& out, bool tellFresh) {
             Link& link = it->second;
             const QJsonObject told{ {"reason", reason} };

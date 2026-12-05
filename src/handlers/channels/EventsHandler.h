@@ -2,11 +2,6 @@
  * @file EventsHandler.h
  * @brief Calendars: their events, who is going to each, and what they answered.
  * @author SashexSRB
- *
- * Whoever sees a calendar reads its events, a stretch of time at a time, and
- * says whether they are going with Send Messages. Events are added with
- * Create Events and changed or cancelled by their organiser or Manage Events,
- * who are also the ones to read what people answered to an event's questions.
  */
 
 #pragma once

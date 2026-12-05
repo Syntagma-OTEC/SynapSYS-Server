@@ -59,10 +59,7 @@ namespace {
         QJsonValue item;
     };
 
-    /**
-     * @brief A session as one member is told it: the item, its id and its channel only if they see where it is.
-     * @param shared Where the item is kept once built, for the next member of the same push; null to build it here.
-     */
+    /** @brief A session as one member is told it, the item only if they see its channel; @p shared: reused across one push, null to build here. */
     QJsonObject stateFor(ServerContext& ctx, uint64_t channelId, const std::optional<WatchSessions::Session>& s, uint64_t viewer,
                          SharedItem* shared = nullptr) {
         QJsonObject state{ {"channelId", QString::number(channelId)}, {"active", s.has_value()}, {"serverNowMs", nowMs()} };
@@ -79,7 +76,7 @@ namespace {
         state["everyonePause"] = s->everyonePause;
         state["viewers"] = viewers;
 
-        // What and where it is, only for someone who sees that channel: the ids of a hidden one are theirs to learn.
+        // Only for someone who sees that channel: a hidden one's ids are not theirs to learn.
         const bool mayView = seesMedia(ctx, viewer, s->sourceChannelId);
         state["mayView"] = mayView;
         if (!mayView) return state;
@@ -87,7 +84,7 @@ namespace {
         state["itemId"] = QString::number(s->itemId);
         state["sourceChannelId"] = QString::number(s->sourceChannelId);
 
-        // A media item holds nothing that is a viewer's own, so one build serves everyone who sees it.
+        // Nothing in an item is a viewer's own, so one build serves all.
         SharedItem local;
         SharedItem& cache = shared ? *shared : local;
         if (!cache.built) {
@@ -129,7 +126,7 @@ void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly) {
     std::vector<std::pair<uint64_t, QJsonObject>> bodies;
     bodies.reserve(members.size());
 
-    // Only who has loaded how much changed: a small push, the same for everyone, nothing else in it.
+    // Only progress changed: a small push, the same for everyone.
     if (viewersOnly && s) {
         QJsonObject viewers;
         for (auto it = s->viewers.constBegin(); it != s->viewers.constEnd(); ++it)
@@ -146,8 +143,7 @@ void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly) {
 }
 
 void viewersChanged(ServerContext& ctx, uint64_t channelId) {
-    // At most one push a second per session: every viewer's progress goes to every viewer, so a whole call
-    // reporting at once would otherwise send each of them as many pushes as there are viewers.
+    // One push a second per session at most: every viewer's progress goes to every viewer, which is quadratic.
     static std::mutex mutex;
     static QHash<uint64_t, std::pair<qint64, bool>> folds;   // channel → when last sent, whether one waits
     constexpr qint64 kFoldMs = 1000;
@@ -170,7 +166,7 @@ void viewersChanged(ServerContext& ctx, uint64_t channelId) {
         }
         fold.first = now;
 
-        // A channel's entry goes once its session is over; one a second at most stays otherwise.
+        // Bounded: idle entries go once the map grows.
         if (folds.size() > 4096) folds.removeIf([now](const auto& it) { return !it.value().second && now - it.value().first > kFoldMs; });
     }
     broadcast(ctx, channelId, true);
@@ -202,18 +198,16 @@ void WatchHandler::handleStart(ClientRequest& r) {
     if (source == 0 || item == 0 || !r.body["durationMs"].isDouble() || duration < 0 || duration > WatchSessions::kMaxDurationMs)
         return r.fail(ErrorCode::InvalidFormat);
 
-    // From inside the call, by someone who may show something there.
     if (!inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
     if (!hasChannelPermission(ctx, r.userId, QString::number(channel), ShareScreen)) return r.fail(ErrorCode::Forbidden);
 
-    // A video of a media channel they see, and nothing else.
     if (!seesMedia(ctx, r.userId, source)) return r.fail(ErrorCode::ChannelNotFound);
     const std::optional<Message> m = ctx.messages.messageById(item);
     if (!m || m->deleted() || m->channelId().toULongLong() != source || m->kind() != media::kMedia
         || m->target() != media::kindKey(media::Kind::Video))
         return r.fail(ErrorCode::ItemNotFound);
 
-    // One a channel: its host may pick another; nobody else may take it over.
+    // One per channel: its host may pick another; nobody takes it over.
     if (const auto running = ctx.watchSessions->session(channel); running && running->hostId != r.userId) return r.fail(ErrorCode::SessionExists);
 
     WatchSessions::Session s;
@@ -244,7 +238,7 @@ void WatchHandler::handleControl(ClientRequest& r) {
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
     if (!s) return r.fail(ErrorCode::NoSession);
 
-    // Judged now, not as it was at the start: a host who lost Share Screen, or sight of the item's channel, steers no more.
+    // Judged now: a host who lost Share Screen or sight of the item's channel steers no more.
     if (!hostStillMay(ctx, *s)) {
         ctx.watchSessions->end(channel);
         watch::broadcast(ctx, channel);
@@ -307,7 +301,7 @@ void WatchHandler::handleStatus(ClientRequest& r) {
     v.percent = std::clamp(r.body["percent"].toInt(0), 0, 100);
     if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
-    // Told only when it says something new: a percent at a time is not news to everyone.
+    // Pushed only when something is new, not for every percent.
     const std::optional<WatchSessions::Session> before = ctx.watchSessions->session(channel);
     if (!before) return r.fail(ErrorCode::NoSession);
     const auto was = before->viewers.constFind(r.userId);
@@ -328,7 +322,7 @@ void WatchHandler::handleStop(ClientRequest& r) {
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
     if (!s) return r.fail(ErrorCode::NoSession);
 
-    // Its host, or whoever may already stop someone's stream there; the latter on the record.
+    // Its host, or whoever may stop streams there, audited.
     const bool host = s->hostId == r.userId;
     if (!host && !hasChannelPermission(ctx, r.userId, QString::number(channel), MuteMembers)) return r.fail(ErrorCode::Forbidden);
     ctx.watchSessions->end(channel);
@@ -347,7 +341,7 @@ void WatchHandler::handleGet(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
     if (!r.budget(ctx.services.limiters[app::Limit::Query])) return;
 
-    // Only from inside the call: what plays there is the call's business.
+    // Only from inside the call.
     if (!ctx.watchSessions || !inStreamCall(ctx, r.userId, channel)) return r.fail(ErrorCode::NotInCall);
 
     QJsonObject state = stateFor(ctx, channel, ctx.watchSessions->session(channel), r.userId);

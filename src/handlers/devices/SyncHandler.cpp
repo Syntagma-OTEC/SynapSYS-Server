@@ -65,28 +65,18 @@ namespace {
         return (b64.size() / 4) * 3 - (b64.endsWith(QLatin1String("==")) ? 2 : b64.endsWith(QLatin1Char('=')) ? 1 : 0);
     }
 
-    // --- Pins, one account at a time ----------------------------------------------------
-
     /**
      * @brief The striped locks that keep an account's pins in MongoDB and in sync_log_pins in step.
-     *
-     * A pin lives in two stores that share no transaction: MongoDB's syncPins
-     * keeps the file, sync_log_pins counts it. Every change to an account's
-     * pins runs its MongoDB and SQL steps under the account's stripe, so two
-     * of them never interleave. Accounts share a stripe only by their number.
+     * The two stores share no transaction, so every pin change runs both steps under the account's stripe.
      */
     std::mutex& pinStripe(uint64_t userId) {
         static std::array<std::mutex, 64> stripes;
         return stripes[std::hash<uint64_t>{}(userId) % stripes.size()];
     }
 
-    // --- Append budgets ------------------------------------------------------------
-
     /**
-     * @brief Each device's budget of bytes to append, refilling; past it an append waits.
-     *
-     * The frame count is the transfer limiter's; this bounds the bytes, which
-     * a frame count alone does not when one frame may carry megabytes.
+     * @brief Each device's refilling budget of bytes to append; past it an append waits.
+     * The transfer limiter counts frames; this bounds bytes, as one frame may carry megabytes.
      */
     class AppendBudgets {
     public:
@@ -119,14 +109,9 @@ namespace {
         QHash<QString, sync::ByteBudget> budgets_;
     };
 
-    // --- Telling the other devices -----------------------------------------------------
-
     /**
-     * @brief MAGIC_SYNC_APPENDED to an account's linked devices, at most once a second per account.
-     *
-     * Live only: a device that is not connected reads the log when it is.
-     * Within the second, the newest sequence number and its writer are told;
-     * a device that wrote everything in it is not told of its own entries.
+     * @brief MAGIC_SYNC_APPENDED to an account's connected linked devices, at most once a second per account.
+     * Each second tells the newest seq and its writer; a device that wrote all of it is not told of its own entries.
      */
     class AppendedPush {
     public:
@@ -184,8 +169,6 @@ namespace {
         std::unordered_map<uint64_t, Pending> pending_;
     };
 
-    // --- Catch-up relay ---------------------------------------------------------------
-
     /** @brief One side of a catch-up. */
     struct Side {
         SocketType socket = -1;
@@ -204,15 +187,9 @@ namespace {
     };
 
     /**
-     * @brief Every catch-up running, by pair id; several per account, one per two devices.
-     *
-     * Its lock covers only its own tables; frames are sent after it is let
-     * go, as DeviceLinkHandler's relay does. Lock order: offer() takes
-     * ctx.state.mutex inside it, briefly, to see that both connections are
-     * still registered; nothing takes this lock while holding that one.
-     *
-     * A side is known by its connection's channel, not its socket number
-     * alone: a number a closed connection let go of may be another's by now.
+     * @brief Every catch-up running, by pair id; several per account, one per two devices. Frames go after its lock is let go.
+     * Lock order: offer() briefly takes ctx.state.mutex inside it; nothing takes this lock while holding that one.
+     * A side is known by its channel, not its socket number alone, which a closed connection may have passed on.
      */
     class PeerRelay {
     public:
@@ -221,18 +198,14 @@ namespace {
             return relay;
         }
 
-        /**
-         * @brief Pairs two devices; a catch-up the two already ran is replaced.
-         * @param pairId Set to the new pair's id.
-         * @return Empty once paired; OFFLINE if either connection is closing; TOO_MANY_PAIRS otherwise.
-         */
+        /** @brief Pairs two devices into @p pairId, replacing their earlier catch-up. @return Empty, OFFLINE if either is closing, or TOO_MANY_PAIRS. */
         QString offer(ServerContext& ctx, uint64_t userId, const Side& asker, const Side& giver, QString* pairId,
                       std::vector<Outgoing>& out) {
             std::lock_guard<std::mutex> lock(mutex_);
             sweep(out);
 
-            // Both still registered, under this lock: a connection closing has left the table before
-            // it ends its pairs here, so a pair made now cannot outlive it.
+            // Both still registered, under this lock: a closing connection leaves the table before ending its pairs here,
+            // so a pair made now cannot outlive it.
             const auto alive = [&ctx](const Side& side) {
                 const auto channel = side.channel.lock();
                 if (!channel || !channel->usable()) return false;
@@ -280,10 +253,7 @@ namespace {
             return QString();
         }
 
-        /**
-         * @brief One frame from a side of a pair: an acknowledgement, a payload, or both.
-         * @param notPaired Set when the sender is in no such pair, and nothing was relayed.
-         */
+        /** @brief One frame from a side of a pair: an acknowledgement, a payload, or both; @p notPaired: set when nothing was relayed. */
         std::vector<Outgoing> relay(const QString& pairId, SocketType from, const model::ClientChannel* fromChannel, int ack,
                                     const QString& payload, qint64 decoded, bool* notPaired) {
             std::vector<Outgoing> out;
@@ -470,8 +440,7 @@ void SyncHandler::handleAppend(ClientRequest& r) {
         return r.fail(ErrorCode::DeviceNotLinked);
     }
 
-    // The files a message entry asks to keep: only DM files the account sent or received, kept
-    // in MongoDB before the entry is stored, and let go of again if it is not.
+    // Only DM files the account sent or received are kept, in MongoDB before the entry is stored, and let go if it is not.
     auto& files = ctx.messageController.attachments();
     struct PinState {
         bool ok = false;
@@ -519,8 +488,7 @@ void SyncHandler::handleAppend(ClientRequest& r) {
 
     const sync::AppendResult result = store_.append(r.userId, deviceId, toStore, maxSyncLogBytes(), nowMs());
 
-    // What the log did not take is let go of again, unless it holds it after all; what it took and MongoDB
-    // did not hold yet is held.
+    // What the log did not take is let go unless it holds it after all; what it took and MongoDB lacked is held.
     QSet<QString> taken;
     for (const EntryResult& one : result.results) {
         for (const QString& id : one.pinned) taken.insert(id);

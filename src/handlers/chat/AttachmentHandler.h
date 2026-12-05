@@ -3,24 +3,9 @@
  * @brief Chunked upload and download of attachment blobs.
  * @author SashexSRB
  *
- * An upload is announced, then sent in order in fixed-size chunks, each one
- * acknowledged. Every chunk is written to the database as it arrives, so
- * a file of any size costs one chunk of memory, and the record naming the
- * file is written only once the last has arrived: until then nothing can
- * fetch it. An upload abandoned halfway, or left by a client that goes, has
- * its chunks deleted; if the server itself stops first, they expire.
- *
- * How large a file may be is the operator's to say, MAX_ATTACHMENT_MB in
- * the .env, 25 MB if unset; clients are told at login.
- *
- * What is stored is opaque: every blob is encrypted by its uploader under a
- * key only the message naming it carries. So what this enforces is who may
- * store, who may fetch, and how much, never what the bytes are.
- *
- * A channel file may be fetched by anyone logged in who knows its id, which is
- * random and only ever written inside a message's encrypted text; until that
- * message is sent, only its uploader. A DM file only by its recipient, and it
- * is deleted as soon as they say they have it.
+ * The record is written after the last chunk, so nothing fetches a file before; abandoned chunks are deleted or expire.
+ * Blobs are opaque, keyed only in the naming message. A channel file goes only to those who see its channel, album
+ * or page (until sent, its uploader only); a DM file only to its recipient, deleted once they have it.
  */
 
 #pragma once
@@ -55,38 +40,16 @@ namespace synapsys::controller {
     /** @brief The most MAX_ATTACHMENT_MB is taken to mean, whatever it says. */
     inline constexpr int kMaxAttachmentMbCeiling = 4096;
 
-    /**
-     * @brief The largest file this server takes, from MAX_ATTACHMENT_MB.
-     *
-     * Read once. It is what clients are told at login, and it is the size of
-     * the file itself: what encryption adds on top is allowed for by
-     * maxAttachmentBlobBytes().
-     *
-     * @return Bytes.
-     */
+    /** @brief The largest file in bytes, from MAX_ATTACHMENT_MB, read once and told to clients at login; encryption overhead not included. */
     qint64 maxAttachmentFileBytes();
 
-    /**
-     * @brief The largest blob: the largest file and what encrypting it adds.
-     *
-     * Generous rather than exact, a thousandth of the file and a few KB,
-     * so the server need not know how a client seals its files.
-     *
-     * @return Bytes.
-     */
+    /** @brief The largest blob in bytes: the largest file plus a generous allowance, so the server need not know how clients seal. */
     qint64 maxAttachmentBlobBytes();
 
     /** @brief The most stored attachment bytes one account may hold, in MB, when the .env does not say. */
     inline constexpr int kDefaultMaxAttachmentStorageMb = 2048;
 
-    /**
-     * @brief The most one account may have stored at once, from MAX_ATTACHMENT_STORAGE_MB.
-     *
-     * Sent files and parked ones together: without a bound, one account with
-     * a file permission fills the operator's disk at the upload limit's pace.
-     *
-     * @return Bytes.
-     */
+    /** @brief Bytes one account may have stored, sent and parked, from MAX_ATTACHMENT_STORAGE_MB; else one fills the disk. */
     qint64 maxAttachmentStorageBytes();
 
     /** @brief Most attachments one message may name. */
@@ -130,9 +93,9 @@ namespace synapsys::controller {
             int      received = 0;     ///< Chunks stored so far, which is the index of the next.
             int      chunkCount = 0;   ///< How many chunks that makes.
             qint64   lastChunkMs = 0;  ///< When the last chunk came, for the idle limit.
-            uint64_t toLinkId = 0;     ///< for a person on a linked server, the link it is pushed over; 0 otherwise.
+            uint64_t toLinkId = 0;     ///< For a person on a linked server, the link it is pushed over; 0 otherwise.
             uint64_t toRemoteUser = 0; ///< And the person there.
-            QString  hub;              ///< a hub's file: the hub (toLinkId: the link to its host, 0 for one hosted here).
+            QString  hub;              ///< A hub's file: the hub (toLinkId: the link to its host, 0 for one hosted here).
             std::shared_ptr<crypto_generichash_state> hash;   ///< A hub's file: BLAKE2b-256 of the chunks so far (they come in order).
             bool     hubReserved = false; ///< A hub hosted here kept room for it (PlexusHubs::uploadAllowed()); given back when it ends.
         };
@@ -149,29 +112,19 @@ namespace synapsys::controller {
         /** @brief Drops every upload of this connection's that has gone quiet. */
         void expireIdle();
 
-        /**
-         * @brief Adds to, or takes from, what one user has announced across every connection.
-         * @param owner The user.
-         * @param delta Bytes, negative to give back.
-         * @return The user's total after the change.
-         */
+        /** @brief Adds to what one user has announced across every connection; @p delta: negative to give back. @return The new total. */
         static qint64 adjustAnnounced(uint64_t owner, qint64 delta);
 
         /** @brief Whether a user has a live connection that shows as connected: one that is Invisible does not count. */
         bool isOnline(uint64_t userId);
 
-        /** @brief Shared server context. */
-
         /** @brief This connection's unfinished uploads, by attachment id. */
         QHash<QString, Upload> uploads_;
 
-        /**
-         * @brief Reflex files this connection was let fetch lately, and until when: a video is fetched a chunk at a
-         *        time, and where it was shown is asked once for it rather than once per chunk.
-         */
+        /** @brief Reflex files this connection may fetch, and until when: rights are checked once, not per chunk. */
         QHash<QString, qint64> reflexAllowed_;
 
-        /** @brief Page files this connection was let fetch lately, and until when: a chunk at a time, but rights asked once. */
+        /** @brief Page files this connection may fetch, and until when: rights are checked once, not per chunk. */
         QHash<QString, qint64> pageAllowed_;
 
         /** @brief Bytes announced per user across every connection, and its lock. */

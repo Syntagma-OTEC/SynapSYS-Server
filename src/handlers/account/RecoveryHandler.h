@@ -1,15 +1,9 @@
 /**
-* @file RecoveryHandler.h
+ * @file RecoveryHandler.h
  * @brief Account recovery: seed-phrase challenge/response and backup codes.
  * @author SashexSRB
  *
- * Extracted from CommandController, which had grown to 1325 lines across five
- * unrelated request clusters.
- *
- * Every handler here runs BEFORE authentication - by definition, a user
- * recovering an account cannot log in - so none of them calls loginCheck().
- * That also makes this the only cluster with private state of its own:
- * pendingChallenges lives and dies here.
+ * Every handler runs before authentication, as a user recovering an account cannot log in.
  */
 
 #pragma once
@@ -39,14 +33,7 @@ namespace synapsys::controller {
         void handleBackupCodeRecovery(ClientRequest& r);
 
     private:
-        /** @brief Shared server context: state, user DB, message handler, services. */
-
-        /**
-         * @brief Outstanding challenges, keyed by account ID.
-         *
-         * In memory only and never persisted, so a server restart invalidates
-         * any recovery in flight - which is the safe direction to fail.
-         */
+        /** @brief Outstanding challenges by account ID; memory only, so a restart voids any recovery in flight, the safe way to fail. */
         QHash<QString, QString> pendingChallenges;
 
     public:
