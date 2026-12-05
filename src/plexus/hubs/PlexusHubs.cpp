@@ -168,6 +168,17 @@ std::optional<PlexusHubs::Route> PlexusHubs::routeByAlias(const QString& alias) 
     return std::nullopt;
 }
 
+std::optional<PlexusHubs::Route> PlexusHubs::joinedRoute(const QString& hostFp, const QString& hub, uint64_t userId, bool live,
+                                                          QString* error, std::optional<LocalMember>* member) {
+    const auto route = routeByFp(hostFp);
+    const auto lm = route && route->hub ? localStore_.member(route->linkId, hub, userId) : std::nullopt;
+    *error = !route ? QStringLiteral("NOT_LINKED") : !route->hub ? QStringLiteral("NOT_SUPPORTED")
+           : !lm || lm->state != QLatin1String("joined") ? QStringLiteral("NOT_MEMBER")
+           : (live ? !route->up : route->peerKey.isEmpty()) ? QStringLiteral("HOST_OFFLINE") : QString();
+    if (member) *member = lm;
+    return error->isEmpty() ? route : std::nullopt;
+}
+
 QString PlexusHubs::ownName() const {
     const auto profile = serverProfile_ ? serverProfile_->current() : nullptr;
     return profile && !profile->name.isEmpty() ? profile->name : QStringLiteral("this server");
@@ -447,240 +458,119 @@ bool PlexusHubs::joinedHere(const QString& hub, const QString& fp, uint64_t user
     return m && !m->left;
 }
 
-void PlexusHubs::history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit,
-                         Reply reply, const QString& thread) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"channel", channel} };
-    if (!thread.isEmpty()) naming.insert(QStringLiteral("thread"), thread);
+QJsonObject PlexusHubs::Pending::naming(const QString& hostFp) const {
+    QJsonObject out{ {"hostFp", hostFp}, {"hub", hub} };
+    if (!thread.isEmpty()) out.insert(QStringLiteral("thread"), thread);
+    switch (op) {
+        case LiveOp::History:
+        case LiveOp::Pins:
+        case LiveOp::Threads: out.insert(QStringLiteral("channel"), channel); break;
+        case LiveOp::Members:
+        case LiveOp::Search:  out.insert(QStringLiteral("offset"), offset); break;
+        case LiveOp::Avatar:
+            out.insert(QStringLiteral("fp"), fp);
+            out.insert(QStringLiteral("userId"), QString::number(memberId));
+            out.insert(QStringLiteral("hash"), hash);
+            break;
+        case LiveOp::File:
+            out.insert(QStringLiteral("attachmentId"), fileId);
+            out.insert(QStringLiteral("index"), index);
+            break;
+        case LiveOp::Roles:   break;
+    }
+    return out;
+}
+
+template <class Local>
+void PlexusHubs::read(const QString& hostFp, Pending p, QJsonObject frame, const Local& local, bool operatorView, const QString& refusal) {
+    QJsonObject naming = p.naming(hostFp);
     const auto fail = [&](const QString& error) {
         naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
+        p.reply(1, naming);
     };
     if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
+    if (!refusal.isEmpty()) return fail(refusal);
+    const LiveOpRow& row = liveRow(p.op);
 
     if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
+        if (row.gate != LiveGate::Open && !operatorView && !joinedHere(p.hub, ownFp_, p.userId))
+            return fail(row.gate == LiveGate::JoinedHub && !hostStore_.hub(p.hub) ? QStringLiteral("NOT_FOUND") : QStringLiteral("NOT_MEMBER"));
         QString error;
-        QJsonObject page = historyAnswer(hub, ownFp_, userId, channel, before, limit, &error, thread);
-        if (!error.isEmpty()) return fail(error);
-        hideBlocked(page, "posts");
+        QJsonObject page = local(&error);
+        if (!error.isEmpty()) {
+            if (page.contains(QLatin1String("retryAfterSeconds"))) naming.insert(QStringLiteral("retryAfterSeconds"), page.value(QLatin1String("retryAfterSeconds")));
+            return fail(error);
+        }
+        if (row.listKey) hideBlocked(page, row.listKey);
         for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
         page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
+        p.reply(0, page);
         return;
     }
 
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
+    QString error;
+    const auto route = joinedRoute(hostFp, p.hub, p.userId, true, &error);
+    if (!route) return fail(error);
 
-    Pending p;
     p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("history");
-    p.hub = hub;
-    p.channel = channel;
-    p.thread = thread;
-    p.reply = std::move(reply);
-    QJsonObject frame{ {"hub", hub}, {"op", "history"}, {"userId", QString::number(userId)}, {"channel", channel}, {"limit", limit} };
-    if (before > 0) frame.insert(QStringLiteral("before"), static_cast<double>(before));
-    if (!thread.isEmpty()) frame.insert(QStringLiteral("thread"), thread);
+    frame.insert(QStringLiteral("hub"), p.hub);
+    frame.insert(QStringLiteral("op"), QLatin1String(row.wire));
+    frame.insert(QStringLiteral("userId"), QString::number(p.userId));
     ask(*route, std::move(p), frame);
 }
 
+void PlexusHubs::history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit,
+                         Reply reply, const QString& thread) {
+    Pending p{ LiveOp::History, userId, hub, std::move(reply) };
+    p.channel = channel;
+    p.thread = thread;
+    QJsonObject frame{ {"channel", channel}, {"limit", limit} };
+    if (before > 0) frame.insert(QStringLiteral("before"), static_cast<double>(before));
+    if (!thread.isEmpty()) frame.insert(QStringLiteral("thread"), thread);
+    read(hostFp, std::move(p), frame, [&](QString* error) { return historyAnswer(hub, ownFp_, userId, channel, before, limit, error, thread); });
+}
+
 void PlexusHubs::members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply, bool operatorView) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"offset", offset} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-
-    if (hostFp.isEmpty()) {
-        // The host's operator reads the members of a hub hosted here without joining it (E10).
-        if (!operatorView && !joinedHere(hub, ownFp_, userId))
-            return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        QString error;
-        QJsonObject page = membersAnswer(hub, offset, limit, &error);
-        if (!error.isEmpty()) return fail(error);
-        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
-        page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("members");
-    p.hub = hub;
+    Pending p{ LiveOp::Members, userId, hub, std::move(reply) };
     p.offset = offset;
-    p.reply = std::move(reply);
-    ask(*route, std::move(p),
-        QJsonObject{ {"hub", hub}, {"op", "members"}, {"userId", QString::number(userId)}, {"offset", offset}, {"limit", limit} });
+    read(hostFp, std::move(p), QJsonObject{ {"offset", offset}, {"limit", limit} },
+         [&](QString* error) { return membersAnswer(hub, offset, limit, error); }, operatorView);
 }
 
 void PlexusHubs::avatar(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fp, uint64_t memberId,
                         const QString& hash, Reply reply) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"fp", fp}, {"userId", QString::number(memberId)}, {"hash", hash} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-
-    if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(QStringLiteral("NOT_MEMBER"));
-        const auto data = hostStore_.avatar(hub, fp, memberId, hash);
-        if (!data) return fail(QStringLiteral("NOT_FOUND"));
-        naming.insert(QStringLiteral("data"), QString::fromLatin1(*data));
-        naming.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, naming);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("avatar");
-    p.hub = hub;
+    Pending p{ LiveOp::Avatar, userId, hub, std::move(reply) };
     p.fp = fp;
     p.memberId = memberId;
     p.hash = hash;
-    p.reply = std::move(reply);
-    ask(*route, std::move(p),
-        QJsonObject{ {"hub", hub}, {"op", "avatar"}, {"userId", QString::number(userId)}, {"fp", fp},
-                     {"memberId", QString::number(memberId)}, {"hash", hash} });
+    read(hostFp, std::move(p), QJsonObject{ {"fp", fp}, {"memberId", QString::number(memberId)}, {"hash", hash} }, [&](QString* error) {
+        const auto data = hostStore_.avatar(hub, fp, memberId, hash);
+        if (!data) *error = QStringLiteral("NOT_FOUND");
+        return data ? QJsonObject{ {"data", QString::fromLatin1(*data)} } : QJsonObject();
+    });
 }
 
 void PlexusHubs::pins(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, int offset, Reply reply) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"channel", channel} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-
-    if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        QString error;
-        QJsonObject page = pinsAnswer(hub, ownFp_, userId, channel, offset, &error);
-        if (!error.isEmpty()) return fail(error);
-        hideBlocked(page, "posts");
-        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
-        page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("pins");
-    p.hub = hub;
+    Pending p{ LiveOp::Pins, userId, hub, std::move(reply) };
     p.channel = channel;
-    p.reply = std::move(reply);
-    ask(*route, std::move(p),
-        QJsonObject{ {"hub", hub}, {"op", "pins"}, {"userId", QString::number(userId)}, {"channel", channel}, {"offset", offset} });
+    read(hostFp, std::move(p), QJsonObject{ {"channel", channel}, {"offset", offset} },
+         [&](QString* error) { return pinsAnswer(hub, ownFp_, userId, channel, offset, error); });
 }
 
 void PlexusHubs::threads(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit,
                          Reply reply) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"channel", channel} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-
-    if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        QString error;
-        QJsonObject page = threadsAnswer(hub, ownFp_, userId, channel, before, limit, &error);
-        if (!error.isEmpty()) return fail(error);
-        hideBlocked(page, "roots");
-        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
-        page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("threads");
-    p.hub = hub;
+    Pending p{ LiveOp::Threads, userId, hub, std::move(reply) };
     p.channel = channel;
-    p.reply = std::move(reply);
-    QJsonObject frame{ {"hub", hub}, {"op", "threads"}, {"userId", QString::number(userId)}, {"channel", channel}, {"limit", limit} };
+    QJsonObject frame{ {"channel", channel}, {"limit", limit} };
     if (before > 0) frame.insert(QStringLiteral("before"), static_cast<double>(before));
-    ask(*route, std::move(p), frame);
+    read(hostFp, std::move(p), frame, [&](QString* error) { return threadsAnswer(hub, ownFp_, userId, channel, before, limit, error); });
 }
 
 void PlexusHubs::roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView, int bansOffset) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-
-    if (hostFp.isEmpty()) {
-        QString error;
-        QJsonObject page = rolesAnswer(hub, ownFp_, userId, operatorView, bansOffset, &error);
-        if (!error.isEmpty()) return fail(error);
-        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
-        page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("roles");
-    p.hub = hub;
-    p.reply = std::move(reply);
-    QJsonObject frame{ {"hub", hub}, {"op", "roles"}, {"userId", QString::number(userId)} };
-    if (bansOffset > 0) frame.insert(QStringLiteral("bansOffset"), bansOffset);   // Protocol 69; a host before it sends the first page.
-    ask(*route, std::move(p), frame);
+    QJsonObject frame;
+    if (bansOffset > 0) frame.insert(QStringLiteral("bansOffset"), bansOffset);   // A host before it sends the first page.
+    read(hostFp, Pending{ LiveOp::Roles, userId, hub, std::move(reply) }, frame,
+         [&](QString* error) { return rolesAnswer(hub, ownFp_, userId, operatorView, bansOffset, error); });
 }
 
 PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, const QString& hub, const Act& act) {
@@ -727,24 +617,9 @@ PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, con
     }
 
     // Hosted elsewhere: checked here as far as this server can, then queued for the host.
-    const auto route = routeByFp(hostFp);
-    if (!route) {
-        out.error = QStringLiteral("NOT_LINKED");
-        return out;
-    }
-    if (!route->hub) {
-        out.error = QStringLiteral("NOT_SUPPORTED");
-        return out;
-    }
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) {
-        out.error = QStringLiteral("NOT_MEMBER");
-        return out;
-    }
-    if (route->peerKey.isEmpty()) {
-        out.error = QStringLiteral("HOST_OFFLINE");
-        return out;
-    }
+    std::optional<LocalMember> lm;
+    const auto route = joinedRoute(hostFp, hub, userId, false, &out.error, &lm);
+    if (!route) return out;
     // The hub is moving (protocol 68): its host takes no write but the owner's move acts.
     if (!moveOp(act.op) && movingAt(route->linkId, hub)) {
         out.error = QStringLiteral("MOVING");
@@ -954,12 +829,8 @@ PlexusHubs::UploadCheck PlexusHubs::uploadAllowed(uint64_t userId, const QString
     }
 
     // Hosted elsewhere: a member of this server who joined, within the lower of both servers' caps and the link's.
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail("NOT_LINKED");
-    if (!route->hub) return fail("NOT_SUPPORTED");
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail("NOT_MEMBER");
-    if (route->peerKey.isEmpty()) return fail("HOST_OFFLINE");
+    const auto route = joinedRoute(hostFp, hub, userId, false, &out.error);
+    if (!route) return out;
     if (movingAt(route->linkId, hub)) return fail("MOVING");
     const int cap = plexusdm::remoteFileLimitMb(links_.ownMaxAttachmentMb(), route->peerMaxFileMb, links_.queueMaxBytes());
     if (cap <= 0) return fail("HOST_OFFLINE");
@@ -1010,117 +881,48 @@ void PlexusHubs::forgetLoose(const QString& hub) {
 }
 
 void PlexusHubs::fetchFile(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fileId, int index, Reply reply) {
-    QJsonObject naming{ {"attachmentId", fileId}, {"index", index}, {"hostFp", hostFp}, {"hub", hub} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load() || !attachments_) return fail(QStringLiteral("SERVER_ERROR"));
-    if (!isId(hub) || !isId(fileId) || index < 0) return fail(QStringLiteral("INVALID_FORMAT"));
-    if (const auto to = movedTo(hostFp, hub)) {
-        naming.insert(QStringLiteral("newHostFp"), *to);
-        return fail(QStringLiteral("MOVED"));
-    }
-
-    // Hosted here: from the store at once, whole chunks as any file.
-    if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        const auto record = readableFile(hub, ownFp_, userId, fileId);
-        if (!record || index >= record->chunkCount) return fail(QStringLiteral("NOT_FOUND"));
-        const QByteArray data = fileChunk(fileId, index);
-        if (data.isEmpty()) return fail(QStringLiteral("NOT_FOUND"));
-        naming.insert(QStringLiteral("chunkCount"), record->chunkCount);
-        naming.insert(QStringLiteral("size"), static_cast<double>(record->size));
-        naming.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
-        naming.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, naming);
-        return;
-    }
-
-    // Hosted elsewhere: asked of the host piece by piece over the link; nothing of it is kept here past the answer.
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("file");
-    p.hub = hub;
+    Pending p{ LiveOp::File, userId, hub, std::move(reply) };
     p.fileId = fileId;
     p.index = index;
-    p.reply = std::move(reply);
-    ask(*route, std::move(p), QJsonObject{ {"hub", hub}, {"op", "file"}, {"userId", QString::number(userId)}, {"fileId", fileId},
-                                           {"index", index}, {"part", 0} });
+    const QString refusal = !attachments_ ? QStringLiteral("SERVER_ERROR")
+                          : !isId(hub) || !isId(fileId) || index < 0 ? QStringLiteral("INVALID_FORMAT") : QString();
+    if (refusal.isEmpty() && !stopped_.load())
+        if (const auto to = movedTo(hostFp, hub)) {
+            QJsonObject naming = p.naming(hostFp);
+            naming.insert(QStringLiteral("newHostFp"), *to);
+            naming.insert(QStringLiteral("error"), QStringLiteral("MOVED"));
+            return p.reply(1, naming);
+        }
+
+    // Hosted here: whole chunks from the store at once. Elsewhere: asked of the host piece by piece; nothing kept past the answer.
+    read(hostFp, std::move(p), QJsonObject{ {"fileId", fileId}, {"index", index}, {"part", 0} }, [&](QString* error) {
+        const auto record = readableFile(hub, ownFp_, userId, fileId);
+        const QByteArray data = record && index < record->chunkCount ? fileChunk(fileId, index) : QByteArray();
+        if (data.isEmpty()) {
+            *error = QStringLiteral("NOT_FOUND");
+            return QJsonObject();
+        }
+        return QJsonObject{ {"chunkCount", record->chunkCount}, {"size", static_cast<double>(record->size)},
+                            {"data", QString::fromLatin1(data.toBase64())} };
+    }, false, refusal);
 }
 
 void PlexusHubs::search(uint64_t userId, const QString& hostFp, const QString& hub, const SearchQuery& query, Reply reply) {
-    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"offset", query.offset} };
-    const auto fail = [&](const QString& error) {
-        naming.insert(QStringLiteral("error"), error);
-        reply(1, naming);
-    };
-    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
-    if (!isId(hub)) return fail(QStringLiteral("INVALID_FORMAT"));
-
-    if (hostFp.isEmpty()) {
-        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
-        if (!searchesPerMember_.take(ownFp_ + QLatin1Char(':') + QString::number(userId)) || !searchesPerServer_.take(ownFp_))
-            return fail(QStringLiteral("RATE_LIMITED"));
-        QString error;
-        QJsonObject page = searchAnswer(hub, ownFp_, userId, query, &error);
-        if (!error.isEmpty()) {
-            if (page.contains(QLatin1String("retryAfterSeconds"))) naming.insert(QStringLiteral("retryAfterSeconds"), page.value(QLatin1String("retryAfterSeconds")));
-            return fail(error);
-        }
-        hideBlocked(page, "posts");
-        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
-        page.insert(QStringLiteral("status"), QStringLiteral("success"));
-        reply(0, page);
-        return;
-    }
-
-    const auto route = routeByFp(hostFp);
-    if (!route) return fail(QStringLiteral("NOT_LINKED"));
-    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
-    const auto lm = localStore_.member(route->linkId, hub, userId);
-    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
-    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
-
-    Pending p;
-    p.linkId = route->linkId;
-    p.userId = userId;
-    p.op = QStringLiteral("search");
-    p.hub = hub;
+    Pending p{ LiveOp::Search, userId, hub, std::move(reply) };
     p.offset = query.offset;
-    p.reply = std::move(reply);
-    QJsonObject frame = query.json();
-    frame.insert(QStringLiteral("hub"), hub);
-    frame.insert(QStringLiteral("op"), QStringLiteral("search"));
-    frame.insert(QStringLiteral("userId"), QString::number(userId));
-    ask(*route, std::move(p), frame);
+    read(hostFp, std::move(p), query.json(), [&](QString* error) {
+        if (!searchesPerMember_.take(ownFp_ + QLatin1Char(':') + QString::number(userId)) || !searchesPerServer_.take(ownFp_)) {
+            *error = QStringLiteral("RATE_LIMITED");
+            return QJsonObject();
+        }
+        return searchAnswer(hub, ownFp_, userId, query, error);
+    }, false, isId(hub) ? QString() : QStringLiteral("INVALID_FORMAT"));
 }
 
 void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
     Reply reply = pending.reply;
-    QJsonObject naming{ {"hostFp", route.fp}, {"hub", pending.hub} };
-    if (pending.op == QLatin1String("history") || pending.op == QLatin1String("pins") || pending.op == QLatin1String("threads"))
-        naming.insert(QStringLiteral("channel"), pending.channel);
-    if (!pending.thread.isEmpty()) naming.insert(QStringLiteral("thread"), pending.thread);
-    if (pending.op == QLatin1String("members") || pending.op == QLatin1String("search")) naming.insert(QStringLiteral("offset"), pending.offset);
-    if (pending.op == QLatin1String("avatar")) {
-        naming.insert(QStringLiteral("fp"), pending.fp);
-        naming.insert(QStringLiteral("userId"), QString::number(pending.memberId));
-        naming.insert(QStringLiteral("hash"), pending.hash);
-    }
-    const bool fileOp = pending.op == QLatin1String("file");
-    if (fileOp) {
-        naming.insert(QStringLiteral("attachmentId"), pending.fileId);
-        naming.insert(QStringLiteral("index"), pending.index);
-    }
+    QJsonObject naming = pending.naming(route.fp);
+    const bool fileOp = pending.op == LiveOp::File;
 
     // Within the member's and the server's share of requests waiting at once (file chunks have shares of their own).
     const QString req = newId();
@@ -1134,7 +936,7 @@ void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
             int chunks = 0, onLink = 0;
             QSet<QString> files;
             for (const auto& [id, p] : pending_) {
-                if (p.op != QLatin1String("file")) continue;
+                if (p.op != LiveOp::File) continue;
                 if (p.userId == pending.userId) {
                     ++chunks;
                     files.insert(p.fileId);
@@ -1146,10 +948,10 @@ void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
         }
 
         // Pictures are the large answers: two at a time per member, eight per link.
-        if (!full && pending.op == QLatin1String("avatar")) {
+        if (!full && pending.op == LiveOp::Avatar) {
             int mine = 0, onLink = 0;
             for (const auto& [id, p] : pending_) {
-                if (p.op != QLatin1String("avatar")) continue;
+                if (p.op != LiveOp::Avatar) continue;
                 if (p.userId == pending.userId) ++mine;
                 if (p.linkId == pending.linkId) ++onLink;
             }
@@ -1177,7 +979,7 @@ void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = pending_.find(req);
         if (it != pending_.end()) {
-            if (it->second.op != QLatin1String("file") && --pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
+            if (it->second.op != LiveOp::File && --pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
             pending_.erase(it);
             mine = true;
         }

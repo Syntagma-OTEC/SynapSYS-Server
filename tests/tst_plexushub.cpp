@@ -995,6 +995,34 @@ private slots:
         QCOMPARE(fileBlobLimit(0), 0LL);
     }
 
+    void liveReadsKeepTheirBudgetsAndGates() {
+        // The snapshot of what each read spent and checked before the rows: wire, host budget, hosted-here gate, paged list.
+        struct Snap { const char* wire; LiveBudget budget; LiveGate gate; const char* list; int most; int cardsPer; };
+        const Snap snap[] = {
+            { "history", LiveBudget::Reads,      LiveGate::JoinedHub, "posts", kMaxHistoryPage, 2 },
+            { "members", LiveBudget::Reads,      LiveGate::JoinedHub, nullptr, 0,               0 },
+            { "avatar",  LiveBudget::Avatars,    LiveGate::Joined,    nullptr, 0,               0 },
+            { "pins",    LiveBudget::Reads,      LiveGate::JoinedHub, "posts", kMaxPins,        3 },
+            { "threads", LiveBudget::Reads,      LiveGate::JoinedHub, "roots", kMaxThreadsPage, 3 },
+            { "roles",   LiveBudget::Reads,      LiveGate::Open,      nullptr, 0,               0 },
+            { "file",    LiveBudget::FilePieces, LiveGate::JoinedHub, nullptr, 0,               0 },
+            { "search",  LiveBudget::Searches,   LiveGate::JoinedHub, "posts", kMaxSearchPage,  3 },
+        };
+        QCOMPARE(std::size(kLiveOps), std::size(snap));
+        for (const Snap& s : snap) {
+            const auto op = liveOpOf(QString::fromLatin1(s.wire));
+            QVERIFY2(op, s.wire);
+            const LiveOpRow& row = liveRow(*op);
+            QCOMPARE(QString::fromLatin1(row.wire), QString::fromLatin1(s.wire));
+            QVERIFY2(row.budget == s.budget && row.gate == s.gate, s.wire);
+            QCOMPARE(QString::fromLatin1(row.listKey), QString::fromLatin1(s.list));
+            QCOMPARE(row.most, s.most);
+            QCOMPARE(row.cardsPer, s.cardsPer);
+        }
+        QVERIFY(!liveOpOf(QStringLiteral("historyAnswer")));
+        QVERIFY(!liveOpOf(QStringLiteral("event")));
+    }
+
     void kindsAndTheFeature() {
         for (const QString& k : kind::all()) QVERIFY2(plexus::validKind(k), qPrintable(k));
         QVERIFY(kind::all().contains(QStringLiteral("hub/file")));

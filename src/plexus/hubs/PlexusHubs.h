@@ -404,7 +404,7 @@ namespace synapsys::services {
         struct Pending {
             quint64 linkId = 0;
             uint64_t userId = 0;
-            QString op;              ///< history, members, avatar, pins, threads or roles.
+            plexushub::LiveOp op = plexushub::LiveOp::History;
             QString hub;
             QString channel;
             QString thread;          ///< history: a thread's root, empty for the channel.
@@ -427,12 +427,21 @@ namespace synapsys::services {
             std::vector<QByteArray> pieces;
             int got = 0;
             int nextPart = 0;        ///< The next piece not asked for yet.
+
+            Pending() = default;
+            Pending(plexushub::LiveOp o, uint64_t user, QString h, Reply r) : userId(user), op(o), hub(std::move(h)), reply(std::move(r)) {}
+
+            /** @brief What every answer to it names: the host, the hub and what was asked. */
+            QJsonObject naming(const QString& hostFp) const;
         };
 
         // Routes.
         std::optional<Route> routeByFp(const QString& fp) const;
         std::optional<Route> routeById(quint64 linkId) const;
         std::optional<Route> routeByAlias(const QString& alias) const;
+        /** @brief The route to a hub @p userId joined on @p hostFp (and their @p member row), else the @p error; @p live wants the link up. */
+        std::optional<Route> joinedRoute(const QString& hostFp, const QString& hub, uint64_t userId, bool live, QString* error,
+                                         std::optional<plexushub::LocalMember>* member = nullptr);
         std::vector<Route> routes() const;
 
         /** @return This server's fingerprint, as hubs name it. */
@@ -602,8 +611,10 @@ namespace synapsys::services {
 
         /** @brief A frame of the hub lane. */
         void onLive(quint64 linkId, const QJsonObject& frame);
-        void answerLive(const Route& route, const QJsonObject& frame);
+        void answerLive(const Route& route, plexushub::LiveOp op, const QJsonObject& frame);
+        QJsonObject hostedPage(plexushub::LiveOp op, const QString& hub, const QString& fp, uint64_t userId, const QJsonObject& frame, QString* error);
         void takeAnswer(const Route& route, const QJsonObject& frame);
+        QString takePage(const Route& route, const Pending& p, const QJsonObject& frame, QJsonObject& out);
         void forwardEvent(const Route& route, const QJsonObject& frame);
 
         void onExpired(const PlexusLinks::Expired& expired) override;
@@ -843,6 +854,11 @@ namespace synapsys::services {
 
         /** @brief Drops the items of @p kind that @p userId has waiting on @p linkId for @p hub. */
         void dropWaitingFor(quint64 linkId, uint64_t userId, const QString& kind, const QString& hub);
+
+        /** @brief Hosted here: past the row's gate, @p local's page. Elsewhere: the route's checks, then @p frame asked of the host. */
+        template <class Local>
+        void read(const QString& hostFp, Pending p, QJsonObject frame, const Local& local, bool operatorView = false,
+                  const QString& refusal = QString());
 
         /** @brief Sends a live request and keeps it waiting; @p reply gets HOST_OFFLINE when it cannot go. */
         void ask(const Route& route, Pending pending, QJsonObject frame);

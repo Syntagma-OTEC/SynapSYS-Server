@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <vector>
 
@@ -220,6 +221,50 @@ namespace synapsys::services::plexushub {
     /** @brief The largest search page, and how far into the results paging reaches. */
     inline constexpr int kMaxSearchPage = 25;
     inline constexpr int kMaxSearchReach = 500;
+
+    enum class LiveOp { History, Members, Avatar, Pins, Threads, Roles, File, Search };
+
+    enum class LiveBudget { Reads, Avatars, FilePieces, Searches };
+
+    /** @brief Who reads a hub hosted here: joined (NOT_FOUND without such a hub), joined (always NOT_MEMBER), or the answer decides. */
+    enum class LiveGate { JoinedHub, Joined, Open };
+
+    /** @brief A read on the live lane: its op (the answer's adds "Answer"), budget, gate, and the list it pages with blocks hidden. */
+    struct LiveOpRow {
+        LiveOp op;
+        const char* wire;
+        LiveBudget budget;
+        LiveGate gate;
+        const char* listKey;
+        int most;
+        int cardsPer;
+    };
+
+    inline constexpr LiveOpRow kLiveOps[] = {
+        { LiveOp::History, "history", LiveBudget::Reads,      LiveGate::JoinedHub, "posts",  kMaxHistoryPage, 2 },
+        { LiveOp::Members, "members", LiveBudget::Reads,      LiveGate::JoinedHub, nullptr,  0,               0 },
+        { LiveOp::Avatar,  "avatar",  LiveBudget::Avatars,    LiveGate::Joined,    nullptr,  0,               0 },
+        { LiveOp::Pins,    "pins",    LiveBudget::Reads,      LiveGate::JoinedHub, "posts",  kMaxPins,        3 },
+        { LiveOp::Threads, "threads", LiveBudget::Reads,      LiveGate::JoinedHub, "roots",  kMaxThreadsPage, 3 },
+        { LiveOp::Roles,   "roles",   LiveBudget::Reads,      LiveGate::Open,      nullptr,  0,               0 },
+        { LiveOp::File,    "file",    LiveBudget::FilePieces, LiveGate::JoinedHub, nullptr,  0,               0 },
+        { LiveOp::Search,  "search",  LiveBudget::Searches,   LiveGate::JoinedHub, "posts",  kMaxSearchPage,  3 },
+    };
+
+    inline constexpr bool liveOpsInOrder() {
+        for (std::size_t i = 0; i < std::size(kLiveOps); ++i)
+            if (static_cast<std::size_t>(kLiveOps[i].op) != i) return false;
+        return true;
+    }
+    static_assert(liveOpsInOrder(), "kLiveOps follows LiveOp");
+
+    inline constexpr const LiveOpRow& liveRow(LiveOp op) { return kLiveOps[static_cast<std::size_t>(op)]; }
+
+    inline std::optional<LiveOp> liveOpOf(const QString& wire) {
+        for (const LiveOpRow& row : kLiveOps)
+            if (wire == QLatin1String(row.wire)) return row.op;
+        return std::nullopt;
+    }
 
     /** @brief The name of the channel every new hub starts with. */
     inline const QString kLobby = QStringLiteral("lobby");

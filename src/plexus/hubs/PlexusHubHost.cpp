@@ -562,29 +562,27 @@ void PlexusHubs::onLive(quint64 linkId, const QJsonObject& frame) {
     if (op == QLatin1String("file") && frame.value(QLatin1String("move")).toBool(false)) return answerMoveFile(*route, frame);
     if (op == QLatin1String("fileAnswer") && takeMoveFile(*route, frame)) return;
 
-    static const QStringList asks{ QStringLiteral("history"), QStringLiteral("members"), QStringLiteral("avatar"), QStringLiteral("pins"),
-                                   QStringLiteral("threads"), QStringLiteral("roles"), QStringLiteral("file"), QStringLiteral("search") };
-    if (asks.contains(op)) answerLive(*route, frame);
-    else if (op.endsWith(QLatin1String("Answer")) && asks.contains(op.chopped(6))) takeAnswer(*route, frame);
+    if (const auto asked = liveOpOf(op)) answerLive(*route, *asked, frame);
+    else if (op.endsWith(QLatin1String("Answer")) && liveOpOf(op.chopped(6))) takeAnswer(*route, frame);
     else if (op == QLatin1String("event")) forwardEvent(*route, frame);
     else if (op.startsWith(QLatin1String("call")))
         if (PlexusHubCalls* calls = calls_.load()) calls->onLive(route->linkId, frame);   // Protocol 67.
 }
 
-void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
-    const QString op = frame.value(QLatin1String("op")).toString();
+void PlexusHubs::answerLive(const Route& route, LiveOp op, const QJsonObject& frame) {
+    const LiveOpRow& row = liveRow(op);
     const QString hub = frame.value(QLatin1String("hub")).toString();
     const QString req = frame.value(QLatin1String("req")).toString();
     const auto userId = synapsys::json::userIdIn(frame.value(QLatin1String("userId")));
     if (!isId(hub) || !isId(req) || !userId) return;
 
-    QJsonObject answer{ {"hub", hub}, {"op", op + QStringLiteral("Answer")}, {"req", req} };
+    QJsonObject answer{ {"hub", hub}, {"op", QLatin1String(row.wire) + QStringLiteral("Answer")}, {"req", req} };
     const auto send = [&](const QString& error) {
         if (!error.isEmpty()) answer.insert(QStringLiteral("error"), error);
         links_.sendHubLive(route.linkId, answer);
     };
 
-    // A hub that moved on (protocol 68), or one a move is copying in here.
+    // A hub that moved on, or one a move is copying in here.
     if (const auto to = movedTo(QString(), hub)) {
         answer.insert(QStringLiteral("newHostFp"), to->isEmpty() ? ownFp_ : *to);
         return send(QStringLiteral("MOVED"));
@@ -592,130 +590,112 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
     if (stagedHere(hub)) return send(QStringLiteral("MOVING"));
 
     // Only a server taking part, only for a member of its own who joined.
-    const auto row = hostStore_.server(hub, route.fp);
-    if (!row || row->state != QLatin1String("member")) return send(QStringLiteral("NOT_FOUND"));
+    const auto server = hostStore_.server(hub, route.fp);
+    if (!server || server->state != QLatin1String("member")) return send(QStringLiteral("NOT_FOUND"));
     if (!joinedHere(hub, route.fp, *userId)) return send(QStringLiteral("NOT_MEMBER"));
 
-    // Within the member's budget for reads; pictures, pieces of files and searches have their own.
     const QString who = route.fp + QLatin1Char(':') + QString::number(*userId);
-    RateLimiter& budget = op == QLatin1String("avatar") ? avatarsPerMember_
-                        : op == QLatin1String("file")   ? filePiecesPerMember_
-                        : op == QLatin1String("search") ? searchesPerMember_ : readsPerMember_;
-    if (!budget.take(who) || (op == QLatin1String("search") && !searchesPerServer_.take(route.fp))) {
+    RateLimiter& budget = row.budget == LiveBudget::Avatars    ? avatarsPerMember_
+                        : row.budget == LiveBudget::FilePieces ? filePiecesPerMember_
+                        : row.budget == LiveBudget::Searches   ? searchesPerMember_ : readsPerMember_;
+    if (!budget.take(who) || (row.budget == LiveBudget::Searches && !searchesPerServer_.take(route.fp))) {
         answer.insert(QStringLiteral("retryAfterSeconds"), 1);
         return send(QStringLiteral("RATE_LIMITED"));
     }
 
     QString error;
-
-    // One piece of one chunk of a hub's file (protocol 66).
-    if (op == QLatin1String("file")) {
-        const QString fileId = frame.value(QLatin1String("fileId")).toString();
-        const auto index = countIn(frame.value(QLatin1String("index")), 1 << 20);
-        const auto part = countIn(frame.value(QLatin1String("part")), 64);
-        if (!isId(fileId) || !index || !part) return send(QStringLiteral("INVALID_FORMAT"));
-        const QJsonObject piece = fileAnswer(hub, route.fp, *userId, fileId, *index, *part, &error);
-        if (!error.isEmpty()) return send(error);
-        QJsonObject full = answer;
-        for (auto it = piece.begin(); it != piece.end(); ++it) full.insert(it.key(), it.value());
-        if (links_.sendHubLive(route.linkId, full)) return;
-
-        // The files' budget towards that server is spent for now: said in a few bytes, so the member asks again shortly
-        // rather than waiting out the request.
-        answer.insert(QStringLiteral("retryAfterSeconds"), 1);
-        return send(QStringLiteral("RATE_LIMITED"));
+    const QJsonObject page = hostedPage(op, hub, route.fp, *userId, frame, &error);
+    if (!error.isEmpty()) {
+        if (page.contains(QLatin1String("retryAfterSeconds"))) answer.insert(QStringLiteral("retryAfterSeconds"), page.value(QLatin1String("retryAfterSeconds")));
+        return send(error);
     }
 
-    // A search (protocol 66).
-    if (op == QLatin1String("search")) {
-        const auto query = SearchQuery::parse(frame, &error);
-        if (!query) return send(error);
-        const QJsonObject page = searchAnswer(hub, route.fp, *userId, *query, &error);
-        if (!error.isEmpty()) {
-            if (page.contains(QLatin1String("retryAfterSeconds"))) answer.insert(QStringLiteral("retryAfterSeconds"), page.value(QLatin1String("retryAfterSeconds")));
-            return send(error);
+    if (op == LiveOp::Avatar) {
+        const QString text = page.value(QLatin1String("data")).toString();
+        const int parts = static_cast<int>((text.size() + kAvatarPieceChars - 1) / kAvatarPieceChars);
+        for (int i = 0; i < parts; ++i) {
+            QJsonObject piece = answer;
+            piece.insert(QStringLiteral("data"), text.mid(static_cast<qsizetype>(i) * kAvatarPieceChars, kAvatarPieceChars));
+            piece.insert(QStringLiteral("part"), i);
+            piece.insert(QStringLiteral("parts"), parts);
+            if (!links_.sendHubLive(route.linkId, piece)) return;
         }
-        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
-        return send(QString());
+        return;
     }
-    if (op == QLatin1String("history")) {
-        const QString channel = frame.value(QLatin1String("channel")).toString();
-        const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxHistoryPage);
-        qint64 before = 0;
-        if (frame.contains(QLatin1String("before"))) {
-            const auto b = timeIn(frame.value(QLatin1String("before")));
-            if (!b) return send(QStringLiteral("INVALID_FORMAT"));
-            before = *b;
+
+    QJsonObject full = answer;
+    for (auto it = page.begin(); it != page.end(); ++it) full.insert(it.key(), it.value());
+    if (links_.sendHubLive(route.linkId, full) || op != LiveOp::File) return;
+
+    // The files' budget towards that server is spent for now: said in a few bytes, so the member asks again shortly.
+    answer.insert(QStringLiteral("retryAfterSeconds"), 1);
+    send(QStringLiteral("RATE_LIMITED"));
+}
+
+QJsonObject PlexusHubs::hostedPage(LiveOp op, const QString& hub, const QString& fp, uint64_t userId, const QJsonObject& frame, QString* error) {
+    const auto invalid = [error] {
+        *error = QStringLiteral("INVALID_FORMAT");
+        return QJsonObject();
+    };
+    const QString channel = frame.value(QLatin1String("channel")).toString();
+    qint64 before = 0;
+    if (frame.contains(QLatin1String("before"))) {
+        const auto b = timeIn(frame.value(QLatin1String("before")));
+        if (!b && (op == LiveOp::History || op == LiveOp::Threads)) return invalid();
+        before = b.value_or(0);
+    }
+
+    switch (op) {
+        case LiveOp::File: {
+            const QString fileId = frame.value(QLatin1String("fileId")).toString();
+            const auto index = countIn(frame.value(QLatin1String("index")), 1 << 20);
+            const auto part = countIn(frame.value(QLatin1String("part")), 64);
+            if (!isId(fileId) || !index || !part) return invalid();
+            return fileAnswer(hub, fp, userId, fileId, *index, *part, error);
         }
-        const QJsonValue thread = frame.value(QLatin1String("thread"));
-        if (!isId(channel) || !limit || *limit < 1 || (!thread.isUndefined() && !isId(thread.toString())))
-            return send(QStringLiteral("INVALID_FORMAT"));
-        const QJsonObject page = historyAnswer(hub, route.fp, *userId, channel, before, *limit, &error, thread.toString());
-        if (!error.isEmpty()) return send(error);
-        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
-        return send(QString());
-    }
-
-    if (op == QLatin1String("pins") || op == QLatin1String("threads") || op == QLatin1String("roles")) {
-        QJsonObject page;
-        if (op == QLatin1String("roles")) {
-            int bansOffset = 0;
-            if (frame.contains(QLatin1String("bansOffset"))) {
-                const auto o = countIn(frame.value(QLatin1String("bansOffset")), kMaxBans);
-                if (!o) return send(QStringLiteral("INVALID_FORMAT"));
-                bansOffset = *o;
-            }
-            page = rolesAnswer(hub, route.fp, *userId, false, bansOffset, &error);
-        } else {
-            const QString channel = frame.value(QLatin1String("channel")).toString();
-            if (!isId(channel)) return send(QStringLiteral("INVALID_FORMAT"));
-            if (op == QLatin1String("pins")) {
-                const auto offset = countIn(frame.value(QLatin1String("offset")), kMaxPins);
-                if (!offset) return send(QStringLiteral("INVALID_FORMAT"));
-                page = pinsAnswer(hub, route.fp, *userId, channel, *offset, &error);
-            } else {
-                const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxThreadsPage);
-                qint64 before = 0;
-                if (frame.contains(QLatin1String("before"))) {
-                    const auto b = timeIn(frame.value(QLatin1String("before")));
-                    if (!b) return send(QStringLiteral("INVALID_FORMAT"));
-                    before = *b;
-                }
-                if (!limit || *limit < 1) return send(QStringLiteral("INVALID_FORMAT"));
-                page = threadsAnswer(hub, route.fp, *userId, channel, before, *limit, &error);
-            }
+        case LiveOp::Search: {
+            const auto query = SearchQuery::parse(frame, error);
+            return query ? searchAnswer(hub, fp, userId, *query, error) : QJsonObject();
         }
-        if (!error.isEmpty()) return send(error);
-        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
-        return send(QString());
+        case LiveOp::History: {
+            const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxHistoryPage);
+            const QJsonValue thread = frame.value(QLatin1String("thread"));
+            if (!isId(channel) || !limit || *limit < 1 || (!thread.isUndefined() && !isId(thread.toString()))) return invalid();
+            return historyAnswer(hub, fp, userId, channel, before, *limit, error, thread.toString());
+        }
+        case LiveOp::Roles: {
+            const auto bansOffset = frame.contains(QLatin1String("bansOffset")) ? countIn(frame.value(QLatin1String("bansOffset")), kMaxBans) : 0;
+            if (!bansOffset) return invalid();
+            return rolesAnswer(hub, fp, userId, false, *bansOffset, error);
+        }
+        case LiveOp::Pins: {
+            const auto offset = countIn(frame.value(QLatin1String("offset")), kMaxPins);
+            if (!isId(channel) || !offset) return invalid();
+            return pinsAnswer(hub, fp, userId, channel, *offset, error);
+        }
+        case LiveOp::Threads: {
+            const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxThreadsPage);
+            if (!isId(channel) || !limit || *limit < 1) return invalid();
+            return threadsAnswer(hub, fp, userId, channel, before, *limit, error);
+        }
+        case LiveOp::Members: {
+            const auto offset = countIn(frame.value(QLatin1String("offset")), kMaxMembersCeiling);
+            const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxMembersPage);
+            if (!offset || !limit || *limit < 1) return invalid();
+            return membersAnswer(hub, *offset, *limit, error);
+        }
+        case LiveOp::Avatar: {
+            const QString whose = frame.value(QLatin1String("fp")).toString();
+            const auto memberId = synapsys::json::userIdIn(frame.value(QLatin1String("memberId")));
+            const QString hash = frame.value(QLatin1String("hash")).toString();
+            if (!isFp(whose) || !memberId || hash.isEmpty() || hash.size() > 128) return invalid();
+            const auto data = hostStore_.avatar(hub, whose, *memberId, hash);
+            if (data && !data->isEmpty()) return QJsonObject{ {"data", QString::fromLatin1(*data)} };
+            *error = QStringLiteral("NOT_FOUND");
+            return QJsonObject();
+        }
     }
-
-    if (op == QLatin1String("members")) {
-        const auto offset = countIn(frame.value(QLatin1String("offset")), kMaxMembersCeiling);
-        const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxMembersPage);
-        if (!offset || !limit || *limit < 1) return send(QStringLiteral("INVALID_FORMAT"));
-        const QJsonObject page = membersAnswer(hub, *offset, *limit, &error);
-        if (!error.isEmpty()) return send(error);
-        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
-        return send(QString());
-    }
-
-    // avatar: the picture in pieces, each under the lane's frame cap.
-    const QString fp = frame.value(QLatin1String("fp")).toString();
-    const auto memberId = synapsys::json::userIdIn(frame.value(QLatin1String("memberId")));
-    const QString hash = frame.value(QLatin1String("hash")).toString();
-    if (!isFp(fp) || !memberId || hash.isEmpty() || hash.size() > 128) return send(QStringLiteral("INVALID_FORMAT"));
-    const auto data = hostStore_.avatar(hub, fp, *memberId, hash);
-    if (!data || data->isEmpty()) return send(QStringLiteral("NOT_FOUND"));
-    const QString text = QString::fromLatin1(*data);
-    const int parts = static_cast<int>((text.size() + kAvatarPieceChars - 1) / kAvatarPieceChars);
-    for (int i = 0; i < parts; ++i) {
-        QJsonObject piece = answer;
-        piece.insert(QStringLiteral("data"), text.mid(static_cast<qsizetype>(i) * kAvatarPieceChars, kAvatarPieceChars));
-        piece.insert(QStringLiteral("part"), i);
-        piece.insert(QStringLiteral("parts"), parts);
-        if (!links_.sendHubLive(route.linkId, piece)) return;
-    }
+    return invalid();
 }
 
 void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
@@ -731,10 +711,11 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = pending_.find(req);
-        if (it == pending_.end() || it->second.linkId != route.linkId || op != it->second.op + QStringLiteral("Answer")) return;
+        if (it == pending_.end() || it->second.linkId != route.linkId || op != QLatin1String(liveRow(it->second.op).wire) + QStringLiteral("Answer"))
+            return;
 
         // A picture in pieces: kept until the last, in order, within the picture cap.
-        if (op == QLatin1String("avatarAnswer") && !frame.contains(QLatin1String("error"))) {
+        if (it->second.op == LiveOp::Avatar && !frame.contains(QLatin1String("error"))) {
             Pending& waiting = it->second;
             const auto part = countIn(frame.value(QLatin1String("part")), 64);
             const auto parts = countIn(frame.value(QLatin1String("parts")), 64);
@@ -752,7 +733,7 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
             }
         }
         // A chunk of a file in pieces: the first says how many; the rest are asked for kPiecesInFlight at a time, under the same req.
-        if (op == QLatin1String("fileAnswer") && !frame.contains(QLatin1String("error"))) {
+        if (it->second.op == LiveOp::File && !frame.contains(QLatin1String("error"))) {
             bool failed = false;
             toAsk = takePiece(it->second, frame, &failed, &done);
             if (failed) {
@@ -768,7 +749,7 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         if (!done && toAsk.empty()) return;
         if (done) {
             p = std::move(it->second);
-            if (p.op != QLatin1String("file") && --pendingPerUser_[p.userId] <= 0) pendingPerUser_.remove(p.userId);
+            if (p.op != LiveOp::File && --pendingPerUser_[p.userId] <= 0) pendingPerUser_.remove(p.userId);
             pending_.erase(it);
         }
     }
@@ -787,152 +768,119 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
                 p = std::move(it->second);
                 pending_.erase(it);
             }
-            p.reply(1, QJsonObject{ {"attachmentId", p.fileId}, {"index", p.index}, {"hostFp", route.fp}, {"hub", p.hub},
-                                    {"error", "RATE_LIMITED"}, {"retryAfterSeconds", 1} });
+            QJsonObject out = p.naming(route.fp);
+            out.insert(QStringLiteral("error"), QStringLiteral("RATE_LIMITED"));
+            out.insert(QStringLiteral("retryAfterSeconds"), 1);
+            p.reply(1, out);
             return;
         }
         return;
     }
 
-    QJsonObject out{ {"hostFp", route.fp}, {"hub", p.hub} };
-    const auto fail = [&](const QString& error) {
-        out.insert(QStringLiteral("error"), error);
-        p.reply(1, out);
-    };
-    const auto pass = [&](const char* listKey) {
-        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
-        hideBlocked(out, listKey);
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-    };
-    // The hub's former hosts (protocol 68), passed on as the host sent them when they read; the client checks them.
+    // The hub's former hosts, passed on as the host sent them when they read; the client checks them.
+    QJsonObject out = p.naming(route.fp);
     if (const QJsonValue hosts = frame.value(QLatin1String("hosts")); hosts.isArray() && move::chainIn(hosts))
         out.insert(QStringLiteral("hosts"), hosts);
-    if (p.op == QLatin1String("file")) {
-        out.insert(QStringLiteral("attachmentId"), p.fileId);
-        out.insert(QStringLiteral("index"), p.index);
-    }
-    if (frame.contains(QLatin1String("error"))) {
+    QString error = frame.contains(QLatin1String("error")) ? knownError(frame.value(QLatin1String("error")).toString()) : QString();
+    if (!error.isEmpty()) {
         const auto retry = countIn(frame.value(QLatin1String("retryAfterSeconds")), 60);
-        if (retry && (p.op == QLatin1String("file") || p.op == QLatin1String("search")))
-            out.insert(QStringLiteral("retryAfterSeconds"), std::max(1, *retry));
-        // Moved on (protocol 68): where to, as this server names hosts.
+        if (retry && (p.op == LiveOp::File || p.op == LiveOp::Search)) out.insert(QStringLiteral("retryAfterSeconds"), std::max(1, *retry));
+        // Moved on: where to, as this server names hosts.
         const QString newHost = frame.value(QLatin1String("newHostFp")).toString();
         if (frame.value(QLatin1String("error")).toString() == QLatin1String("MOVED") && isFp(newHost))
             out.insert(QStringLiteral("newHostFp"), newHost == ownFp_ ? QString() : newHost);
-        return fail(knownError(frame.value(QLatin1String("error")).toString()));
+    } else {
+        error = takePage(route, p, frame, out);
+    }
+    if (!error.isEmpty()) {
+        out.insert(QStringLiteral("error"), error);
+        return p.reply(1, out);
     }
 
-    // A chunk of a hub's file, put together from its pieces (protocol 66).
-    if (p.op == QLatin1String("file")) {
-        if (p.parts <= 0 || p.got != p.parts) return fail(QStringLiteral("SERVER_ERROR"));
-        QByteArray data;
-        for (const QByteArray& piece : p.pieces) data += piece;
-        out.insert(QStringLiteral("chunkCount"), p.chunkCount);
-        out.insert(QStringLiteral("size"), static_cast<double>(p.size));
-        out.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
+    if (const char* listKey = liveRow(p.op).listKey) {
+        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
+        hideBlocked(out, listKey);
     }
-
-    // A search: posts as the host found them, each with its channel; nothing by people this server's operator blocked.
-    if (p.op == QLatin1String("search")) {
-        const QJsonValue posts = frame.value(QLatin1String("posts"));
-        const QJsonValue cards = frame.value(QLatin1String("cards"));
-        const auto total = timeIn(frame.value(QLatin1String("total")));
-        if (!posts.isArray() || posts.toArray().size() > kMaxSearchPage || !cards.isArray() || cards.toArray().size() > kMaxSearchPage * 3 || !total)
-            return fail(QStringLiteral("SERVER_ERROR"));
-        for (const QJsonValue& v : posts.toArray())
-            if (!v.isObject() || !isId(v.toObject().value(QLatin1String("channel")).toString())) return fail(QStringLiteral("SERVER_ERROR"));
-        out.insert(QStringLiteral("offset"), p.offset);
-        out.insert(QStringLiteral("total"), static_cast<double>(*total));
-        out.insert(QStringLiteral("posts"), posts);
-        out.insert(QStringLiteral("cards"), cards);
-        return pass("posts");
-    }
-
-    if (p.op == QLatin1String("history")) {
-        out.insert(QStringLiteral("channel"), p.channel);
-        const QJsonValue posts = frame.value(QLatin1String("posts"));
-        const QJsonValue cards = frame.value(QLatin1String("cards"));
-        if (!posts.isArray() || posts.toArray().size() > kMaxHistoryPage || !cards.isArray() || cards.toArray().size() > kMaxHistoryPage * 2)
-            return fail(QStringLiteral("SERVER_ERROR"));
-        for (const QJsonValue& v : posts.toArray())
-            if (!v.isObject()) return fail(QStringLiteral("SERVER_ERROR"));
-        out.insert(QStringLiteral("posts"), posts);
-        out.insert(QStringLiteral("cards"), cards);
-        if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
-        return pass("posts");
-    }
-
-    if (p.op == QLatin1String("pins") || p.op == QLatin1String("threads")) {
-        const QString listKey = p.op == QLatin1String("pins") ? QStringLiteral("posts") : QStringLiteral("roots");
-        out.insert(QStringLiteral("channel"), p.channel);
-        const QJsonValue posts = frame.value(listKey);
-        const QJsonValue cards = frame.value(QLatin1String("cards"));
-        const int most = p.op == QLatin1String("pins") ? kMaxPins : kMaxThreadsPage;
-        if (!posts.isArray() || posts.toArray().size() > most || !cards.isArray() || cards.toArray().size() > most * 3)
-            return fail(QStringLiteral("SERVER_ERROR"));
-        for (const QJsonValue& v : posts.toArray())
-            if (!v.isObject()) return fail(QStringLiteral("SERVER_ERROR"));
-        out.insert(listKey, posts);
-        out.insert(QStringLiteral("cards"), cards);
-        return pass(qPrintable(listKey));
-    }
-
-    if (p.op == QLatin1String("roles")) {
-        const QJsonValue roles = frame.value(QLatin1String("roles"));
-        const QJsonValue bans = frame.value(QLatin1String("bans"));
-        const QJsonValue cards = frame.value(QLatin1String("cards"));
-        if (!roles.isArray() || roles.toArray().size() > kMaxRoleHolders + 1 || !bans.isArray() || bans.toArray().size() > kMaxBansShown
-            || !cards.isArray() || cards.toArray().size() > kMaxRoleHolders + 1 + kMaxBansShown)
-            return fail(QStringLiteral("SERVER_ERROR"));
-        out.insert(QStringLiteral("roles"), roles);
-        out.insert(QStringLiteral("bans"), bans);
-        out.insert(QStringLiteral("bansTotal"), countIn(frame.value(QLatin1String("bansTotal")), kMaxBans).value_or(bans.toArray().size()));
-        // Where the page starts as the host says (protocol 69); a host before it sends the first page and says nothing.
-        out.insert(QStringLiteral("bansOffset"), countIn(frame.value(QLatin1String("bansOffset")), kMaxBans).value_or(0));
-        out.insert(QStringLiteral("cards"), cards);
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
-    }
-
-    if (p.op == QLatin1String("members")) {
-        const QJsonValue members = frame.value(QLatin1String("members"));
-        const QJsonValue servers = frame.value(QLatin1String("servers"));
-        const auto total = countIn(frame.value(QLatin1String("total")), kMaxMembersCeiling);
-        if (!members.isArray() || members.toArray().size() > kMaxMembersPage || !servers.isArray()
-            || servers.toArray().size() > kMaxServersCeiling || !total)
-            return fail(QStringLiteral("SERVER_ERROR"));
-
-        // Servers as this server names them: itself and its own links by its own words; any other only on the host's (viaHost).
-        std::map<QString, Route> byFp;
-        for (Route& r : routes()) byFp[r.fp] = r;
-        QJsonArray shown;
-        for (const QJsonValue& v : servers.toArray())
-            if (isFp(v.toObject().value(QLatin1String("fp")).toString())) shown.append(seenHere(route, v.toObject(), byFp));
-        out.insert(QStringLiteral("total"), *total);
-        out.insert(QStringLiteral("offset"), p.offset);   // The offset this server asked for, whatever the host echoes.
-        out.insert(QStringLiteral("admins"), frame.value(QLatin1String("admins")).toArray());
-        const QJsonArray roles = frame.value(QLatin1String("roles")).toArray();
-        out.insert(QStringLiteral("roles"), roles.size() <= kMaxRoleHolders + 1 ? roles : QJsonArray());
-        out.insert(QStringLiteral("servers"), shown);
-        out.insert(QStringLiteral("members"), members);
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
-    }
-
-    // avatar
-    out.insert(QStringLiteral("fp"), p.fp);
-    out.insert(QStringLiteral("userId"), QString::number(p.memberId));
-    out.insert(QStringLiteral("hash"), p.hash);
-    if (p.avatarParts <= 0 || p.avatarData.isEmpty()) return fail(QStringLiteral("NOT_FOUND"));
-    out.insert(QStringLiteral("data"), p.avatarData);
     out.insert(QStringLiteral("status"), QStringLiteral("success"));
     p.reply(0, out);
+}
+
+QString PlexusHubs::takePage(const Route& route, const Pending& p, const QJsonObject& frame, QJsonObject& out) {
+    const LiveOpRow& row = liveRow(p.op);
+    const QString broken = QStringLiteral("SERVER_ERROR");
+    switch (p.op) {
+        case LiveOp::History:
+        case LiveOp::Pins:
+        case LiveOp::Threads:
+        case LiveOp::Search: {
+            const QString listKey = QLatin1String(row.listKey);
+            const QJsonValue posts = frame.value(listKey);
+            const QJsonValue cards = frame.value(QLatin1String("cards"));
+            if (!posts.isArray() || posts.toArray().size() > row.most || !cards.isArray() || cards.toArray().size() > row.most * row.cardsPer)
+                return broken;
+            for (const QJsonValue& v : posts.toArray())
+                if (!v.isObject() || (p.op == LiveOp::Search && !isId(v.toObject().value(QLatin1String("channel")).toString()))) return broken;
+            if (p.op == LiveOp::Search) {
+                const auto total = timeIn(frame.value(QLatin1String("total")));
+                if (!total) return broken;
+                out.insert(QStringLiteral("total"), static_cast<double>(*total));
+            }
+            out.insert(listKey, posts);
+            out.insert(QStringLiteral("cards"), cards);
+            return {};
+        }
+        case LiveOp::Roles: {
+            const QJsonValue roles = frame.value(QLatin1String("roles"));
+            const QJsonValue bans = frame.value(QLatin1String("bans"));
+            const QJsonValue cards = frame.value(QLatin1String("cards"));
+            if (!roles.isArray() || roles.toArray().size() > kMaxRoleHolders + 1 || !bans.isArray() || bans.toArray().size() > kMaxBansShown
+                || !cards.isArray() || cards.toArray().size() > kMaxRoleHolders + 1 + kMaxBansShown)
+                return broken;
+            out.insert(QStringLiteral("roles"), roles);
+            out.insert(QStringLiteral("bans"), bans);
+            out.insert(QStringLiteral("bansTotal"), countIn(frame.value(QLatin1String("bansTotal")), kMaxBans).value_or(bans.toArray().size()));
+            // Where the page starts as the host says; a host before it sends the first page and says nothing.
+            out.insert(QStringLiteral("bansOffset"), countIn(frame.value(QLatin1String("bansOffset")), kMaxBans).value_or(0));
+            out.insert(QStringLiteral("cards"), cards);
+            return {};
+        }
+        case LiveOp::Members: {
+            const QJsonValue members = frame.value(QLatin1String("members"));
+            const QJsonValue servers = frame.value(QLatin1String("servers"));
+            const auto total = countIn(frame.value(QLatin1String("total")), kMaxMembersCeiling);
+            if (!members.isArray() || members.toArray().size() > kMaxMembersPage || !servers.isArray()
+                || servers.toArray().size() > kMaxServersCeiling || !total)
+                return broken;
+
+            // Servers as this server names them: itself and its own links by its own words; any other only on the host's (viaHost).
+            std::map<QString, Route> byFp;
+            for (Route& r : routes()) byFp[r.fp] = r;
+            QJsonArray shown;
+            for (const QJsonValue& v : servers.toArray())
+                if (isFp(v.toObject().value(QLatin1String("fp")).toString())) shown.append(seenHere(route, v.toObject(), byFp));
+            out.insert(QStringLiteral("total"), *total);
+            out.insert(QStringLiteral("admins"), frame.value(QLatin1String("admins")).toArray());
+            const QJsonArray roles = frame.value(QLatin1String("roles")).toArray();
+            out.insert(QStringLiteral("roles"), roles.size() <= kMaxRoleHolders + 1 ? roles : QJsonArray());
+            out.insert(QStringLiteral("servers"), shown);
+            out.insert(QStringLiteral("members"), members);
+            return {};
+        }
+        case LiveOp::File: {
+            if (p.parts <= 0 || p.got != p.parts) return broken;
+            QByteArray data;
+            for (const QByteArray& piece : p.pieces) data += piece;
+            out.insert(QStringLiteral("chunkCount"), p.chunkCount);
+            out.insert(QStringLiteral("size"), static_cast<double>(p.size));
+            out.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
+            return {};
+        }
+        case LiveOp::Avatar:
+            if (p.avatarParts <= 0 || p.avatarData.isEmpty()) return QStringLiteral("NOT_FOUND");
+            out.insert(QStringLiteral("data"), p.avatarData);
+            return {};
+    }
+    return broken;
 }
 
 void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
@@ -2111,7 +2059,7 @@ void PlexusHubs::onTick() {
                 ++it;
                 continue;
             }
-            if (it->second.op != QLatin1String("file") && --pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
+            if (it->second.op != LiveOp::File && --pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
             late.push_back(std::move(it->second));
             it = pending_.erase(it);
         }
@@ -2120,20 +2068,8 @@ void PlexusHubs::onTick() {
     }
     for (Pending& p : late) {
         const auto route = routeById(p.linkId);
-        QJsonObject out{ {"hostFp", route ? route->fp : QString()}, {"hub", p.hub}, {"error", "HOST_OFFLINE"} };
-        if (p.op == QLatin1String("history") || p.op == QLatin1String("pins") || p.op == QLatin1String("threads"))
-            out.insert(QStringLiteral("channel"), p.channel);
-        if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
-        if (p.op == QLatin1String("members") || p.op == QLatin1String("search")) out.insert(QStringLiteral("offset"), p.offset);
-        if (p.op == QLatin1String("file")) {
-            out.insert(QStringLiteral("attachmentId"), p.fileId);
-            out.insert(QStringLiteral("index"), p.index);
-        }
-        if (p.op == QLatin1String("avatar")) {
-            out.insert(QStringLiteral("fp"), p.fp);
-            out.insert(QStringLiteral("userId"), QString::number(p.memberId));
-            out.insert(QStringLiteral("hash"), p.hash);
-        }
+        QJsonObject out = p.naming(route ? route->fp : QString());
+        out.insert(QStringLiteral("error"), QStringLiteral("HOST_OFFLINE"));
         p.reply(1, out);
     }
 
