@@ -94,7 +94,7 @@ void TestKeyWipes::theFireWipesEveryHolderInOrder() {
     };
     for (const Holder& h : holders) QVERIFY2(works(h.works), h.name);
 
-    // ConsoleController::fireSecondApoptosis: the registry, then the identity.
+    // SecretFlow::fireSecondApoptosis: the registry, then the identity.
     KeyRegistry::wipeAll();
     identity.wipe();
     QVERIFY(KeyRegistry::fired());

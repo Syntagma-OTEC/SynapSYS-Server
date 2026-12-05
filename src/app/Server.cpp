@@ -582,7 +582,7 @@ int Server::run(QCoreApplication& app) {
                               << " It is sealed under a key that no longer exists.\n";
             }
         } else {
-            // The deadline thread in ConsoleController::fireSecondApoptosis claimed
+            // The deadline thread in SecretFlow::fireSecondApoptosis claimed
             // the drop first and is still running it; it ends the process itself
             // with _exit(0) once the drop is done. Returning from here instead
             // would let main() reach exit() mid-drop - one database dropped, the

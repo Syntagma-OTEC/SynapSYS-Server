@@ -115,7 +115,7 @@ namespace synapsys::services::storageeraser {
      *
      * With a drop pending, eraseAll() can be reached from more than one
      * place: the normal shutdown in Server::run, or the deadline (or a
-     * SIGTERM caught during it) in ConsoleController::fireSecondApoptosis.
+     * SIGTERM caught during it) in SecretFlow::fireSecondApoptosis.
      * Exactly one caller gets true back; call eraseAll() only after that,
      * so a slow normal shutdown and a forced one can never both drop, or
      * both announce having dropped.

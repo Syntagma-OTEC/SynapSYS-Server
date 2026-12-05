@@ -1,16 +1,10 @@
 #include "src/console/ConsoleController.h"
-#include "src/console/ConsoleWords.h"
-#include "src/plexus/dm/PlexusDm.h"
-#include "src/plexus/hubs/PlexusHubs.h"
-#include "src/plexus/link/PlexusLinks.h"
-#include "src/security/CredentialVerifier.h"
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/integrity/RowSeal.h"
 #include "src/handlers/base/ClientRequest.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/base/Timers.h"
-#include "src/handlers/plexus/PlexusHandler.h"
 #include "src/services/MemberActions.h"
 #include "src/model/Role.h"
 #include "src/shared/IdentityFingerprint.h"
@@ -18,30 +12,20 @@
 #include "src/utils/dotenv.h"
 #include "src/security/ApoptosisSwitch.h"
 #include "src/security/SecondApoptosis.h"
-#include "src/security/ContentCipher.h"
-#include "src/security/FieldCipher.h"
-#include "src/security/ServerKey.h"
 #include "src/security/StorageEraser.h"
-#include "src/security/KeyRegistry.h"
-#include <unordered_set>
 #include <sodium.h>
 #include <unistd.h>
-#include <iostream>
 #include <chrono>
 #include <thread>
-#include <unistd.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <QThreadPool>
 #include <QJsonObject>
-#include <QJsonDocument>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
 #include <QSet>
 #include <algorithm>
-#include <cstring>
-#include <csignal>
 
 synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
 
@@ -52,36 +36,6 @@ namespace synapsys::controller {
 // ---------------------------------------------------------------------------
 
 namespace {
-    /** @brief How long a shutdown after Second Apoptosis may take before the process just ends. */
-    constexpr int kSecondApoptosisExitSeconds = 10;
-
-    /**
-     * @brief Set by onSigtermDuringErase(); polled by the deadline thread in fireSecondApoptosis().
-     *
-     * A lock-free atomic is the only thing a signal handler may touch here:
-     * nothing else runs inside the handler itself.
-     */
-    std::atomic<bool> g_sigtermDuringErase{false};
-
-    /**
-     * @brief Installed only while a drop is pending (fireSecondApoptosis(), the willDrop path).
-     *
-     * Default disposition would end the process on SIGTERM before the
-     * ordinary shutdown this file is also racing gets to the drop. Caught
-     * here, it only raises a flag; the deadline thread below does the rest,
-     * off the signal handler, where calling into Qt, SQL or Mongo is safe.
-     */
-    extern "C" void onSigtermDuringErase(int) {
-        g_sigtermDuringErase.store(true, std::memory_order_relaxed);
-    }
-
-    /** @brief Writes one line straight to the real stderr, bypassing std::cerr's console redirection. */
-    void writeStderrLine(const std::string& line) {
-        const std::string withNewline = line + "\n";
-        const ssize_t written = ::write(STDERR_FILENO, withNewline.data(), withNewline.size());
-        (void) written;
-    }
-
     bool isUtf8Continuation(char c) {
         return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
     }
@@ -119,37 +73,37 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         : ctx_(ctx), context(ctx.state), serverSocket(serverSock), inviteCodeService(ctx.services.invites), clientPool(clientPool), headless_(headless)
 {
     commands_ = {
-        { "lock",        "/lock",                     "Lock the console until the passphrase is typed", [&](const QStringList&)  { lock(); } },
-        { "codes",       "/codes",                    "Whether Apoptosis Codes are armed",          [&](const QStringList&)      { showCodes(); } },
-        { "integrity",   "/integrity [check|accept <what>]", "What of the stored data is read-only; scrub; accept", [&](const QStringList& args) { integrity(args); } },
-        { "passphrase",  "/passphrase",               "Change the server passphrase",               [&](const QStringList& args) { changePassphrase(args); } },
-        { "second-apoptosis", "/second-apoptosis",    "Set the code that destroys the server key",  [&](const QStringList& args) { setSecondApoptosis(args); } },
-        { "erase-server", "/erase-server",            "Destroy the server key and shut down for good", [&](const QStringList& args) { eraseServer(args); } },
-        { "status",      "/status",                   "Uptime, connections and workers",            [&](const QStringList&)      { showStatus(); } },
-        { "clients",     "/clients",                  "List connected clients",                     [&](const QStringList&)      { listClients(); } },
-        { "users",       "/users [filter]",           "List registered accounts",                   [&](const QStringList& args) { listUsers(args); } },
-        { "whois",       "/whois <user>",             "Show one account in detail",                 [&](const QStringList& args) { whois(args); } },
-        { "msg",         "/msg <user> <msg>",         "Send a system message to one user",          [&](const QStringList& args) { messageUser(args); } },
-        { "broadcast",   "/broadcast <msg>",          "Send a message to all clients",              [&](const QStringList& args) { broadcastMsg(args); } },
-        { "kick",        "/kick <user>",              "Disconnect every session of a user",         [&](const QStringList& args) { kickUser(args); } },
-        { "ban",         "/ban <user>",               "Deactivate an account and disconnect it",    [&](const QStringList& args) { banUser(args); } },
-        { "unban",       "/unban <user>",             "Reactivate a banned account",                [&](const QStringList& args) { unbanUser(args); } },
-        { "roles",       "/roles",                    "List the roles and their permissions",       [&](const QStringList&)      { listRoles(); } },
-        { "promote",     "/promote <user> <role>",    "Give a user a role, by name",                [&](const QStringList& args) { changeRole(args, true); } },
-        { "demote",      "/demote <user> <role>",     "Take a role away from a user",               [&](const QStringList& args) { changeRole(args, false); } },
-        { "owner",       "/owner <user>",             "Make a user the owner, taking it from the current one", [&](const QStringList& args) { setOwner(args); } },
-        { "forcepw",     "/forcepw <user>",           "Revoke the password; recover with a code",   [&](const QStringList& args) { forcePasswordChange(args); } },
-        { "invite",      "/invite [hours]",           "Generate a one-time invite code",            [&](const QStringList& args) { generateInvite(args); } },
-        { "invites",     "/invites",                  "List unused and recently used codes",        [&](const QStringList&)      { listInvites(); } },
-        { "revoke",      "/revoke <code>",            "Withdraw an unused invite code",             [&](const QStringList& args) { revokeInvite(args); } },
-        { "lockouts",    "/lockouts",                 "List rate-limited keys",                     [&](const QStringList&)      { listLockouts(); } },
-        { "unlock",      "/unlock <key>",             "Clear a username or address lockout",        [&](const QStringList& args) { unlockKey(args); } },
-        { "channels",    "/channels",                 "Show the channel tree",                      [&](const QStringList&)      { listChannels(); } },
-        { "fingerprint", "/fingerprint",              "Show the server identity fingerprint",       [&](const QStringList&)      { showFingerprint(); } },
-        { "plexus",      "/plexus <command> [...]",   "Links with other servers; /plexus alone lists its commands", [&](const QStringList& args) { plexus(args); } },
-        { "clear",       "/clear",                    "Clear the log pane",                         [&](const QStringList&)      { clearLog(); } },
-        { "help",        "/help",                     "Show this command list",                     [&](const QStringList&)      { showHelp(); } },
-        { "shutdown",    "/shutdown [secs|cancel] [reason]", "Warn clients, then shut down", [&](const QStringList& args) { scheduleShutdown(args); } },
+        { "lock",             "/lock",                             0, "Lock the console until the passphrase is typed",  [&](const QStringList&)      { secrets_.lock(); } },
+        { "codes",            "/codes",                            0, "Whether Apoptosis Codes are armed",               [&](const QStringList&)      { showCodes(); } },
+        { "integrity",        "/integrity [check|accept <what>]",  0, "What of the stored data is read-only; scrub; accept", [&](const QStringList& args) { integrity(args); } },
+        { "passphrase",       "/passphrase",                       0, "Change the server passphrase",                    [&](const QStringList& args) { secrets_.start(SecretFlow::Mode::ChangingPassphrase, args); } },
+        { "second-apoptosis", "/second-apoptosis",                 0, "Set the code that destroys the server key",       [&](const QStringList& args) { secrets_.start(SecretFlow::Mode::SettingCode, args); } },
+        { "erase-server",     "/erase-server",                     0, "Destroy the server key and shut down for good",   [&](const QStringList& args) { secrets_.start(SecretFlow::Mode::ErasingServer, args); } },
+        { "status",           "/status",                           0, "Uptime, connections and workers",                 [&](const QStringList&)      { showStatus(); } },
+        { "clients",          "/clients",                          0, "List connected clients",                          [&](const QStringList&)      { listClients(); } },
+        { "users",            "/users [filter]",                   0, "List registered accounts",                        [&](const QStringList& args) { listUsers(args); } },
+        { "whois",            "/whois <user>",                     1, "Show one account in detail",                      [&](const QStringList& args) { whois(args); } },
+        { "msg",              "/msg <user> <msg>",                 2, "Send a system message to one user",               [&](const QStringList& args) { messageUser(args); } },
+        { "broadcast",        "/broadcast <msg>",                  1, "Send a message to all clients",                   [&](const QStringList& args) { broadcastMsg(args); } },
+        { "kick",             "/kick <user>",                      1, "Disconnect every session of a user",              [&](const QStringList& args) { kickUser(args); } },
+        { "ban",              "/ban <user>",                       1, "Deactivate an account and disconnect it",         [&](const QStringList& args) { banUser(args); } },
+        { "unban",            "/unban <user>",                     1, "Reactivate a banned account",                     [&](const QStringList& args) { unbanUser(args); } },
+        { "roles",            "/roles",                            0, "List the roles and their permissions",            [&](const QStringList&)      { listRoles(); } },
+        { "promote",          "/promote <user> <role>",            2, "Give a user a role, by name",                     [&](const QStringList& args) { changeRole(args, true); } },
+        { "demote",           "/demote <user> <role>",             2, "Take a role away from a user",                    [&](const QStringList& args) { changeRole(args, false); } },
+        { "owner",            "/owner <user>",                     1, "Make a user the owner, taking it from the current one", [&](const QStringList& args) { setOwner(args); } },
+        { "forcepw",          "/forcepw <user>",                   1, "Revoke the password; recover with a code",        [&](const QStringList& args) { forcePasswordChange(args); } },
+        { "invite",           "/invite [hours]",                   0, "Generate a one-time invite code",                 [&](const QStringList& args) { generateInvite(args); } },
+        { "invites",          "/invites",                          0, "List unused and recently used codes",             [&](const QStringList&)      { listInvites(); } },
+        { "revoke",           "/revoke <code>",                    1, "Withdraw an unused invite code",                  [&](const QStringList& args) { revokeInvite(args); } },
+        { "lockouts",         "/lockouts",                         0, "List rate-limited keys",                          [&](const QStringList&)      { listLockouts(); } },
+        { "unlock",           "/unlock <key>",                     1, "Clear a username or address lockout",             [&](const QStringList& args) { unlockKey(args); } },
+        { "channels",         "/channels",                         0, "Show the channel tree",                           [&](const QStringList&)      { listChannels(); } },
+        { "fingerprint",      "/fingerprint",                      0, "Show the server identity fingerprint",            [&](const QStringList&)      { showFingerprint(); } },
+        { "plexus",           "/plexus <command> [...]",           0, "Links with other servers; /plexus alone lists its commands", [&](const QStringList& args) { plexus_.run(args); } },
+        { "clear",            "/clear",                            0, "Clear the log pane",                              [&](const QStringList&)      { clearLog(); } },
+        { "help",             "/help",                             0, "Show this command list",                          [&](const QStringList&)      { showHelp(); } },
+        { "shutdown",         "/shutdown [secs|cancel] [reason]",  0, "Warn clients, then shut down",                    [&](const QStringList& args) { scheduleShutdown(args); } },
     };
 
     if (headless_) {
@@ -159,10 +113,6 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         return;
     }
 
-    using synapsys::services::serverkey::kMaxPassphraseBytes;
-    typed_             = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
-    currentPassphrase_ = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
-    nextPassphrase_    = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
     lockAfterMinutes_  = std::clamp(dotenv::config.get<int>("CONSOLE_LOCK_MINUTES", 15), 1, 24 * 60);
 
     initCurses();
@@ -258,16 +208,8 @@ void ConsoleController::destroyWindows() {
 
 void ConsoleController::redraw() {
     std::lock_guard<std::mutex> lock(cursesMutex_);
-    if (mode_.load() == Mode::Locked) {
-        // Only the lock screen, at the new size: nothing behind it is drawn.
-        if (lockWin_) delwin(lockWin_);
-        lockWin_ = newwin(0, 0, 0, 0);
-        keypad(lockWin_, TRUE);
-        nodelay(lockWin_, TRUE);
-        drawLockScreen();
-        doupdate();
-        return;
-    }
+    // Only the lock screen, at the new size: nothing behind it is drawn.
+    if (secrets_.mode() == SecretFlow::Mode::Locked) return secrets_.resizeLock();
     destroyWindows();
     createWindows();
     redrawLogPane();
@@ -366,39 +308,8 @@ void ConsoleController::redrawInputPane() {
 
     mvwprintw(inputWin_, 0, 2, " INPUT ");
 
-    // A step of /passphrase, /second-apoptosis or /erase-server: its question
-    // and a dot per character, never the characters.
-    if (const char* question = stepQuestion()) {
-        const bool erasing = mode_.load() == Mode::ErasingServer;
-        const int step = passphraseStep_.load();
-
-        if (has_colors()) wattron(inputWin_, COLOR_PAIR(3) | A_BOLD);
-        mvwprintw(inputWin_, 1, 2, "%s", question);
-        if (has_colors()) wattroff(inputWin_, COLOR_PAIR(3) | A_BOLD);
-        const int start = 2 + static_cast<int>(std::strlen(question));
-        const int room = std::max(0, cols - start - 2);
-
-        // The message is no secret: it goes to every member as typed.
-        if (erasing && step == 2) {
-            const std::string shown = utf8TruncateBack(eraseMessage_, static_cast<size_t>(room));
-            mvwprintw(inputWin_, 1, start, "%s", shown.c_str());
-            wmove(inputWin_, 1, start + static_cast<int>(shown.size()));
-            wnoutrefresh(inputWin_);
-            return;
-        }
-
-        if (erasing && step == 3) {
-            wnoutrefresh(inputWin_);
-            drawEraseDialog();
-            return;
-        }
-
-        const int dots = std::min(static_cast<int>(typedDots_.load()), room);
-        for (int i = 0; i < dots; ++i) mvwaddch(inputWin_, 1, start + i, '*');
-        wmove(inputWin_, 1, start + dots);
-        wnoutrefresh(inputWin_);
-        return;
-    }
+    // A step of /passphrase, /second-apoptosis or /erase-server: its question and a dot per character, never the characters.
+    if (secrets_.drawStep(inputWin_, cols)) return;
 
     if (has_colors()) wattron(inputWin_, COLOR_PAIR(3) | A_BOLD);
     mvwprintw(inputWin_, 1, 2, "> ");
@@ -440,16 +351,14 @@ void ConsoleController::inputLoop() {
             continue;
         }
 
-        int ch = wgetch(mode_.load() == Mode::Locked ? lockWin_ : inputWin_);
+        int ch = wgetch(secrets_.mode() == SecretFlow::Mode::Locked ? secrets_.lockWindow() : inputWin_);
         if (ch == ERR) {
             // Nothing typed this tick (nodelay mode), sleep briefly and
             // re-check running_ so shutdown doesn't have to wait on a key.
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
             // Left alone too long, it locks, a /passphrase half done included.
-            if (mode_.load() != Mode::Locked
-                && std::chrono::steady_clock::now() - lastInput_ >= std::chrono::minutes(lockAfterMinutes_))
-                lock();
+            if (std::chrono::steady_clock::now() - lastInput_ >= std::chrono::minutes(lockAfterMinutes_)) secrets_.lock();
             continue;
         }
         processKey(ch);
@@ -469,9 +378,7 @@ namespace {
         const QStringList words = line.split(' ', Qt::SkipEmptyParts);
         if (words.size() < 2) return false;
 
-        const QString name = words.first().toLower();
-        return name == QLatin1String("/passphrase") || name == QLatin1String("/second-apoptosis")
-               || name == QLatin1String("/erase-server");
+        return SecretFlow::takesSecrets(words.first().toLower());
     }
 }
 
@@ -488,7 +395,9 @@ bool ConsoleController::runLine(QString line) {
     QString cmd = parts.takeFirst().toLower();
     const auto it = std::find_if(commands_.begin(), commands_.end(),
                                  [&](const Command& c) { return c.name == cmd; });
-    if (it != commands_.end()) {
+    if (it != commands_.end() && parts.size() < it->minArgs) {
+        log("[ERR] Usage: " + it->usage);
+    } else if (it != commands_.end()) {
         // A command that cannot reach a database fails alone, not the console with it.
         try {
             it->run(parts); // may call poweroff(), which sets running_ = false
@@ -514,17 +423,8 @@ void ConsoleController::handleTestLine(ClientRequest& r) {
 void ConsoleController::processKey(int ch) {
     lastInput_ = std::chrono::steady_clock::now();
 
-    // /erase-server's message and dialog take plain text, shown as typed.
-    if (mode_.load() == Mode::ErasingServer && passphraseStep_.load() >= 2) {
-        processEraseKey(ch);
-        return;
-    }
-
     // A passphrase being typed never reaches the command line, its history or the log.
-    if (mode_.load() != Mode::Normal) {
-        processSecretKey(ch);
-        return;
-    }
+    if (secrets_.mode() != SecretFlow::Mode::Normal) return secrets_.key(ch);
 
     if (ch == KEY_RESIZE) {
         redraw();
@@ -637,255 +537,10 @@ void ConsoleController::processKey(int ch) {
 }
 
 // ---------------------------------------------------------------------------
-// Lock and passphrase
+// Integrity and codes
 // ---------------------------------------------------------------------------
 
-void ConsoleController::lock() {
-    if (headless_ || torndown_) return;
-    if (mode_.load() == Mode::Locked) return;
-    if (mode_.load() != Mode::Normal) endSteps();
-
-    log("[INFO] Console locked");
-
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    typed_->clear();
-    typedDots_ = 0;
-    lockNote_.clear();
-    destroyWindows();
-    mode_ = Mode::Locked;
-
-    lockWin_ = newwin(0, 0, 0, 0);
-    keypad(lockWin_, TRUE);
-    nodelay(lockWin_, TRUE);
-    drawLockScreen();
-    doupdate();
-}
-
-void ConsoleController::drawLockScreen() {
-    if (!lockWin_) return;
-
-    int rows, cols;
-    getmaxyx(lockWin_, rows, cols);
-    werase(lockWin_);
-
-    const auto centered = [&](int row, const std::string& text, int pair) {
-        const std::string shown = utf8TruncateFront(text, static_cast<size_t>(std::max(0, cols - 2)));
-        const int col = std::max(0, (cols - static_cast<int>(shown.size())) / 2);
-        if (pair && has_colors()) wattron(lockWin_, COLOR_PAIR(pair));
-        mvwprintw(lockWin_, row, col, "%s", shown.c_str());
-        if (pair && has_colors()) wattroff(lockWin_, COLOR_PAIR(pair));
-    };
-
-    const int top = std::max(0, rows / 2 - 3);
-    centered(top, std::string("SynapSYS Server ") + SYNAPSYS_VERSION, 1);
-    centered(top + 1, "The console is locked. Type the server passphrase.", 0);
-
-    // The prompt and its dots as one line, the cursor after them.
-    const std::string label = "Passphrase: ";
-    const int dots = std::min(static_cast<int>(typedDots_.load()), std::max(0, cols - static_cast<int>(label.size()) - 4));
-    const int width = static_cast<int>(label.size()) + dots;
-    const int col = std::max(0, (cols - width) / 2);
-    if (has_colors()) wattron(lockWin_, COLOR_PAIR(3) | A_BOLD);
-    mvwprintw(lockWin_, top + 3, col, "%s", label.c_str());
-    if (has_colors()) wattroff(lockWin_, COLOR_PAIR(3) | A_BOLD);
-    for (int i = 0; i < dots; ++i) mvwaddch(lockWin_, top + 3, col + static_cast<int>(label.size()) + i, '*');
-
-    if (!lockNote_.empty()) centered(top + 5, lockNote_, 4);
-    centered(std::min(rows - 1, top + 7), "The server keeps running while the console is locked.", 0);
-
-    wmove(lockWin_, top + 3, col + width);
-    wnoutrefresh(lockWin_);
-}
-
-void ConsoleController::processSecretKey(int ch) {
-    const bool locked = mode_.load() == Mode::Locked;
-
-    if (ch == KEY_RESIZE) { redraw(); return; }
-
-    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-        switch (mode_.load()) {
-            case Mode::Locked:             submitUnlock(); break;
-            case Mode::ChangingPassphrase: submitPassphraseStep(); break;
-            case Mode::SettingCode:        submitCodeStep(); break;
-            case Mode::ErasingServer:      submitEraseSecretStep(); break;
-            case Mode::Normal:             break;
-        }
-        return;
-    }
-
-    // Esc leaves the steps; at the lock there is nowhere to leave to.
-    if (ch == 27) {
-        if (!locked) {
-            const Mode left = mode_.load();
-            endSteps();
-            log(left == Mode::ChangingPassphrase ? "[INFO] Passphrase not changed"
-                : left == Mode::SettingCode      ? "[INFO] Second Apoptosis not changed"
-                                                 : "[INFO] Server not erased");
-        }
-        return;
-    }
-
-    if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') typed_->popCharacter();
-    else if (ch == 21) typed_->clear();                                 // Ctrl+U
-    else if ((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) typed_->push(static_cast<unsigned char>(ch));
-    else return;
-
-    typedDots_ = typed_->characters();
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    if (locked) drawLockScreen(); else redrawInputPane();
-    doupdate();
-}
-
-void ConsoleController::submitUnlock() {
-    {
-        std::lock_guard<std::mutex> guard(cursesMutex_);
-        lockNote_ = "Checking...";
-        drawLockScreen();
-        doupdate();
-    }
-
-    // The same check the server ran at start: the passphrase has to open the
-    // key file. While Second Apoptosis is armed, the code is checked as well,
-    // every time, so neither answer comes back sooner than the other.
-    namespace serverkey = synapsys::services::serverkey;
-    namespace secondapoptosis = synapsys::services::secondapoptosis;
-    const bool codeArmed = synapsys::services::apoptosis::armed() && secondapoptosis::isSet();
-
-    utils::SecretBuffer key(serverkey::kKeyBytes);
-    const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
-    const bool codeMatched = codeArmed && secondapoptosis::matches(*typed_);
-    key.clear();
-    typed_->clear();
-    typedDots_ = 0;
-
-    // Second Apoptosis at the lock: no question asked, nothing said. A
-    // passphrase that opens the key always wins, as a password does at sign-in.
-    const bool fired = codeMatched && result != serverkey::Result::Ok;
-    if (fired) {
-        fireSecondApoptosis({});
-        return;
-    }
-
-    if (result != serverkey::Result::Ok) {
-        // A second more for every wrong one, up to five, on top of the hash itself.
-        lockFailures_ = std::min(lockFailures_ + 1, 5);
-        std::this_thread::sleep_for(std::chrono::seconds(lockFailures_));
-
-        std::lock_guard<std::mutex> guard(cursesMutex_);
-        lockNote_ = result == serverkey::Result::WrongPassphrase
-                        ? "Wrong passphrase."
-                        : std::string("Cannot check: ") + serverkey::describe(result) + ".";
-        drawLockScreen();
-        doupdate();
-        return;
-    }
-
-    {
-        std::lock_guard<std::mutex> guard(cursesMutex_);
-        if (lockWin_) { delwin(lockWin_); lockWin_ = nullptr; }
-        lockNote_.clear();
-        lockFailures_ = 0;
-        mode_ = Mode::Normal;
-        clear();
-        refresh();
-    }
-    lastInput_ = std::chrono::steady_clock::now();
-    redraw();
-    log("[INFO] Console unlocked");
-}
-
-void ConsoleController::changePassphrase(const QStringList& args) {
-    if (headless_) return;
-    if (!args.isEmpty()) {
-        // Never as an argument: the command line is shown and kept in the history.
-        log("[ERR] Type /passphrase alone; it asks for each passphrase without showing it");
-        return;
-    }
-
-    typed_->clear();
-    currentPassphrase_->clear();
-    nextPassphrase_->clear();
-    typedDots_ = 0;
-    passphraseStep_ = 0;
-    mode_ = Mode::ChangingPassphrase;
-    log("[INFO] Changing the server passphrase. Esc to stop.");
-}
-
-void ConsoleController::submitPassphraseStep() {
-    namespace serverkey = synapsys::services::serverkey;
-    const int step = passphraseStep_.load();
-
-    if (step == 0) {
-        // Checked now, so a mistyped current one is said before the new one is asked.
-        currentPassphrase_->assign(*typed_);
-        utils::SecretBuffer key(serverkey::kKeyBytes);
-        const serverkey::Result result = serverkey::unlock(serverkey::path(), *currentPassphrase_, key);
-        key.clear();
-        if (result != serverkey::Result::Ok) {
-            endSteps();
-            log(std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
-            return;
-        }
-        passphraseStep_ = 1;
-    } else if (step == 1) {
-        // The Second Apoptosis code as the passphrase would destroy the key at
-        // the next unlock instead of opening it.
-        if (typed_->size() < serverkey::kMinPassphraseBytes) {
-            log("[ERR] At least " + std::to_string(serverkey::kMinPassphraseBytes) + " characters");
-        } else if (synapsys::services::secondapoptosis::matches(*typed_)) {
-            log("[ERR] It must differ from the Second Apoptosis code");
-        } else {
-            nextPassphrase_->assign(*typed_);
-            passphraseStep_ = 2;
-        }
-    } else {
-        if (!typed_->sameAs(*nextPassphrase_)) {
-            nextPassphrase_->clear();
-            passphraseStep_ = 1;
-            log("[ERR] The two do not match. Type the new passphrase again.");
-        } else {
-            const serverkey::Result result =
-                serverkey::rewrap(serverkey::path(), *currentPassphrase_, *nextPassphrase_);
-            endSteps();
-            log(result == serverkey::Result::Ok
-                    ? std::string("[INFO] Server passphrase changed; the data was not touched")
-                    : std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
-            return;
-        }
-    }
-
-    typed_->clear();
-    typedDots_ = 0;
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    redrawInputPane();
-    doupdate();
-}
-
-void ConsoleController::endSteps() {
-    typed_->clear();
-    currentPassphrase_->clear();
-    nextPassphrase_->clear();
-    typedDots_ = 0;
-    passphraseStep_ = 0;
-    const bool hadDialog = mode_.load() == Mode::ErasingServer;
-    mode_ = Mode::Normal;
-    if (torndown_) return;
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    eraseMessage_.clear();
-    eraseName_.clear();
-    eraseFocus_ = 0;
-
-    // The dialog sat over the panes: they are drawn again whole.
-    if (hadDialog) {
-        clearok(curscr, TRUE);
-        redrawLogPane();
-        redrawCmdListPane();
-    }
-    redrawInputPane();
-    doupdate();
-}
-
-    void ConsoleController::integrity(const QStringList& args) {
+void ConsoleController::integrity(const QStringList& args) {
     namespace anchor = synapsys::services::anchor;
     const QString sub = args.value(0).toLower();
 
@@ -957,7 +612,7 @@ void ConsoleController::endSteps() {
     log("[WARN] Usage: /integrity, /integrity check, /integrity accept <all|table name|channel id|collection name>");
 }
 
-    void ConsoleController::showCodes() {
+void ConsoleController::showCodes() {
     if (synapsys::services::apoptosis::armed())
         log("[INFO] Apoptosis Codes: armed. SYNAPSYS_APOPTOSIS=off in the .env and a restart disarm them.");
     else
@@ -992,378 +647,6 @@ void ConsoleController::endSteps() {
         else
             log("[WARN] MongoDB: could not check the database user's privileges at start.");
     }
-}
-
-const char* ConsoleController::stepQuestion() const {
-    const int step = std::clamp(passphraseStep_.load(), 0, 3);
-    switch (mode_.load()) {
-        case Mode::ChangingPassphrase: {
-            static const char* const questions[] = { "Current passphrase: ", "New passphrase: ", "Again: ", "Again: " };
-            return questions[step];
-        }
-        case Mode::SettingCode: {
-            static const char* const questions[] = { "Server passphrase: ", "New Second Apoptosis code: ", "Again: ", "Again: " };
-            return questions[step];
-        }
-        case Mode::ErasingServer: {
-            static const char* const questions[] = { "Server passphrase: ", "Second Apoptosis code: ",
-                                                     "Message to members (Enter for none): ", "Confirm in the dialog. " };
-            return questions[step];
-        }
-        case Mode::Normal:
-        case Mode::Locked:
-            break;
-    }
-    return nullptr;
-}
-
-void ConsoleController::setSecondApoptosis(const QStringList& args) {
-    if (headless_) {
-        log("[ERR] /second-apoptosis needs the console's own screen");
-        return;
-    }
-    if (!args.isEmpty()) {
-        // Never as an argument: the command line is shown and kept in the history.
-        log("[ERR] Type /second-apoptosis alone; it asks for each step without showing what is typed");
-        return;
-    }
-
-    typed_->clear();
-    currentPassphrase_->clear();
-    nextPassphrase_->clear();
-    typedDots_ = 0;
-    passphraseStep_ = 0;
-    mode_ = Mode::SettingCode;
-    log("[INFO] Setting Second Apoptosis. Esc to stop.");
-}
-
-void ConsoleController::submitCodeStep() {
-    namespace serverkey = synapsys::services::serverkey;
-    namespace secondapoptosis = synapsys::services::secondapoptosis;
-    const int step = passphraseStep_.load();
-
-    if (step == 0) {
-        currentPassphrase_->assign(*typed_);
-        utils::SecretBuffer key(serverkey::kKeyBytes);
-        const serverkey::Result result = serverkey::unlock(serverkey::path(), *currentPassphrase_, key);
-        key.clear();
-        if (result != serverkey::Result::Ok) {
-            endSteps();
-            log(std::string("[ERR] Second Apoptosis not changed: ") + serverkey::describe(result));
-            return;
-        }
-        passphraseStep_ = 1;
-    } else if (step == 1) {
-        // The passphrase itself would destroy the key at the lock instead of opening it.
-        if (typed_->size() < secondapoptosis::kMinCodeBytes) {
-            log("[ERR] At least " + std::to_string(secondapoptosis::kMinCodeBytes) + " characters");
-        } else if (typed_->sameAs(*currentPassphrase_)) {
-            log("[ERR] It must differ from the server passphrase");
-        } else {
-            nextPassphrase_->assign(*typed_);
-            passphraseStep_ = 2;
-        }
-    } else {
-        if (!typed_->sameAs(*nextPassphrase_)) {
-            nextPassphrase_->clear();
-            passphraseStep_ = 1;
-            log("[ERR] The two do not match. Type the new code again.");
-        } else {
-            const bool stored = secondapoptosis::set(*nextPassphrase_);
-            endSteps();
-            if (!stored)
-                log("[ERR] Second Apoptosis not changed: " + secondapoptosis::path() + " could not be written");
-            else if (synapsys::services::apoptosis::armed())
-                log("[INFO] Second Apoptosis set. Typed at the passphrase prompt, it destroys the server key.");
-            else
-                log("[INFO] Second Apoptosis set. It does nothing until SYNAPSYS_APOPTOSIS=on and a restart.");
-            return;
-        }
-    }
-
-    typed_->clear();
-    typedDots_ = 0;
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    redrawInputPane();
-    doupdate();
-}
-
-void ConsoleController::eraseServer(const QStringList& args) {
-    namespace secondapoptosis = synapsys::services::secondapoptosis;
-
-    if (headless_) {
-        log("[ERR] /erase-server needs the console's own screen");
-        return;
-    }
-    if (!args.isEmpty()) {
-        log("[ERR] Type /erase-server alone; it asks for each step");
-        return;
-    }
-    if (!synapsys::services::apoptosis::armed()) {
-        log("[ERR] Second Apoptosis is off: SYNAPSYS_APOPTOSIS=on in the .env and a restart arm it");
-        return;
-    }
-    if (!secondapoptosis::isSet()) {
-        log("[ERR] Second Apoptosis is not set. /second-apoptosis sets it.");
-        return;
-    }
-
-    typed_->clear();
-    typedDots_ = 0;
-    passphraseStep_ = 0;
-    {
-        std::lock_guard<std::mutex> guard(cursesMutex_);
-        eraseMessage_.clear();
-        eraseName_.clear();
-        eraseFocus_ = 0;
-    }
-    mode_ = Mode::ErasingServer;
-    log("[INFO] Erasing the server: the passphrase, the Second Apoptosis code, then the server's name. Esc to stop.");
-}
-
-void ConsoleController::submitEraseSecretStep() {
-    namespace serverkey = synapsys::services::serverkey;
-    namespace secondapoptosis = synapsys::services::secondapoptosis;
-    const int step = passphraseStep_.load();
-
-    if (step == 0) {
-        utils::SecretBuffer key(serverkey::kKeyBytes);
-        const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
-        key.clear();
-        if (result != serverkey::Result::Ok) {
-            endSteps();
-            log(std::string("[ERR] Server not erased: ") + serverkey::describe(result));
-            return;
-        }
-        passphraseStep_ = 1;
-    } else if (step == 1) {
-        if (!secondapoptosis::matches(*typed_)) {
-            endSteps();
-            log("[ERR] Server not erased: that is not the Second Apoptosis code");
-            return;
-        }
-        passphraseStep_ = 2;
-    }
-
-    typed_->clear();
-    typedDots_ = 0;
-    std::lock_guard<std::mutex> guard(cursesMutex_);
-    redrawInputPane();
-    doupdate();
-}
-
-void ConsoleController::processEraseKey(int ch) {
-    if (ch == KEY_RESIZE) { redraw(); return; }
-
-    if (ch == 27) {
-        endSteps();
-        log("[INFO] Server not erased");
-        return;
-    }
-
-    const bool enter = ch == '\n' || ch == '\r' || ch == KEY_ENTER;
-    const QString serverName = ctx_.services.profile.current()->name;
-
-    std::unique_lock<std::mutex> guard(cursesMutex_);
-
-    if (passphraseStep_.load() == 2) {
-        constexpr std::size_t kMaxMessageBytes = 500;
-        if (enter) {
-            passphraseStep_ = 3;
-            eraseFocus_ = 0;
-        } else if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') {
-            utf8PopBack(eraseMessage_);
-        } else if (ch == 21) {
-            eraseMessage_.clear();
-        } else if (((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) && eraseMessage_.size() < kMaxMessageBytes) {
-            eraseMessage_.push_back(static_cast<char>(ch));
-        }
-        redrawInputPane();
-        doupdate();
-        return;
-    }
-
-    // The dialog. OK does anything only once the name is typed exactly.
-    constexpr std::size_t kMaxNameBytes = 200;
-    const bool nameMatches = QString::fromStdString(eraseName_) == serverName;
-
-    if (ch == '\t' || ch == KEY_DOWN || ch == KEY_RIGHT) {
-        eraseFocus_ = (eraseFocus_ + 1) % 3;
-    } else if (ch == KEY_BTAB || ch == KEY_UP || ch == KEY_LEFT) {
-        eraseFocus_ = (eraseFocus_ + 2) % 3;
-    } else if (enter) {
-        if (eraseFocus_ == 2) {
-            guard.unlock();
-            endSteps();
-            log("[INFO] Server not erased");
-            return;
-        }
-        if (nameMatches) {
-            const QString message = QString::fromStdString(eraseMessage_).trimmed();
-            guard.unlock();
-            fireSecondApoptosis(message);
-            return;
-        }
-        eraseFocus_ = 0;
-    } else if (eraseFocus_ == 0) {
-        if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') utf8PopBack(eraseName_);
-        else if (ch == 21) eraseName_.clear();
-        else if (((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) && eraseName_.size() < kMaxNameBytes)
-            eraseName_.push_back(static_cast<char>(ch));
-    }
-
-    redrawInputPane();
-    doupdate();
-}
-
-void ConsoleController::drawEraseDialog() {
-    int rows, cols;
-    getmaxyx(stdscr, rows, cols);
-
-    const std::string name = ctx_.services.profile.current()->name.toStdString();
-    const int width = std::min(cols - 2, 72);
-    const int height = 13;
-    if (width < 30 || rows < height + 1) return;
-
-    WINDOW* dialog = newwin(height, width, std::max(0, (rows - 3 - height) / 2), (cols - width) / 2);
-    if (!dialog) return;
-    werase(dialog);
-
-    if (has_colors()) wattron(dialog, COLOR_PAIR(4));
-    box(dialog, 0, 0);
-    mvwprintw(dialog, 0, 2, " ERASE SERVER ");
-    if (has_colors()) wattroff(dialog, COLOR_PAIR(4));
-
-    const size_t inner = static_cast<size_t>(width - 4);
-    const auto line = [&](int row, const std::string& text) {
-        mvwprintw(dialog, row, 2, "%s", utf8TruncateFront(text, inner).c_str());
-    };
-    line(2, "The server key is destroyed. Everything stored on this");
-    line(3, "server becomes unreadable for good, for everyone, you too.");
-    line(4, "Every client is disconnected and the server stops.");
-    line(6, "Type the server's name to confirm: " + name);
-
-    // The field, framed in brackets, the end of what is typed kept in view.
-    const int fieldWidth = width - 6;
-    const std::string shown = utf8TruncateBack(eraseName_, static_cast<size_t>(std::max(0, fieldWidth)));
-    mvwprintw(dialog, 8, 2, "[");
-    if (eraseFocus_ == 0) wattron(dialog, A_UNDERLINE);
-    mvwprintw(dialog, 8, 3, "%-*s", fieldWidth, shown.c_str());
-    if (eraseFocus_ == 0) wattroff(dialog, A_UNDERLINE);
-    mvwprintw(dialog, 8, 3 + fieldWidth, "]");
-
-    // OK in red once the name matches, dim until then.
-    const bool nameMatches = QString::fromStdString(eraseName_) == QString::fromStdString(name);
-    const int buttons = 10;
-    const int okCol = width / 2 - buttons;
-    const int cancelCol = width / 2 + 2;
-    int okAttr = eraseFocus_ == 1 ? A_REVERSE : A_NORMAL;
-    if (nameMatches && has_colors()) okAttr |= COLOR_PAIR(4) | A_BOLD;
-    if (!nameMatches) okAttr |= A_DIM;
-    wattron(dialog, okAttr);
-    mvwprintw(dialog, 10, okCol, "[   OK   ]");
-    wattroff(dialog, okAttr);
-    if (eraseFocus_ == 2) wattron(dialog, A_REVERSE);
-    mvwprintw(dialog, 10, cancelCol, "[ Cancel ]");
-    if (eraseFocus_ == 2) wattroff(dialog, A_REVERSE);
-
-    mvwprintw(dialog, 11, 2, "%s", utf8TruncateFront("Tab moves, Enter chooses, Esc cancels.", inner).c_str());
-
-    if (eraseFocus_ == 0) wmove(dialog, 8, 3 + static_cast<int>(std::min<size_t>(shown.size(), fieldWidth)));
-    else wmove(dialog, 10, eraseFocus_ == 1 ? okCol + 1 : cancelCol + 1);
-
-    wnoutrefresh(dialog);
-    delwin(dialog);
-}
-
-void ConsoleController::fireSecondApoptosis(const QString& message) {
-    // The key first: from here on nothing stored can be read.
-    const bool keyGone = synapsys::services::secondapoptosis::fire();
-    const bool atTheLock = mode_.load() == Mode::Locked;
-
-    // Then its copies in memory, now and not when the shutdown is through:
-    // a worker stuck in a query could hold that off for as long as it likes.
-    synapsys::security::KeyRegistry::wipeAll();
-
-    // And the identity: no handshake from here on proves this server is the one devices know.
-    ctx_.services.identity.wipe();
-
-    // No link carries anything from here on, and none is dialed or answered.
-    if (ctx_.plexus) ctx_.plexus->stopForGood();
-
-    // Only the key is destroyed here. Dropping the databases too soon would
-    // race the worker threads, the reactor, reflex runs and the scheduler,
-    // which are still writing; Server::run drops them during its own
-    // shutdown, once everything has stopped (see ServerState::pendingStorageErase).
-    const bool willDrop = keyGone && synapsys::services::storageeraser::dropEnabled();
-    context.pendingStorageErase = willDrop;
-    // A lock-screen fire is duress: /erase-server is the only deliberate path.
-    context.pendingStorageEraseAnnounce = willDrop && !atTheLock;
-
-    if (!atTheLock) {
-        endSteps();
-        if (!keyGone) {
-            log("[ERR] The key file could not be removed: " + synapsys::services::serverkey::path());
-        } else if (willDrop) {
-            log("[INFO] Server key destroyed. The stored data can no longer be read; "
-                "the databases will be dropped as the server shuts down.");
-        } else {
-            log("[INFO] Server key destroyed. The stored data can no longer be read.");
-        }
-    }
-
-    // The rest of the shutdown is let run, but not for ever. Without a drop
-    // pending, nothing more needs to finish, so a plain deadline is enough.
-    // With one pending it is worth waiting for the ordinary shutdown to get
-    // there cleanly, but not past a deadline: a worker stuck in a query, or
-    // the drop itself stuck on a database that stopped answering, must not
-    // keep the drop the operator asked for from running at all. A SIGTERM
-    // in that window is caught the same way, so a kill during it cannot
-    // lose the drop either.
-    if (!willDrop) {
-        std::thread([] {
-            std::this_thread::sleep_for(std::chrono::seconds(kSecondApoptosisExitSeconds));
-            ::_exit(0);
-        }).detach();
-    } else {
-        g_sigtermDuringErase.store(false, std::memory_order_relaxed);
-        struct sigaction action{};
-        action.sa_handler = onSigtermDuringErase;
-        sigemptyset(&action.sa_mask);
-        action.sa_flags = SA_RESTART;
-        ::sigaction(SIGTERM, &action, nullptr);
-
-        const bool announce = context.pendingStorageEraseAnnounce.load();
-        std::thread([announce] {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kSecondApoptosisExitSeconds);
-            while (std::chrono::steady_clock::now() < deadline
-                   && !g_sigtermDuringErase.load(std::memory_order_relaxed))
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-            // The ordinary shutdown (Server::run, once everything has
-            // stopped) may already have claimed and run this; a claim taken
-            // here means it had not, whether the deadline passed or SIGTERM
-            // arrived first.
-            if (!synapsys::services::storageeraser::claimErase()) return;
-
-            const auto erased = synapsys::services::storageeraser::eraseAll();
-            if (announce) {
-                writeStderrLine(erased.mysqlDropped
-                    ? "[INFO] MySQL tables dropped."
-                    : "[WARN] MySQL tables were not dropped"
-                      + (erased.mysqlError.empty() ? std::string(".") : ": " + erased.mysqlError)
-                      + " They are sealed under a key that no longer exists.");
-                writeStderrLine(erased.mongoDropped
-                    ? "[INFO] MongoDB database dropped."
-                    : "[WARN] MongoDB database was not dropped"
-                      + (erased.mongoError.empty() ? std::string(".") : ": " + erased.mongoError)
-                      + " It is sealed under a key that no longer exists.");
-            }
-            ::_exit(0);
-        }).detach();
-    }
-
-    poweroff(message);
 }
 
 // ---------------------------------------------------------------------------
@@ -1542,9 +825,8 @@ void ConsoleController::listClients() {
 }
 
 void ConsoleController::kickUser(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /kick <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
 
     services::MemberActions members(ctx_);
     const int n = members.kick(*members.authorize(services::Actor::console(), u.userId()), static_cast<uint64_t>(u.userId()));
@@ -1553,7 +835,6 @@ void ConsoleController::kickUser(const QStringList& args) {
 }
 
 void ConsoleController::broadcastMsg(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /broadcast <message>"); return; }
     QString msg = args.join(' ');
 
     QJsonObject payload;
@@ -1670,11 +951,16 @@ void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
 model::User ConsoleController::resolveUser(const QString& name) {
     // getUsers() rather than getUser(): that one only finds active accounts,
     // and /unban and /whois are mostly about the inactive ones.
+    model::User found;
     for (const auto& u : ctx_.userDatabase.getUsers()) {
-        if (u.username() == name || u.accountId().compare(name, Qt::CaseInsensitive) == 0)
-            return ctx_.userDatabase.getUserAnyStatus(static_cast<uint64_t>(u.userId()));
+        if (u.username() == name || u.accountId().compare(name, Qt::CaseInsensitive) == 0) {
+            found = ctx_.userDatabase.getUserAnyStatus(static_cast<uint64_t>(u.userId()));
+            break;
+        }
     }
-    return {};
+
+    if (found.userId() == 0) logSensitive("[ERR] User not found: " + name.toStdString());
+    return found;
 }
 
 void ConsoleController::listUsers(const QStringList& args) {
@@ -1701,9 +987,8 @@ void ConsoleController::listUsers(const QStringList& args) {
 }
 
 void ConsoleController::whois(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /whois <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
 
     std::string sockets;
     {
@@ -1730,9 +1015,8 @@ void ConsoleController::whois(const QStringList& args) {
 }
 
 void ConsoleController::banUser(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /ban <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
     if (!u.isActive())   { log("[ERR] Already banned: " + u.username().toStdString()); return; }
     if (ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) {
         log("[ERR] The owner cannot be banned; transfer ownership first");
@@ -1749,9 +1033,8 @@ void ConsoleController::banUser(const QStringList& args) {
 }
 
 void ConsoleController::unbanUser(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /unban <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
     if (u.isActive())    { log("[ERR] Not banned: " + u.username().toStdString()); return; }
 
     services::MemberActions members(ctx_);
@@ -1780,7 +1063,6 @@ void ConsoleController::listRoles() {
 }
 
 void ConsoleController::changeRole(const QStringList& args, bool give) {
-    if (args.size() < 2) { log(give ? "[ERR] Usage: /promote <user> <role>" : "[ERR] Usage: /demote <user> <role>"); return; }
     const QString roleName = args.mid(1).join(' ');
     const auto role = ctx_.roles.roleByName(roleName);
     if (!role) { logSensitive("[ERR] Unknown role: " + roleName.toStdString() + " (see /roles)"); return; }
@@ -1788,7 +1070,7 @@ void ConsoleController::changeRole(const QStringList& args, bool give) {
     if (role->isEveryone()) { log("[ERR] Everyone already has @everyone"); return; }
 
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
 
     // Not bound by the hierarchy: the console is the way back in when no
     // account is left that could do this from a client.
@@ -1802,9 +1084,8 @@ void ConsoleController::changeRole(const QStringList& args, bool give) {
 }
 
 void ConsoleController::setOwner(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /owner <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
     if (!u.isActive()) { log("[ERR] A banned account cannot own the server"); return; }
 
     services::MemberActions members(ctx_);
@@ -1817,9 +1098,8 @@ void ConsoleController::setOwner(const QStringList& args) {
 }
 
 void ConsoleController::forcePasswordChange(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /forcepw <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) return;
     const uint64_t userId = static_cast<uint64_t>(u.userId());
 
     // A password someone else may know is not asked for again: it is taken
@@ -1850,7 +1130,6 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
 }
 
 void ConsoleController::messageUser(const QStringList& args) {
-    if (args.size() < 2) { log("[ERR] Usage: /msg <user> <message>"); return; }
     const QString target = args.first();
     const QString text = args.mid(1).join(' ');
 
@@ -1893,340 +1172,6 @@ void ConsoleController::showStatus() {
     log("  Hard delete: " + std::string(context.hardDelete ? "on" : "off"));
 }
 
-void ConsoleController::plexus(const QStringList& args) {
-    if (!ctx_.plexus) {
-        log("[WARN] Plexus links are not running.");
-        return;
-    }
-    services::PlexusLinks& links = *ctx_.plexus;
-    const QString sub = args.value(0).toLower();
-
-    // What a refusal means, said once for every subcommand.
-    const auto refused = [this](const QString& what, const QString& code) {
-        static const QHash<QString, QString> meaning{
-            { QStringLiteral("ALIAS_INVALID"), QStringLiteral("an alias is 1 to 32 of a-z, 0-9 and '-', a letter first") },
-            { QStringLiteral("ALIAS_TAKEN"), QStringLiteral("another link has that alias") },
-            { QStringLiteral("ADDRESS_INVALID"), QStringLiteral("the address is host or host:port") },
-            { QStringLiteral("FINGERPRINT_INVALID"), QStringLiteral("the fingerprint is 64 hex digits, in groups or not") },
-            { QStringLiteral("OWN_SERVER"), QStringLiteral("that is this server's own fingerprint") },
-            { QStringLiteral("ALREADY_LINKED"), QStringLiteral("a link to that server exists already") },
-            { QStringLiteral("TOO_MANY_LINKS"), QStringLiteral("MAX_PLEXUS_LINKS is reached") },
-            { QStringLiteral("BLOCKED"), QStringLiteral("that server is blocked; unblock it first") },
-            { QStringLiteral("NOT_FOUND"), QStringLiteral("no such link or blocked server") },
-            { QStringLiteral("NOT_KEY_CHANGED"), QStringLiteral("that link presented no other key") },
-            { QStringLiteral("FINGERPRINT_MISMATCH"), QStringLiteral("that is not the key it presented") },
-            { QStringLiteral("SERVER_ERROR"), QStringLiteral("the database did not take it; see the log") },
-            { QStringLiteral("INVALID_FORMAT"), QStringLiteral("give a link's alias or a fingerprint, then a name or #userId") },
-            { QStringLiteral("NAME_UNKNOWN"), QStringLiteral("nobody here talks with anyone of that name there; give their #userId") },
-            { QStringLiteral("TOO_MANY"), QStringLiteral("the most people on other servers that can be blocked are blocked") },
-        };
-        log("[WARN] " + what.toStdString() + ": " + meaning.value(code, code).toStdString());
-    };
-    const auto done = [&](const QString& what, const QString& code) {
-        if (code.isEmpty()) log("[INFO] " + what.toStdString() + ".");
-        else refused(what, code);
-    };
-
-    if (sub == QLatin1String("add") && args.size() >= 4) {
-        // The fingerprint may be typed in groups with spaces: everything after the address.
-        const QString fingerprint = args.mid(3).join(QString());
-        done(QStringLiteral("Link %1 added; it comes up once %1 adds this server too").arg(args.at(1)),
-             links.add(args.at(1), args.at(2), fingerprint, model::kAuditConsole));
-        return;
-    }
-    if (sub == QLatin1String("remove") && args.size() == 2) {
-        done(QStringLiteral("Link %1 removed, its queue with it").arg(args.at(1)), links.remove(args.at(1), model::kAuditConsole));
-        return;
-    }
-    if ((sub == QLatin1String("pause") || sub == QLatin1String("resume")) && args.size() == 2) {
-        const bool pause = sub == QLatin1String("pause");
-        done(QStringLiteral("Link %1 %2").arg(args.at(1), pause ? QStringLiteral("paused") : QStringLiteral("resumed")),
-             links.setPaused(args.at(1), pause, model::kAuditConsole));
-        return;
-    }
-    if (sub == QLatin1String("approve") && args.size() >= 3) {
-        done(QStringLiteral("The new key of %1 approved").arg(args.at(1)),
-             links.approve(args.at(1), args.mid(2).join(QString()), model::kAuditConsole));
-        return;
-    }
-    if (sub == QLatin1String("status") && args.size() <= 2) {
-        for (const QString& line : links.statusLines(args.value(1))) log("[INFO] " + line.toStdString());
-        return;
-    }
-    if (sub == QLatin1String("block-server") && args.size() >= 2) {
-        QString shown;
-        const QString code = links.setBlocked(args.mid(1).join(QString()), true, model::kAuditConsole, true, &shown);
-        done(QStringLiteral("Server %1 blocked").arg(shown), code);
-        return;
-    }
-    if (sub == QLatin1String("unblock-server") && args.size() >= 2) {
-        QString shown;
-        const QString code = links.setBlocked(args.mid(1).join(QString()), false, model::kAuditConsole, false, &shown);
-        done(QStringLiteral("Server %1 unblocked").arg(shown), code);
-        return;
-    }
-
-    // One person on another server: by a link's alias or the server's fingerprint, then a name or #userId.
-    if ((sub == QLatin1String("block-user") || sub == QLatin1String("unblock-user")) && args.size() == 3 && ctx_.plexusDm) {
-        const bool block = sub == QLatin1String("block-user");
-        QJsonObject shown;
-        const QString code = ctx_.plexusDm->setUserBlock(args.at(1), args.at(2), block, model::kAuditConsole, &shown);
-        const QString who = shown.value(QStringLiteral("name")).toString().isEmpty()
-            ? QStringLiteral("#") + shown.value(QStringLiteral("userId")).toString()
-            : shown.value(QStringLiteral("name")).toString();
-        done(QStringLiteral("%1 on %2 %3").arg(who, args.at(1), block ? QStringLiteral("blocked") : QStringLiteral("unblocked")), code);
-        if (code.isEmpty()) controller::plexusLinksChanged(ctx_);
-        if (code.isEmpty() && block) controller::hubsBlockUser(ctx_, shown);
-        return;
-    }
-
-    if (sub == QLatin1String("hub")) {
-        plexusHub(args.mid(1));
-        return;
-    }
-
-    log("[WARN] Usage: /plexus add <alias> <address> <fingerprint> | remove <alias> | pause <alias> | resume <alias> | "
-        "approve <alias> <fingerprint> | status [alias] | block-server <fingerprint|alias> | unblock-server <fingerprint> | "
-        "block-user <alias|fingerprint> <name|#userId> | unblock-user <alias|fingerprint> <name|#userId> | hub ...");
-}
-
-void ConsoleController::plexusHub(const QStringList& typed) {
-    if (!ctx_.plexusHubs || !ctx_.plexusHubs->ready()) {
-        log("[WARN] Plexus Hubs are not running.");
-        return;
-    }
-    services::PlexusHubs& hubs = *ctx_.plexusHubs;
-
-    // A hub's "name in quotes" is one word; where the words after the hub are fixed, its name may go bare.
-    const QStringList args = console::quotedWords(typed);
-    const QString sub = args.value(0).toLower();
-
-    // What a refusal means, said once for every subcommand.
-    const auto done = [this](const QString& what, const QString& code) {
-        static const QHash<QString, QString> meaning{
-            { QStringLiteral("INVALID_FORMAT"), QStringLiteral("a name is 1 to 64 characters, a channel name 1 to 32") },
-            { QStringLiteral("TOO_LONG"), QStringLiteral("that is longer than a hub allows") },
-            { QStringLiteral("NOT_FOUND"), QStringLiteral("no such hub, invite, server or channel") },
-            { QStringLiteral("NOT_LINKED"), QStringLiteral("no link has that alias") },
-            { QStringLiteral("NOT_SUPPORTED"), QStringLiteral("that server does not take part in hubs (no hub/v1)") },
-            { QStringLiteral("NOT_ALLOWED"), QStringLiteral("not possible: already in the hub, the last channel, 50 channels, the owner, "
-                                                            "or 50 role holders") },
-            { QStringLiteral("NOT_MEMBER"), QStringLiteral("that person is not in the hub") },
-            { QStringLiteral("HUBS_FULL"), QStringLiteral("MAX_HUBS_PER_SERVER is reached") },
-            { QStringLiteral("SERVERS_FULL"), QStringLiteral("MAX_HUB_SERVERS is reached") },
-            { QStringLiteral("HOST_OFFLINE"), QStringLiteral("the link's queue is full") },
-            { QStringLiteral("MOVING"), QStringLiteral("the hub is moving to another server") },
-            { QStringLiteral("SERVER_ERROR"), QStringLiteral("the database did not take it; see the log") },
-        };
-        if (code.isEmpty()) log("[INFO] " + what.toStdString() + ".");
-        else log("[WARN] " + what.toStdString() + ": " + meaning.value(code, code).toStdString());
-    };
-    const auto notNamed = [this](const QString& text) {
-        log("[WARN] No hub (or more than one) is named " + text.toStdString() + "; give its id, or its name in \"quotes\".");
-    };
-    const auto named = [&](const QString& text) -> std::optional<std::pair<QString, QString>> {
-        const auto found = hubs.resolve(text);
-        if (!found) notNamed(text);
-        return found;
-    };
-
-    // The hub named by the leading words of @p words with at least @p after words behind it, and how many it took.
-    const auto leading = [&](const QStringList& words, int after) -> std::optional<std::pair<std::pair<QString, QString>, int>> {
-        const auto n = console::leadingName(words, after, [&](const QString& text) { return hubs.resolve(text).has_value(); });
-        if (!n) {
-            notNamed(words.mid(0, std::max<int>(1, int(words.size()) - after)).join(QLatin1Char(' ')));
-            return std::nullopt;
-        }
-        const auto hub = hubs.resolve(words.mid(0, *n).join(QLatin1Char(' ')));
-        if (!hub) return std::nullopt;
-        return std::make_pair(*hub, *n);
-    };
-
-    // The words after the subcommand, joined: a hub's name typed bare.
-    const QString rest = args.mid(1).join(QLatin1Char(' '));
-
-    if (sub == QLatin1String("new") && args.size() >= 2) {
-        QString id;
-        done(QStringLiteral("Hub %1 created").arg(rest), hubs.create(model::kAuditConsole, ctx_.roles.ownerId(), rest, QString(), &id));
-        if (!id.isEmpty()) log("[INFO] Its id: " + id.toStdString());
-        return;
-    }
-    if (sub == QLatin1String("list") && args.size() == 1) {
-        hubList();
-        return;
-    }
-    if (sub == QLatin1String("invite") && args.size() >= 3) {
-        // The hub, then the link's alias as the last word.
-        const auto hub = named(args.mid(1, args.size() - 2).join(QLatin1Char(' ')));
-        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        if (hub) done(QStringLiteral("%1 invited").arg(args.last()), hubs.invite(model::kAuditConsole, hub->second, args.last()));
-        return;
-    }
-    if ((sub == QLatin1String("accept") || sub == QLatin1String("decline")) && args.size() >= 2) {
-        const auto hub = named(rest);
-        if (hub && hub->first.isEmpty()) return log("[WARN] That hub is hosted here.");
-        const bool accept = sub == QLatin1String("accept");
-        if (hub) done(accept ? QStringLiteral("Invite accepted") : QStringLiteral("Invite declined"),
-                      hubs.answer(model::kAuditConsole, hub->first, hub->second, accept));
-        return;
-    }
-    if (sub == QLatin1String("leave") && args.size() >= 2) {
-        const auto hub = named(rest);
-        if (hub && hub->first.isEmpty()) return log("[WARN] That hub is hosted here; close it instead.");
-        if (hub) done(QStringLiteral("This server left the hub; its members with it"), hubs.withdraw(model::kAuditConsole, hub->first, hub->second));
-        return;
-    }
-    if (sub == QLatin1String("remove-server") && args.size() >= 3) {
-        // The hub, then the server: a link's alias, or a fingerprint that may be typed in groups.
-        const auto found = leading(args.mid(1), 1);
-        if (!found) return;
-        const auto& [hub, taken] = *found;
-        const QString fp = hubs.serverFp(args.mid(1 + taken).join(QString()));
-        if (fp.isEmpty()) return log("[WARN] Give a link's alias or a fingerprint.");
-        if (!hub.first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        done(QStringLiteral("Server removed from the hub"), hubs.removeServer(model::kAuditConsole, hub.second, fp));
-        return;
-    }
-    if (sub == QLatin1String("close") && args.size() >= 2) {
-        const auto hub = named(rest);
-        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here; leave it instead.");
-        if (hub) done(QStringLiteral("Hub closed and deleted everywhere"), hubs.close(model::kAuditConsole, hub->second));
-        return;
-    }
-    if (sub == QLatin1String("channel") && args.size() >= 4) {
-        const QString op = args.at(1).toLower();
-        const QStringList words = args.mid(2);
-        const auto usage = [this] {
-            log("[WARN] Usage: /plexus hub channel add <hub> <name> [announcement] | rename <hub> <channelId> <name> | "
-                "remove <hub> <channelId>");
-        };
-
-        // Which hub: the words before the channel's name (add), before its id and new name (rename), or all but its id (remove).
-        std::optional<std::pair<QString, QString>> hub;
-        int taken = 0;
-        if (op == QLatin1String("add") || op == QLatin1String("rename")) {
-            if (op == QLatin1String("rename") && words.size() < 3) return usage();
-            const auto found = leading(words, op == QLatin1String("add") ? 1 : 2);
-            if (!found) return;
-            hub = found->first;
-            taken = found->second;
-        } else if (op == QLatin1String("remove")) {
-            hub = named(words.mid(0, words.size() - 1).join(QLatin1Char(' ')));
-            if (!hub) return;
-            taken = int(words.size()) - 1;
-        } else {
-            return usage();
-        }
-        if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-
-        QString touched, code;
-        const QStringList after = words.mid(taken);
-        if (op == QLatin1String("add")) {
-            // A trailing "announcement" makes it one.
-            QStringList name = after;
-            const bool announcement = name.size() > 1 && name.last().toLower() == QLatin1String("announcement");
-            if (announcement) name.removeLast();
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, QString(), name.join(QLatin1Char(' ')),
-                                  announcement ? QStringLiteral("announcement") : QStringLiteral("text"), -1, &touched);
-        } else if (op == QLatin1String("rename")) {
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, after.at(0), after.mid(1).join(QLatin1Char(' ')), QString(), -1, &touched);
-        } else {
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, after.at(0), QString(), QString(), -1, &touched);
-        }
-        done(QStringLiteral("Channel %1 %2").arg(touched, op == QLatin1String("add") ? QStringLiteral("added")
-                                                    : op == QLatin1String("rename") ? QStringLiteral("renamed") : QStringLiteral("removed")),
-             code);
-        return;
-    }
-    // Roles and moderation: the operator's final say over any member of a hub hosted here.
-    if (sub == QLatin1String("roles") && args.size() >= 2) {
-        const auto hub = named(rest);
-        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        if (hub)
-            for (const QString& line : hubs.roleLines(hub->second)) log("[INFO] " + line.toStdString());
-        return;
-    }
-    const bool memberAct = sub == QLatin1String("role") || sub == QLatin1String("kick") || sub == QLatin1String("ban")
-                           || sub == QLatin1String("unban");
-    if (memberAct && args.size() >= 4) {
-        // The hub, then the server and the person as the last words (and the role after them).
-        QStringList words = args.mid(1);
-        const bool removePosts = sub == QLatin1String("ban") && words.removeAll(QStringLiteral("--remove-posts")) > 0;
-        const int fixed = sub == QLatin1String("role") ? 3 : 2;
-        if (words.size() < fixed + 1)
-            return log("[WARN] Usage: /plexus hub role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | "
-                       "kick|unban <hub> <alias|fingerprint|here> <userId|name> | ban <hub> <alias|fingerprint|here> <userId|name> [--remove-posts]");
-        const QString role = sub == QLatin1String("role") ? words.takeLast().toLower() : QString();
-        const QString person = words.takeLast();
-        const QString server = words.takeLast();
-        const auto hub = named(words.join(QLatin1Char(' ')));
-        if (!hub) return;
-        if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        const auto member = hubs.memberFor(hub->second, server, person);
-        if (!member) return log("[WARN] No member is named " + person.toStdString() + " on " + server.toStdString() + "; give their id.");
-        const QString what = sub == QLatin1String("role") ? QStringLiteral("Role %1 given").arg(role)
-                           : sub == QLatin1String("kick") ? QStringLiteral("Removed from the hub")
-                           : sub == QLatin1String("ban") ? (removePosts ? QStringLiteral("Banned, their posts removed") : QStringLiteral("Banned"))
-                                                         : QStringLiteral("Unbanned");
-        done(what, hubs.adminRole(model::kAuditConsole, hub->second, member->first, member->second, sub, role, removePosts));
-        return;
-    }
-
-    if (sub == QLatin1String("status")) {
-        QString id;
-        if (args.size() >= 2) {
-            const auto hub = named(rest);
-            if (!hub) return;
-            id = hub->second;
-        }
-        for (const QString& line : hubs.statusLines(id)) log("[INFO] " + line.toStdString());
-        return;
-    }
-
-    log("[WARN] Usage: /plexus hub list | new <name> | invite <hub> <alias> | accept <hub> | decline <hub> | leave <hub> | "
-        "remove-server <hub> <alias|fingerprint> | close <hub> | channel add|rename|remove <hub> ... | roles <hub> | "
-        "role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | kick|ban|unban <hub> <alias|fingerprint|here> <userId|name> "
-        "[--remove-posts] | status [hub]. A <hub> is its id or its name; a name with spaces in \"quotes\" where more words follow.");
-}
-
-void ConsoleController::hubList() {
-    // Hubs hosted here, taken part in and invited to: name, id, host, state, as Settings › Plexus › Hubs lists them.
-    const QJsonObject page = ctx_.plexusHubs->adminPage();
-    const QJsonArray hosted = page.value(QStringLiteral("hosted")).toArray();
-    const QJsonArray taking = page.value(QStringLiteral("taking")).toArray();
-    const QJsonArray invites = page.value(QStringLiteral("invites")).toArray();
-    const auto quoted = [](const QJsonObject& o) { return "\"" + o.value(QStringLiteral("name")).toString().toStdString() + "\""; };
-    const auto text = [](const QJsonObject& o, const char* key) { return o.value(QLatin1String(key)).toString().toStdString(); };
-
-    // A move under way is part of a hub's state.
-    QSet<QString> moving;
-    const QJsonObject moves = page.value(QStringLiteral("moves")).toObject();
-    for (const QJsonValue& m : moves.value(QStringLiteral("outgoing")).toArray()) moving.insert(m.toObject().value(QStringLiteral("hub")).toString());
-
-    log("[INFO] Hosted here: " + std::to_string(hosted.size()) + " of " + std::to_string(page.value(QStringLiteral("maxHosted")).toInt()));
-    for (const QJsonValue& v : hosted) {
-        const QJsonObject o = v.toObject();
-        const std::string state = moving.contains(o.value(QStringLiteral("hub")).toString()) ? "moving" : "hosted";
-        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: this server  " + state + ", "
-            + std::to_string(o.value(QStringLiteral("servers")).toArray().size()) + " server(s), "
-            + std::to_string(o.value(QStringLiteral("members")).toInt()) + " member(s)");
-    }
-    log("[INFO] Taking part: " + std::to_string(taking.size()));
-    for (const QJsonValue& v : taking) {
-        const QJsonObject o = v.toObject();
-        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: " + text(o, "hostAlias") + "  member, "
-            + (o.value(QStringLiteral("up")).toBool() ? "up" : "host not reachable") + ", "
-            + std::to_string(o.value(QStringLiteral("localMembers")).toInt()) + " of this server's members, "
-            + (o.value(QStringLiteral("mayJoin")).toBool() ? "members may join" : "members may not join"));
-    }
-    log("[INFO] Invites: " + std::to_string(invites.size()));
-    for (const QJsonValue& v : invites) {
-        const QJsonObject o = v.toObject();
-        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: " + text(o, "hostAlias") + "  invited, "
-            + std::to_string(o.value(QStringLiteral("servers")).toInt()) + " server(s); /plexus hub accept|decline <hub>");
-    }
-}
-
 void ConsoleController::showFingerprint() {
     log("[INFO] Server identity fingerprint: "
         + network::identityFingerprint(ctx_.services.identity.publicKeyBytes()).toStdString());
@@ -2247,7 +1192,6 @@ void ConsoleController::listLockouts() {
 }
 
 void ConsoleController::unlockKey(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /unlock <username|address>"); return; }
     const QString key = args.first();
 
     // Every form the key takes: the name as typed, and in lowercase as the
@@ -2339,7 +1283,6 @@ void ConsoleController::listInvites() {
 }
 
 void ConsoleController::revokeInvite(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /revoke <code>"); return; }
     const QString code = args.first().toUpper();
     if (!inviteCodeService.revoke(code)) {
         logSensitive("[ERR] No unused code " + code.toStdString());
