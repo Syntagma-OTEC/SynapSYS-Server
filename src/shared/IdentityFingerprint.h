@@ -1,11 +1,8 @@
 /**
  * @file IdentityFingerprint.h
  * @brief Turns a public key into a fingerprint a person can compare.
+ * Server and client share it, so both always show the same format.
  * @author SashexSRB
- *
- * Used by the server for its startup log and by the client for trust prompts,
- * so it depends on nothing from either side and the two always agree on the
- * format.
  */
 
 #pragma once
@@ -17,11 +14,7 @@
 
 namespace synapsys::network {
 
-    /**
-     * @brief Formats a public key as colon-separated hex groups.
-     * @param identityPubKey The key to fingerprint.
-     * @return A string like "a1b2:c3d4:...", sixteen groups long.
-     */
+    /** @brief BLAKE2b-256 of the key as sixteen colon-separated groups of four hex digits, like "a1b2:c3d4:...". */
     inline QString identityFingerprint(const QByteArray& identityPubKey) {
         unsigned char hash[32];
         crypto_generichash(hash, sizeof(hash),

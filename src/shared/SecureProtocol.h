@@ -1,7 +1,6 @@
 /**
  * @file SecureProtocol.h
  * @brief Wire protocol shared by client and server: magic values, signed transcripts, frames.
- *
  * Byte-identical in both repositories (src/shared/SHA256SUMS). Frame shapes and rules: docs/PROTOCOL.md.
  */
 
@@ -484,7 +483,7 @@
 #define MAGIC_PLEXUS_LINK_ACK             0x101C0012  // either way | upTo
 #define MAGIC_PLEXUS_LINK_PING            0x001C0013  // either way | nonce
 #define MAGIC_PLEXUS_LINK_PONG            0x101C0013  // either way | nonce
-#define MAGIC_PLEXUS_LINK_LIVE            0x001C0014  // either way | callId, op, ..., never queued, dropped with
+#define MAGIC_PLEXUS_LINK_LIVE            0x001C0014  // either way | callId or hub, op, ...; never queued, dropped with the connection
 
 // --- Plexus Hub (0x1D) -------------------------------------------------------
 #define MAGIC_HUB_LIST                    0x001D0001  // client -> server | empty: hubs this server takes part in or hosts, as this member sees them
@@ -732,15 +731,10 @@ namespace synapsys::network {
     /** @brief Version of the handshake and framing both sides implement. */
     constexpr quint8 kProtocolVersion = 71;
 
-    /**
-     * @brief Largest body a frame may declare: a size near the top of 32 bits is an attack on the parser, not a frame.
-     */
+    /** @brief Largest body a frame may declare: a size near the top of 32 bits is an attack on the parser, not a frame. */
     constexpr quint32 kMaxFrameBody = 16u * 1024u * 1024u;
 
-    /**
-     * @brief Appends field with a 32-bit big-endian length in front, so two fields cannot be split differently and
-     * still match.
-     */
+    /** @brief Appends field behind its 32-bit big-endian length, so two fields cannot be split differently and still match. */
     inline void appendFramed(QByteArray& out, const QByteArray& field) {
         quint32 length = qToBigEndian(static_cast<quint32>(field.size()));
         out.append(reinterpret_cast<const char*>(&length), sizeof(length));
@@ -767,9 +761,7 @@ namespace synapsys::network {
         return out;
     }
 
-    /**
-     * @brief "SynapSYS-dm-identity-v1", then framed: userId, X25519 key, Ed25519 key, timestamp. The server signs it.
-     */
+    /** @brief "SynapSYS-dm-identity-v1", then framed: userId, X25519 key, Ed25519 key, timestamp. The server signs it. */
     inline QByteArray dmIdentityTranscript(const QByteArray& userId,
                                            const QByteArray& dhPublicKey,
                                            const QByteArray& signPublicKey,
@@ -823,10 +815,7 @@ namespace synapsys::network {
         return out;
     }
 
-    /**
-     * @brief "SynapSYS-dm-signed-prekey-v2", then framed: server key, userId, deviceId, keyId, prekey. The identity key
-     * signs it.
-     */
+    /** @brief "SynapSYS-dm-signed-prekey-v2", then framed: server key, userId, deviceId, keyId, prekey; the identity key signs it. */
     inline QByteArray signedPrekeyMessage(const QByteArray& serverIdentityKey,
                                           const QByteArray& userId,
                                           const QByteArray& deviceId,
@@ -911,9 +900,7 @@ namespace synapsys::network {
         return out;
     }
 
-    /**
-     * @brief "SynapSYS/plexus/hub/callkey/v1", then framed: host key, hub, channel, callId, key index, sealed key hash.
-     */
+    /** @brief "SynapSYS/plexus/hub/callkey/v1", then framed: host key, hub, channel, callId, key index, sealed key hash. */
     inline QByteArray hubCallKeyMessage(const QByteArray& hostKey, const QByteArray& hubId, const QByteArray& channelId,
                                         const QByteArray& callId, quint32 keyIndex, const QByteArray& sealedKeyHash) {
         QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/callkey/v1");
@@ -961,9 +948,7 @@ namespace synapsys::network {
         return out;
     }
 
-    /**
-     * @brief "SynapSYS-dm-device-list-v1", then framed: userId, version, count, device ids, list signature, timestamp.
-     */
+    /** @brief "SynapSYS-dm-device-list-v1", then framed: userId, version, count, device ids, list signature, timestamp. */
     inline QByteArray deviceListTranscript(const QByteArray& userId,
                                            quint32 version,
                                            const QList<QByteArray>& deviceIds,
@@ -1003,9 +988,7 @@ namespace synapsys::network {
         inline QByteArray associatedData() { return QByteArray("SynapSYS-frame-v3", 18); }   // with its terminating zero
     }
 
-    /**
-     * @brief One frame's header. Only bodySize and the nonce travel in clear. Magic and status are known once opened.
-     */
+    /** @brief One frame's header. Only bodySize and the nonce travel in clear; magic and status are known once opened. */
     struct RequestHeader {
         quint32 magic;                  ///< Request type (login, chat, register...); known once opened
         quint8  status;                 ///< Status code for request or response; known once opened
@@ -1037,8 +1020,7 @@ namespace synapsys::network {
 
         /**
          * @brief Parses one frame at offset without changing buffer, so one read drains several frames with a single
-         * remove(). bytesConsumed is -1 when the header declares more than kMaxFrameBody: the caller must drop the
-         * connection.
+         * remove(). bytesConsumed is -1 above kMaxFrameBody: the caller must drop the connection.
          */
         static bool deserializeAt(const QByteArray& buffer, int offset, SecureRequest& req, int& bytesConsumed) {
             bytesConsumed = 0;
@@ -1050,8 +1032,7 @@ namespace synapsys::network {
             const uchar* data = reinterpret_cast<const uchar*>(buffer.constData()) + offset;
             const quint32 bodySize = qFromBigEndian<quint32>(data);
 
-            // Checked in 64 bits, before the cast: a body size in the top half
-            // of the range would otherwise go negative and pass the check below.
+            // Checked before any cast: a body size in the top half of the range would go negative and pass below.
             if (bodySize > kMaxFrameBody) {
                 bytesConsumed = -1;
                 return false;

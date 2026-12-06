@@ -3,12 +3,9 @@
  * @brief One thing done to the server, by whom and to what, for the audit log.
  * @author SashexSRB
  *
- * An entry names people by user id only. Usernames are sealed at rest and an
- * entry is not, so a name is looked up when the log is read, never written
- * into it; an account that is gone simply has no name any more. Nothing
- * secret goes in: no invite codes, no passwords, no addresses, no message
- * text. Channel and role names do, as they were at the time, since the
- * thing named may be gone by the time anyone reads about it.
+ * People are named by user id only: usernames are sealed at rest and entries are not, so names are looked up
+ * on read. Nothing secret goes in (invite codes, passwords, addresses, message text); channel and role names
+ * do, as they were then, since the thing may be gone by the time anyone reads about it.
  */
 
 #pragma once
@@ -35,11 +32,8 @@ namespace synapsys::model {
 
     /**
      * @brief The actor of what the server console does.
-     *
-     * No account has this id: user ids are snowflakes, far larger. Kept apart
-     * from 0, which an entry's actor becomes when the account is forgotten,
-     * and from 1, which is User::kDeletedUserId on kept messages, so neither
-     * ever reads as the console.
+     * No account has it (user ids are snowflakes). Apart from 0 (a forgotten actor) and 1
+     * (User::kDeletedUserId on kept messages), so neither ever reads as the console.
      */
     inline constexpr uint64_t kAuditConsole = 2;
 
@@ -93,7 +87,7 @@ namespace synapsys::model {
     /* Channels, categories and threads */ \
     X(CategoryCreate, "category.create") X(CategoryRename, "category.rename") X(CategoryDelete, "category.delete") \
     X(ChannelCreate, "channel.create") X(ChannelRename, "channel.rename") X(ChannelDelete, "channel.delete") \
-    /* Written by servers that had a default channel; kept so their entries still read and filter. */ \
+    /* Only in stored entries; kept so they still read and filter. */ \
     X(ChannelDefault, "channel.default") \
     X(ChannelMove, "channel.move") X(ChannelReorder, "channel.reorder") X(ChannelRules, "channel.rules") \
     X(ChannelForum, "channel.forum") X(ChannelList, "channel.list") \
@@ -224,11 +218,7 @@ namespace synapsys::model {
         return out;
     }
 
-    /**
-     * @brief The actions in one group.
-     * @param group One of auditGroups().
-     * @return Its actions; empty for a group that does not exist.
-     */
+    /** @brief The actions in @p group, one of auditGroups(); empty for an unknown group. */
     inline QStringList auditActionsIn(const QString& group) {
         static const QHash<QString, QStringList> prefixes = {
             { QStringLiteral("members"),  { QStringLiteral("member."), QStringLiteral("device."), QStringLiteral("codes."),

@@ -3,21 +3,9 @@
  * @brief A server's own emoji and stickers, and what a message may be reacted with.
  * @author SashexSRB
  *
- * Emoji and stickers are pictures a server keeps for everyone on it:
- * uploaded by those who may manage them, used by anybody. A picture is
- * fetched like an avatar, by the SHA-256 of its stored text, and kept by the
- * client under that name.
- *
- * A message names one by id, with its name beside it for when it is gone:
- * <emoji:id:name> anywhere in the text, <sticker:id:name> as the whole of it.
- * The name is only what is shown in its place; the id is what counts, so a
- * rename shows in every message at once.
- *
- * A reaction is an emoji: one written as text, checked to be made of the
- * characters emoji are made of and nothing else, or one of the server's,
- * as "c:" and its id.
- *
- * Kept byte-identical between the server and the client.
+ * A picture is fetched like an avatar, by the SHA-256 of its stored text. Text carries <emoji:id:name> anywhere,
+ * <sticker:id:name> as the whole message; the id counts (a rename shows at once), the name stands in once it is gone.
+ * A reaction is emoji text or "c:" and a server emoji's id. Kept byte-identical between the server and the client.
  */
 
 #pragma once
@@ -37,13 +25,11 @@ namespace synapsys::model::expressions {
         Sticker = 1, ///< A message of its own.
     };
 
-    /** @brief The largest an emoji may be, either way, in pixels. */
+    /** @brief Largest edge in pixels: an emoji's, then a sticker's. */
     inline constexpr int kEmojiEdge = 128;
-    /** @brief The largest a sticker may be, either way, in pixels. */
     inline constexpr int kStickerEdge = 320;
-    /** @brief The most an emoji's picture may take, as stored. */
+    /** @brief Most a picture may take as stored: an emoji's, then a sticker's. */
     inline constexpr qint64 kMaxEmojiBytes = 256 * 1024;
-    /** @brief The most a sticker's picture may take, as stored. */
     inline constexpr qint64 kMaxStickerBytes = 512 * 1024;
 
     /** @brief The settings that say how many of each a server may keep. */
@@ -143,15 +129,9 @@ namespace synapsys::model::expressions {
 
     /**
      * @brief Whether @p key is an emoji written as text.
-     *
-     * Made of the code points emoji are: the pictographic blocks, the
-     * symbols and arrows that have emoji forms, skin tones, flags and tags,
-     * joined by zero-width joiners and variation selectors. Digits, # and *
-     * only as keycaps. Nothing that is a letter, a space or a control.
-     *
-     * Tag characters only where a flag of a region takes them: straight
-     * after the black flag, lower-case letters and digits, ended by the
-     * cancel tag. Anywhere else they are invisible text riding along.
+     * Only emoji code points, joiners and variation selectors; digits, # and * only as keycaps; no letter, space
+     * or control. Tags only as a region flag's: after the black flag, lower-case letters and digits, ended by
+     * the cancel tag. Anywhere else they are invisible text riding along.
      */
     inline bool isEmojiReaction(const QString& key) {
         if (key.isEmpty() || key.size() > 64) return false;

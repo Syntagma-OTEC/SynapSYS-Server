@@ -3,18 +3,9 @@
  * @brief Calendar channels: their events, when each happens, and who is going.
  * @author SashexSRB
  *
- * An event's title and its words (description, place, the questions it asks
- * whoever answers it) are sealed under the channel's key, like any message's.
- * When it happens is not: the server lists a month by it. Times are instants
- * in UTC milliseconds; an event that repeats does so in the time zone it was
- * made in, so a weekly 19:00 stays 19:00 there across a change of clocks.
- * Who is going is kept per occurrence: a monthly game night is answered for
- * each night, not once for all of them.
- *
- * The shape of an event's questions is a form's (model/Card.h): clear, so
- * the server can check answers; their words are sealed with the event's.
- *
- * Kept byte-identical between the server and the client.
+ * Words (title, description, place, question labels) are sealed under the channel's key; times and the
+ * questions' shape (model/Card.h) stay clear so the server can list a month and check answers.
+ * Times are UTC ms, repeats step in the zone the event was made in, answers are kept per occurrence.
  */
 
 #pragma once
@@ -191,18 +182,9 @@ namespace synapsys::model::events {
 
     /**
      * @brief When an event happens within a stretch of time.
-     *
-     * A repeating one is stepped in the time zone it was made in, a day,
-     * a week, two weeks or a month at a time from its first; a month without
-     * its first's day (a 31st) has none, as a calendar file's rule has it.
-     * It starts from the step nearest the stretch, so an event years old
-     * costs no more than a new one.
-     *
-     * @param e The event.
-     * @param fromMs The stretch's start.
-     * @param toMs Its end, not included.
-     * @param limit Most to return.
-     * @return The start of each occurrence that overlaps the stretch, in order.
+     * Repeats step in the event's zone from its first; a month without that day (a 31st) has none.
+     * Stepping starts nearest the stretch, so an old event costs no more than a new one.
+     * @p toMs: not included. @return The start of each occurrence that overlaps the stretch, in order.
      */
     inline QVector<qint64> occurrences(const EventInfo& e, qint64 fromMs, qint64 toMs, int limit = kMaxOccurrences) {
         QVector<qint64> out;

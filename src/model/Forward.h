@@ -3,30 +3,12 @@
  * @brief A forwarded message: the header saying where it came from, and what makes it a true copy.
  * @author SashexSRB
  *
- * A forward is a message of its own, by whoever forwarded it, whose text is a
- * copy of another message. The copy starts with a header where a reply's
- * would be:
- *
- *     <fwd:c:channelId:messageId:authorId:sentMs:name>   from a channel or a thread
- *     <fwd:d:sentMs:name>                                from a direct message
- *
- * then the source's images, files, videos and link preview, each under a new
- * id and key (the forwarder's client seals them again and uploads them under
- * the usual limits), then the source's words exactly as they were. A reply's
- * header is left behind: what it pointed at is somewhere else. The name is the
- * author's as the forwarder saw it, for when the reader cannot look them up.
- *
- * In a channel the server checks a forward before it keeps it: the forwarder
- * can see the source, and the copy is the source, word for word and file for
- * file (isCopyOf()). It then stamps the message with where it came from
- * (stamp()), which is what readers trust; a header in a message without a
- * stamp is drawn as nothing. A forward of a forward keeps the first header.
- * A direct message's source cannot be checked by anyone but the two people
- * in it, so one is only ever said to come "from a direct message", unlinked.
- *
- * A forward pings nobody: the mentions in a copy were someone else's.
- *
- * Kept byte-identical between the server and the client.
+ * A copy starts where a reply header would, with <fwd:c:channelId:messageId:authorId:sentMs:name> (channel or thread) or
+ * <fwd:d:sentMs:name> (direct message), then the source's files under new ids and keys (resealed and uploaded by the
+ * forwarder's client under the usual limits), then its words exactly. In a channel the server checks that the forwarder
+ * can see the source and that isCopyOf() holds, then stamps it; readers trust only the stamp and draw an unstamped header
+ * as nothing. A direct message source cannot be checked, so it stays unlinked. A forward of a forward keeps the first
+ * header. A forward pings nobody: the mentions were someone else's. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -64,7 +46,7 @@ namespace synapsys::model::forward {
         quint64 messageId = 0;   ///< The source message; 0 for a direct message.
         quint64 authorId = 0;    ///< Who wrote it; 0 for a direct message.
         qint64  sentMs = 0;      ///< When it was sent.
-        QString name;            ///< Its author's name, as the forwarder saw it.
+        QString name;            ///< Its author's name as the forwarder saw it, for readers who cannot look them up.
 
         bool operator==(const Header& o) const {
             return dm == o.dm && channelId == o.channelId && messageId == o.messageId && authorId == o.authorId
@@ -84,12 +66,7 @@ namespace synapsys::model::forward {
         }
     }
 
-    /**
-     * @brief The header a content starts with.
-     * @param content The text, markup and all.
-     * @param length Set to the header's length in characters; 0 when there is none.
-     * @return It, or nothing when the content does not start with one.
-     */
+    /** @brief The forward header @p content starts with, or nothing; @p length gets its length in characters, 0 for none. */
     inline std::optional<Header> header(const QString& content, int* length = nullptr) {
         if (length) *length = 0;
 
@@ -120,17 +97,14 @@ namespace synapsys::model::forward {
              + when + QLatin1Char(':') + encodedName(h.name) + QLatin1Char('>');
     }
 
-    /**
-     * @brief The server's stamp on a forward it checked, as the message carries it.
-     * @param h Where it came from; its name is not part of the stamp.
-     */
+    /** @brief The server's stamp on a forward it checked, as the message carries it; the name is not part of it. */
     inline QJsonObject stamp(const Header& h) {
         if (h.dm) return QJsonObject{ {"dm", true} };
         return QJsonObject{ {"channelId", QString::number(h.channelId)}, {"messageId", QString::number(h.messageId)},
                             {"authorId", QString::number(h.authorId)}, {"sentMs", QString::number(h.sentMs)} };
     }
 
-    /** @brief A stamp read back. @return It, or nothing for a message that is not a forward, or a stamp that does not parse. */
+    /** @brief A stamp read back; nothing for a message that is not a forward, or a stamp that does not parse. */
     inline std::optional<Header> fromStamp(const QJsonValue& v) {
         if (!v.isObject()) return std::nullopt;
 
@@ -166,7 +140,7 @@ namespace synapsys::model::forward {
         QString body;                ///< The words.
     };
 
-    /** @return @p content taken apart. */
+    /** @brief @p content taken apart. */
     inline Parts parts(const QString& content) {
         using namespace search::detail;
         Parts out;
@@ -216,13 +190,8 @@ namespace synapsys::model::forward {
 
     /**
      * @brief Whether @p copy is a forward of @p source: its header, then the same files under new ids, then the same words.
-     *
-     * What the header says is checked by the caller against the source; here only
-     * that a forward of a forward keeps the header it had.
-     *
-     * @param copy The forward's text, opened.
-     * @param source The source's text, opened.
-     * @param ids Set to the copy's files' ids, images first, as the message must name them.
+     * The caller checks what the header says against the source; here only that a forward of a forward keeps its header.
+     * Both texts are opened. @p ids gets the copy's file ids, images first, as the message must name them.
      */
     inline bool isCopyOf(const QString& copy, const QString& source, QStringList* ids = nullptr) {
         const Parts c = parts(copy);
@@ -282,14 +251,9 @@ namespace synapsys::model::forward {
 
     /**
      * @brief A copy of @p source as a forward, with its files renamed.
-     *
-     * The words are kept exactly; a reply's header is left behind; a forward's
-     * header stays, so a forward of a forward still says where it first came from.
-     *
-     * @param source The source's text, opened.
-     * @param h The header to give it, unless the source has one.
-     * @param renamed For each of the source's files and images, its new id and its new key's text.
-     * @return The copy; empty when a file has no new name.
+     * Words kept exactly; a reply's header is left behind, since it points elsewhere; a forward's header stays so a forward of
+     * a forward says where it first came from, else @p h. @p renamed: each source file's new id and new key text.
+     * Empty when a file has no new name.
      */
     inline QString copyOf(const QString& source, const Header& h, const QHash<QString, QPair<QString, QString>>& renamed) {
         const Parts s = parts(source);

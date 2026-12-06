@@ -3,23 +3,11 @@
  * @brief Forum channels: their posts, tags, solutions and guidelines.
  * @author SashexSRB
  *
- * A forum post is a message of kind "forum" at the top of a forum channel.
- * Its words are a title and a body, sealed like an announcement's
- * (model/Post.h); its replies are the thread it starts with. The server keeps
- * beside it what the forum's list sorts and filters by: its tags, the reply
- * that solved it, how many replies it has and when it last had one, and
- * whether it is pinned, locked or closed as a duplicate. That reaches
- * clients as the message's state, the way a card's does.
- *
- * A forum may be in question and answer mode: its replies are answers,
- * voted up by readers, the accepted one (the solution) first. Whether it is
- * is the server's to know, for it counts the votes; so it is kept beside the
- * sealed settings, not in them.
- *
- * A forum's guidelines and the names of its tags are sealed under its key;
- * the server knows its tags only by their ids, which are what posts carry.
- *
- * Kept byte-identical between the server and the client.
+ * A forum post is a message of kind "forum" at the top of a forum channel, sealed like an announcement (model/Post.h); its
+ * replies are the thread it starts. The server keeps beside it what the list sorts and filters by, sent as the message's
+ * state like a card's. In question and answer mode replies are answers voted up by readers, the accepted one first; the
+ * server counts the votes, so the mode is kept beside the sealed settings, not in them. Guidelines and tag names are sealed;
+ * the server knows tags only by the ids posts carry. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -79,14 +67,14 @@ namespace synapsys::model::forum {
         return QStringLiteral("activity");
     }
 
-    /** @return The order @p key names; latest activity for anything else. */
+    /** @brief The order @p key names; latest activity for anything else. */
     inline Sort sortFromKey(const QString& key) {
         if (key == QLatin1String("newest"))     return Sort::Newest;
         if (key == QLatin1String("unanswered")) return Sort::Unanswered;
         return Sort::Activity;
     }
 
-    /** @return Whether @p id is a tag's id: lower-case letters and digits, short. */
+    /** @brief Whether @p id is a tag's id: lower-case letters and digits, short. */
     inline bool isTagId(const QString& id) {
         if (id.isEmpty() || id.size() > kMaxTagIdChars) return false;
         for (const QChar c : id)
@@ -95,10 +83,7 @@ namespace synapsys::model::forum {
         return true;
     }
 
-    /**
-     * @return The tag ids in @p value, if it is a list of distinct ones, at most @p max;
-     *         nothing for anything else.
-     */
+    /** @brief The tag ids in @p value if it is a list of at most @p max distinct ones; nothing for anything else. */
     inline std::optional<QStringList> tagIdsFrom(const QJsonValue& value, int max) {
         if (!value.isArray()) return std::nullopt;
         const QJsonArray list = value.toArray();
@@ -146,7 +131,7 @@ namespace synapsys::model::forum {
             return s;
         }
 
-        /** @return The name of the tag with @p id; empty for one the forum does not have. */
+        /** @brief The name of the tag with @p id; empty for one the forum does not have. */
         QString nameOf(const QString& id) const {
             for (const Tag& t : tags)
                 if (t.id == id) return t.name;

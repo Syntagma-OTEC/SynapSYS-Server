@@ -3,20 +3,9 @@
  * @brief List channels: items in columns, with labels, assignees, due dates, votes, checklists and comments.
  * @author SashexSRB
  *
- * A list channel holds items, each in one of the list's columns and in an
- * order within it. An item's title is sealed under the channel's key, and
- * apart from it its description and its checklist's words, which only an
- * opened item needs. What the board sorts and counts by stays readable to the
- * server: the column, the label's id, who it is assigned to, when it is due,
- * which checklist entries are done, and who voted for it.
- *
- * The columns and labels are the list's own, set by whoever manages its
- * channels; their names and colours are sealed, and the server knows them by
- * id. A list never set up has the four columns every list starts with.
- *
- * An item's comments are a thread of the list's, made with the first one.
- *
- * Kept byte-identical between the server and the client.
+ * Titles, and apart from them descriptions and checklist words, are sealed under the channel's key, as are column and
+ * label names and colours; what the board sorts and counts by (column, label id, assignee, due, done flags, votes)
+ * stays clear. Comments are a thread made with the first one. Kept byte-identical between the server and the client.
  */
 
 #pragma once
@@ -58,10 +47,7 @@ namespace synapsys::model::lists {
     enum Repeat { NoRepeat = 0, Daily = 1, Weekly = 2, Fortnightly = 3, Monthly = 4, Yearly = 5 };
     inline constexpr int kRepeats = 6;
 
-    /**
-     * @return When the next copy of an item due on @p due is due: one step on, then as many more as it takes to
-     *         be after @p today, so one done late does not come back overdue. Empty for no due date or no repeat.
-     */
+    /** @return The next copy's due date: one step on, then past @p today so a late one is not overdue; empty for no due or repeat. */
     inline QString nextDue(const QString& due, int repeat, const QDate& today) {
         QDate d = QDate::fromString(due, Qt::ISODate);
         if (!d.isValid() || repeat <= NoRepeat || repeat >= kRepeats) return {};
@@ -86,12 +72,9 @@ namespace synapsys::model::lists {
     inline constexpr int kMaxTemplateChars = 16 * 1024;
 
     /**
-     * @return A template's content, checked and written again compactly: a name, 1 to kMaxColumns columns and up
-     *         to kMaxLabels labels (each a name and a colour), and up to kMaxTemplateItems sample items (a title,
-     *         the column and label they are in by place, and a checklist). Nothing for anything else.
-     *
-     * Templates belong to the whole server, not to a list: the server reads them, so they are kept apart from
-     * any list's sealed words.
+     * @return A template checked and rewritten compactly, or nothing: a name, 1 to kMaxColumns columns, up to kMaxLabels
+     *         labels (name, colour), up to kMaxTemplateItems sample items (title, column and label by place, checklist).
+     * Templates are the server's, not a list's: the server reads them, so they stay apart from sealed list words.
      */
     inline std::optional<QJsonObject> templateFrom(const QJsonObject& o) {
         auto entries = [](const QJsonValue& v, int min, int max) -> std::optional<QJsonArray> {
@@ -237,10 +220,7 @@ namespace synapsys::model::lists {
         }
     };
 
-    /**
-     * @brief An item's words apart from its title, as they are sealed: its description, its checklist, and for one
-     *        made from a message, which message, to go back to.
-     */
+    /** @brief An item's sealed words apart from its title: description, checklist, and the message it was made from. */
     struct ItemText {
         QString body;
         QStringList checklist;
@@ -347,9 +327,8 @@ namespace synapsys::model::lists {
         quint64 by = 0;
         QString kind;     ///< created, moved, assigned, due, label, checked, unchecked, edited, repeat, repeated.
         QString from;     ///< For moved: the column it left.
-        QString to;       ///< For moved: the column; assigned: the user, "0" for nobody; due: the date;
-                          ///< label: its id; checked/unchecked: the entry's place; repeat: how, "0" for no
-                          ///< longer; repeated: the next copy's due date.
+        QString to;       ///< moved: the column; assigned: the user, "0" for nobody; due: the date; label: its id;
+                          ///< checked/unchecked: the entry's place; repeat: how, "0" for none; repeated: the next due date.
 
         QJsonObject toJson() const {
             QJsonObject o{ {"at", QString::number(atMs)}, {"by", QString::number(by)}, {"kind", kind} };

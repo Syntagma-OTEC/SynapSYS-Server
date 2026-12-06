@@ -3,20 +3,10 @@
  * @brief Media channels: their items, and how one is kept in a message.
  * @author SashexSRB
  *
- * An item is a message of kind "media" in a media channel, posted by whoever
- * may create posts there. What it is, a picture, a video, a sound or a link,
- * is the message's target: the one thing about it the server knows, so the gallery
- * can be filtered without anything being opened. Its content, sealed under
- * the channel's key like any message's, is a title and a body of message
- * markup: the picture's token; the video's and its poster's; the sound's and
- * its cover's; or the link's preview, and the picture that preview shows. Its
- * comments are a thread started from it.
- *
- * An album is a named list of a channel's items, in an order its maker
- * chooses; an item may be in several. Its name is sealed like an item's
- * title; what it holds, by id, is the server's to keep.
- *
- * Kept byte-identical between the server and the client.
+ * An item is a message of kind "media" whose target says what it is: the one thing the server knows of it, so the gallery
+ * filters without opening anything. Its title and body are sealed under the channel's key; its comments are a thread
+ * started from it. An album's name is sealed like a title; which items it holds, by id and in its maker's order, is the
+ * server's to keep. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -59,7 +49,7 @@ namespace synapsys::model::media {
         Link
     };
 
-    /** @return How a kind is written: the message's target, and the gallery's filter. */
+    /** @brief How a kind is written: the message's target, and the gallery's filter. */
     inline QString kindKey(Kind kind) {
         switch (kind) {
             case Kind::Video: return QStringLiteral("video");
@@ -70,7 +60,7 @@ namespace synapsys::model::media {
         return QStringLiteral("picture");
     }
 
-    /** @return The kind written as @p key; nothing for anything else. */
+    /** @brief The kind written as @p key; nothing for anything else. */
     inline std::optional<Kind> kindFromKey(const QString& key) {
         if (key == QLatin1String("picture")) return Kind::Picture;
         if (key == QLatin1String("video"))   return Kind::Video;
@@ -79,12 +69,7 @@ namespace synapsys::model::media {
         return std::nullopt;
     }
 
-    /**
-     * @return How many files an item of @p kind may carry, at least and at most:
-     *         a picture is one; a video is itself and its poster, if it has one;
-     *         a sound is itself and its cover, if it has one; a link carries
-     *         the picture of its preview, if that has one.
-     */
+    /** @brief How many files an item of @p kind carries, at least and at most: a picture one; a video or sound itself and an optional poster or cover; a link its preview's picture, if any. */
     inline std::pair<int, int> fileCount(Kind kind) {
         switch (kind) {
             case Kind::Video:

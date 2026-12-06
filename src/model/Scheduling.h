@@ -3,17 +3,10 @@
  * @brief Availability polls: the half hours a poll asks about, who is free in which, and the best times.
  * @author SashexSRB
  *
- * Shared byte-for-byte between server and client.
- *
- * A poll asks about a few days, between two times of day, in the time zone of
- * whoever asked. The server works out the half hours once, when the poll is
- * made, and keeps them as runs of consecutive half hours; both sides then
- * number them the same way whatever their time zone data says. An answer is a
- * bitmap over those numbers: a bit set for each half hour its member is free.
- *
- * Its title is sealed under the channel's key; the half hours and who is free
- * in them are not, so the server can check them, count them and say who has
- * not answered.
+ * The server works out a poll's half hours once, when it is made, and keeps them as runs, so both sides number them alike
+ * whatever their time zone data says. An answer is a bitmap over those numbers, one bit per free half hour. The title is
+ * sealed under the channel's key; slots and answers are not, so the server can check and count them and say who has not
+ * answered. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -70,14 +63,14 @@ namespace synapsys::model::scheduling {
         int    count = 0;
     };
 
-    /** @return How many slots @p runs hold. */
+    /** @brief How many slots @p runs hold. */
     inline int slotCount(const QVector<Run>& runs) {
         int n = 0;
         for (const Run& r : runs) n += r.count;
         return n;
     }
 
-    /** @return When slot @p index starts; 0 for none. */
+    /** @brief When slot @p index starts; 0 for none. */
     inline qint64 slotStart(const QVector<Run>& runs, int index) {
         for (const Run& r : runs) {
             if (index < r.count) return r.startMs + qint64(index) * kSlotMs;
@@ -88,10 +81,7 @@ namespace synapsys::model::scheduling {
 
     /**
      * @brief The slots of @p days days from @p firstDay, between two times of day, in @p zone.
-     *
-     * Each half hour from @p fromMinute up to @p toMinute on each day, as an
-     * instant. A time a clock change skips is where the clock lands, and one
-     * already counted is not counted twice, so the slots only ever go forward.
+     * A time a clock change skips counts where the clock lands, and one already counted is not counted twice, so slots only go forward.
      */
     inline QVector<Run> runsFor(const QDate& firstDay, int days, int fromMinute, int toMinute, const QTimeZone& zone) {
         QVector<Run> runs;
@@ -122,7 +112,7 @@ namespace synapsys::model::scheduling {
         return out;
     }
 
-    /** @return The runs in @p a; empty when they are not runs: out of order, overlapping, or too many slots. */
+    /** @brief The runs in @p a; empty when they are not runs: out of order, overlapping, or too many slots. */
     inline QVector<Run> runsFromJson(const QJsonArray& a) {
         // Before the year 2200: a start near the end of qint64 would wrap the end it is added to.
         static constexpr qint64 kLatestStartMs = 7258118400000ll;
@@ -133,8 +123,7 @@ namespace synapsys::model::scheduling {
         for (const QJsonValue& v : a) {
             const QJsonObject o = v.toObject();
             const Run r{ o["start"].toInteger(), o["slots"].toInt() };
-            // Each run within the cap on its own, the total kept wide: a run
-            // of two billion slots must not wrap the sum back under it.
+            // Each run capped on its own and the total kept wide, so a run of billions of slots cannot wrap the sum.
             if (r.startMs <= 0 || r.startMs > kLatestStartMs || r.count < 1 || r.count > kMaxSlots || r.startMs < end) return {};
             total += r.count;
             if (total > kMaxSlots) return {};
@@ -146,10 +135,10 @@ namespace synapsys::model::scheduling {
 
     // --- Answers ------------------------------------------------------------------------
 
-    /** @return The bytes a bitmap over @p total slots takes. */
+    /** @brief The bytes a bitmap over @p total slots takes. */
     inline int bitmapBytes(int total) { return (total + 7) / 8; }
 
-    /** @return Whether slot @p index is set in @p bitmap: bit i % 8 of byte i / 8. */
+    /** @brief Whether slot @p index is set in @p bitmap: bit i % 8 of byte i / 8. */
     inline bool isSet(const QByteArray& bitmap, int index) {
         if (index < 0 || index / 8 >= bitmap.size()) return false;
         return (static_cast<unsigned char>(bitmap[index / 8]) >> (index % 8)) & 1;
@@ -163,10 +152,7 @@ namespace synapsys::model::scheduling {
         bitmap[index / 8] = static_cast<char>(byte);
     }
 
-    /**
-     * @return The bitmap @p base64 holds for a poll of @p total slots; @p ok false when it is not one:
-     *         not base64, the wrong length, or a bit set past the last slot.
-     */
+    /** @brief The bitmap @p base64 holds for @p total slots; @p ok false if not base64, the wrong length, or a bit set past the last slot. */
     inline QByteArray bitmapFrom(const QString& base64, int total, bool* ok) {
         *ok = false;
         if (base64.size() > kMaxFreeChars) return {};
@@ -204,15 +190,8 @@ namespace synapsys::model::scheduling {
 
     /**
      * @brief The best stretches to meet, given how many are free in each slot.
-     *
-     * Every stretch where at least so many are free all through it, within
-     * consecutive slots, is a candidate: most free first, then longest, then
-     * soonest. An hour at least where one is possible. The best are picked
-     * so that none overlap.
-     *
-     * @param runs The poll's slots.
-     * @param counts How many are free in each slot.
-     * @param shown How many to pick.
+     * Candidates are stretches within one run where at least so many are free throughout, ranked most free, longest, soonest;
+     * at least an hour where one is possible. Up to @p shown are picked, none overlapping.
      */
     inline QVector<Best> bestTimes(const QVector<Run>& runs, const QVector<int>& counts, int shown = kBestShown) {
         QVector<Best> candidates;
@@ -287,7 +266,7 @@ namespace synapsys::model::scheduling {
         qint64  createdAtMs = 0;
         qint64  remindedAtMs = 0;   ///< When "Remind them" was last used; 0 for never.
 
-        /** @return Whether it takes answers at @p nowMs. */
+        /** @brief Whether it takes answers at @p nowMs. */
         bool open(qint64 nowMs) const { return !closed && (closesAtMs == 0 || nowMs < closesAtMs); }
 
         QJsonObject toJson() const {

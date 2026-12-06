@@ -1,11 +1,7 @@
 /**
  * @file DeviceState.h
- * @brief What a connection is to its account's device list, once it has named its device.
+ * @brief A connection's standing once it has named its device (MAGIC_DEVICE_HELLO); its direct-message rights follow from it.
  * @author SashexSRB
- *
- * A connection logs in as an account, then names the device it runs on
- * (MAGIC_DEVICE_HELLO). What it may do with direct messages from then on
- * depends on whether that device is one the account's signed list holds.
  */
 
 #pragma once

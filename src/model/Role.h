@@ -3,43 +3,8 @@
  * @brief Roles, permissions, and how they combine into what a user may do.
  * @author SashexSRB
  *
- * The single source of truth for "who can do what". The server includes it
- * to enforce and the client to decide what to offer, so the two cannot drift
- * apart. Everything here is pure: it takes the roles a user holds and the
- * overwrites a channel carries, and answers. Loading and storing them is the
- * server's business, and the client gets them over the wire.
- *
- * How it works:
- *
- *  - Every role carries a set of permissions and a position. A user's
- *    server-wide permissions are the union of their roles' permissions and
- *    the @everyone role's, which every user holds.
- *  - A category may overwrite the channel-scoped permissions per role or
- *    per member: allow some, deny some. Its channels are synced with it and
- *    follow its overwrites, or hold a set of their own instead: a channel
- *    that is changed takes a copy of its category's set first. One set
- *    applies to a channel, never two on top of each other.
- *  - Within the set: @everyone's deny, then its allow, then every held
- *    role's deny, then every held role's allow, then the member's own deny
- *    and allow. An allow on one held role beats a deny on another, whatever
- *    their order; the member's own entry beats both.
- *  - Administrator grants everything and is not subject to overwrites.
- *  - The owner holds everything, outranks every role, and can be neither
- *    targeted nor assigned: there is exactly one, made when the server first
- *    runs.
- *  - Hierarchy: a user acts on another only from a strictly higher top role;
- *    a user manages, assigns and reorders only roles below their own top;
- *    and grants only permissions they hold themselves, unless they are an
- *    administrator.
- *  - A divider is a row among the roles that only names the ones below it,
- *    down to the next divider, on member cards. It holds no permissions,
- *    no colour and no place in the member list, and nobody holds it.
- *  - A self-assignable role is one members pick for themselves in a Roles
- *    channel. It allows only everyday things (kEverydayPermissions), on
- *    itself and in every overwrite, and gives no rank: who holds it is
- *    neither above nor below anyone for having picked it.
- *
- * Kept byte-identical between the server and the client.
+ * The one source of "who can do what": the server enforces it, the client offers from it. Kept byte-identical on both sides.
+ * One overwrite set applies to a channel: its category's while synced, else its own, copied from the category on first change.
  */
 
 #pragma once
@@ -54,12 +19,7 @@
 
 namespace synapsys::model {
 
-    /**
-     * @brief One thing a role may allow. Combined as a bitmask in a quint64.
-     *
-     * The low bits are server-wide; the bits from 16 up are channel-scoped
-     * and are the only ones an overwrite may touch.
-     */
+    /** @brief One permission bit. Bits below 16 are server-wide; bits 16 up are channel-scoped, the only ones an overwrite may touch. */
     enum Permission : quint64 {
         Administrator     = 1ull << 0,   ///< Everything, everywhere, overwrites aside.
         ManageRoles       = 1ull << 1,   ///< Create, edit, delete, reorder and assign roles below one's own.
@@ -77,16 +37,14 @@ namespace synapsys::model {
 
         ViewChannel       = 1ull << 16,  ///< See the channel, its history and its messages.
         SendMessages      = 1ull << 17,  ///< Write in it.
-        AttachFiles       = 1ull << 18,  ///< Send images in it.
+        AttachFiles       = 1ull << 18,  ///< Send pictures, videos and files in it.
         MentionEveryone   = 1ull << 19,  ///< Ping @everyone and @here in it.
         ManageMessages    = 1ull << 20,  ///< Delete and move other people's messages in it.
         PinMessages       = 1ull << 21,  ///< Pin and unpin messages in it.
-        // Bit 22 was "Create posts", for every kind of item at once, before
-        // each kind had a pair of its own. It is never used again.
+        // Bit 22 is retired; stored roles may still carry it, so never reuse it.
 
-        // What a channel holds besides messages: one pair per kind. Create starts one;
-        // Manage changes, deletes or settles other people's. Replies and comments in
-        // their threads are messages, and Manage Messages' as any are.
+        // Content besides messages, one pair per kind: Create starts one, Manage changes, deletes or settles other
+        // people's. Replies and comments in their threads are messages, under Manage Messages like any other.
         CreateEvents        = 1ull << 23,  ///< Add events to a calendar, and start an availability poll.
         ManageEvents        = 1ull << 24,  ///< Change and cancel other people's events and polls.
         CreateAnnouncements = 1ull << 25,  ///< Post in an announcements channel.
@@ -100,8 +58,7 @@ namespace synapsys::model {
         CreateMedia         = 1ull << 33,  ///< Upload pictures and videos, and add links, to a media channel.
         ManageMedia         = 1ull << 34,  ///< Delete other people's media.
 
-        // Voice and streaming channels. Each means something only in
-        // the kinds of call channel callPermissionsIn() gives it to.
+        // Voice and streaming channels; each bit counts only where callPermissionsIn() gives it.
         Connect             = 1ull << 35,  ///< Join a call: listen, and watch streams.
         Speak               = 1ull << 36,  ///< Send one's voice in a call.
         UseVoiceActivity    = 1ull << 37,  ///< Talk without holding a key; without it, push to talk only.
@@ -112,7 +69,7 @@ namespace synapsys::model {
         MoveMembers         = 1ull << 42,  ///< Move people between rooms, and take them out of a call.
         MuteMembers         = 1ull << 43,  ///< Mute someone for everyone; also stops their stream.
         DeafenMembers       = 1ull << 44,  ///< Stop someone hearing anything in calls.
-        ShareScreen         = 1ull << 45,  ///< Show a screen or a window in a streaming channel.
+        ShareScreen         = 1ull << 45,  ///< Show a screen or a window in a streaming channel, or to one's room in a voice channel.
         Camera              = 1ull << 46,  ///< Show one's camera in a streaming channel.
 
         // Threads: moderating them, apart from their messages.
@@ -143,22 +100,13 @@ namespace synapsys::model {
         ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | kContentPermissions
         | kCallPermissions | ManagePublicThreads | ManagePrivateThreads;
 
-    /**
-     * @brief What the @everyone role starts out with: reading and writing messages, and talking in calls.
-     *
-     * No content: what each kind of channel holds besides messages is for the
-     * roles the server's administration gives it to. Calls likewise keep
-     * screens, cameras and the louder ways of talking for roles.
-     */
+    /** @brief What @everyone starts with: messages and talking in calls. Content, screens, cameras and the louder ways to talk are for roles. */
     inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles | Connect | Speak
                                               | UseVoiceActivity;
 
     /**
      * @brief Permissions the @everyone role may never be given.
-     *
-     * Each of these lets a holder change who holds what, or see what only
-     * a few should (account ids, the audit log); on a role every account
-     * has, that is the same as having no roles at all.
+     * Each changes who holds what or shows what few should (account ids, audit log); on a role every account has, that undoes all roles.
      */
     inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts
                                               | ManageChannels | KickMembers | BanMembers | ViewAccountIds | ViewAuditLog
@@ -166,11 +114,7 @@ namespace synapsys::model {
 
     /**
      * @brief What a lock takes from a member in a channel: everything that adds to it.
-     *
-     * Reading stays, and so does what a moderator does to others' things
-     * (Manage Messages and the Manage content bits), so they can clean up
-     * while it lasts. Reactions, votes and answers are View-gated; the
-     * server stops those separately for a locked channel.
+     * Reading and moderating others' things stay. Reactions, votes and answers need only View, so the server stops those itself.
      */
     inline constexpr quint64 kLockedOut = SendMessages | AttachFiles | MentionEveryone | CreateEvents
                                         | CreateAnnouncements | CreateForumPosts | CreateListItems | CreatePages
@@ -194,11 +138,7 @@ namespace synapsys::model {
     /** @brief How many roles a lock may leave a channel open to. */
     inline constexpr int kLockMaxExempt = 25;
 
-    /**
-     * @brief Whether a slow mode length is one the settings offer.
-     * @param seconds The length; 0 is off.
-     * @return true for 0 and the fixed choices up to six hours.
-     */
+    /** @brief Whether a slow mode length in seconds is one the settings offer: 0 (off) or a fixed choice up to six hours. */
     inline bool isSlowModeChoice(int seconds) {
         static constexpr int kChoices[] = { 0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600 };
         for (int c : kChoices)
@@ -208,17 +148,8 @@ namespace synapsys::model {
 
     /**
      * @brief Applies a time-out and a lock to what someone may do.
-     *
-     * The one place both are decided, on the server for every request and
-     * in the channel tree the client draws its controls from. Administrator
-     * and the owner are never restricted: nobody can lock them out of
-     * undoing a mistake.
-     *
-     * @param perms What their roles and the overwrites allow.
-     * @param owner Whether they own the server.
-     * @param timedOut Whether they are timed out now.
-     * @param lockedOut Whether the channel is locked now and none of their roles is exempt.
-     * @return What is left.
+     * The one place both are decided. Administrators and the owner are never restricted, so nobody can lock them out of undoing a mistake.
+     * @p lockedOut: the channel is locked now and none of their roles is exempt.
      */
     inline quint64 restricted(quint64 perms, bool owner, bool timedOut, bool lockedOut) {
         if (owner || (perms & Administrator)) return perms;
@@ -229,9 +160,7 @@ namespace synapsys::model {
 
     /**
      * @brief What a self-assignable role may allow, on itself and in any overwrite: seeing, writing, talking, showing.
-     *
-     * Nothing that acts on others, pings many or hands out items: a role
-     * anyone may take must not let anyone do more than an ordinary member.
+     * Anyone may take such a role, so it must not let them do more than an ordinary member.
      */
     inline constexpr quint64 kEverydayPermissions = ViewChannel | SendMessages | AttachFiles | Connect | Speak
                                                   | UseVoiceActivity | ShareScreen | Camera;
@@ -268,22 +197,19 @@ namespace synapsys::model {
         quint64 permissions = 0;    ///< What holding it allows.
         bool    hoist = false;      ///< Whether its holders get a section of their own in the member list.
         bool    mentionable = false;///< Reserved: whether anyone may ping the role.
-        bool    divider = false;    ///< A heading for the roles below it, never held; see the file comment.
-        bool    selfAssignable = false; ///< Members may pick it in a Roles channel; see the file comment.
+        bool    divider = false;    ///< A heading on member cards for the roles below it, to the next divider; no permissions, colour or list place, never held.
+        bool    selfAssignable = false; ///< Members pick it in a Roles channel; allows only kEverydayPermissions and gives no rank.
 
-        /** @return Whether this is the @everyone role. */
+        /** @brief Whether this is the @everyone role. */
         bool isEveryone() const { return id == kEveryoneRoleId; }
 
-        /** @return Whether this is the owner role. */
+        /** @brief Whether this is the owner role. */
         bool isOwner() const { return id == kOwnerRoleId; }
 
-        /** @return Whether the role is one the server made and nobody deletes. */
+        /** @brief Whether the role is one the server made and nobody deletes. */
         bool isBuiltin() const { return isEveryone() || isOwner(); }
 
-        /**
-         * @brief Serialises the role for transport.
-         * @return The role as JSON; ids and bitmasks as decimal strings, since JSON numbers lose 64 bits.
-         */
+        /** @brief Serialises the role for transport; ids and bitmasks as decimal strings, since JSON numbers lose 64 bits. */
         QJsonObject toJson() const {
             QJsonObject o;
             o["id"]          = QString::number(id);
@@ -298,7 +224,7 @@ namespace synapsys::model {
             return o;
         }
 
-        /** @brief Rebuilds a role from what toJson wrote. @return The role; an unparsable id yields id 0. */
+        /** @brief Rebuilds a role from what toJson wrote; an unparsable id yields id 0. */
         static RoleDef fromJson(const QJsonObject& o) {
             RoleDef r;
             r.id          = o["id"].toString().toULongLong();
@@ -326,16 +252,16 @@ namespace synapsys::model {
         quint64 id = 0;         ///< The role, or the member's account when member is set.
         quint64 allow = 0;      ///< Channel permissions granted here whatever the roles say.
         quint64 deny = 0;       ///< Channel permissions taken away here whatever the roles say.
-        bool    member = false; ///< Whether id names a member rather than a role. Last, so { role, allow, deny } still reads as before.
+        bool    member = false; ///< Whether id names a member rather than a role. After id, allow and deny, so { role, allow, deny } initialisers still work.
         bool    required = false; ///< A role a member must hold to have any permission here; never a member's entry or @everyone.
 
-        /** @return Whether it says nothing: no allow, no deny, not required. */
+        /** @brief Whether it says nothing: no allow, no deny, not required. */
         bool empty() const { return allow == 0 && deny == 0 && !required; }
 
-        /** @return Whether this is about @everyone. */
+        /** @brief Whether this is about @everyone. */
         bool isEveryone() const { return !member && id == kEveryoneRoleId; }
 
-        /** @return Whether this and @p other are about the same role or member. */
+        /** @brief Whether this and @p other are about the same role or member. */
         bool sameSubject(const Overwrite& other) const { return member == other.member && id == other.id; }
 
         /** @brief Serialises the overwrite: a role by "roleId", a member by "userId". */
@@ -357,12 +283,7 @@ namespace synapsys::model {
         }
     };
 
-    /**
-     * @brief The entry a set holds about one role or member.
-     * @param set The overwrites.
-     * @param subject Any overwrite about the role or member wanted.
-     * @return The entry, or an empty one about the same subject.
-     */
+    /** @brief The entry @p set holds about @p subject's role or member, or an empty one about the same subject. */
     inline Overwrite entryFor(const QVector<Overwrite>& set, const Overwrite& subject) {
         for (const Overwrite& w : set)
             if (w.sameSubject(subject)) return w;
@@ -373,41 +294,21 @@ namespace synapsys::model {
         return none;
     }
 
-    /**
-     * @brief A set with one entry put in, replacing what it said about the same subject.
-     * @param set The overwrites.
-     * @param entry The new entry; with nothing allowed or denied, the subject's entry goes.
-     * @return The changed set.
-     */
+    /** @brief @p set with @p entry in place of what it said about the same subject; an entry saying nothing removes it. */
     inline QVector<Overwrite> withEntry(QVector<Overwrite> set, const Overwrite& entry) {
         set.erase(std::remove_if(set.begin(), set.end(), [&](const Overwrite& w) { return w.sameSubject(entry); }), set.end());
         if (!entry.empty()) set.append(entry);
         return set;
     }
 
-    /**
-     * @brief Whether a permission set includes one permission.
-     *
-     * Administrator counts as every permission, which is what makes it one.
-     *
-     * @param permissions The set, as computed below.
-     * @param wanted The permission asked about.
-     * @return true if it is held.
-     */
+    /** @brief Whether a permission set includes one permission; Administrator counts as every permission. */
     inline bool hasPermission(quint64 permissions, Permission wanted) {
         return (permissions & Administrator) != 0 || (permissions & wanted) != 0;
     }
 
     /**
      * @brief The permissions a user holds server-wide.
-     *
-     * The union of every role they hold and of @everyone. Administrator
-     * expands to everything so that callers can test bits without knowing.
-     *
-     * @param roles Every role there is.
-     * @param held Ids of the roles the user holds, @everyone included or not.
-     * @param owner Whether the user is the owner.
-     * @return The permission set.
+     * The union of every held role and @everyone (@p held may list it or not). Administrator expands to every bit.
      */
     inline quint64 serverPermissions(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
         if (owner) return kAllPermissions;
@@ -419,17 +320,9 @@ namespace synapsys::model {
 
     /**
      * @brief The permissions a user holds in one channel, or in a category.
-     *
-     * Starts from the server-wide set; administrators and the owner keep it whole. For everyone else a required role not
-     * held leaves no channel permission; otherwise, in one pass: @everyone's deny and allow, the held roles' denies and
-     * allows together, last the user's own. Only channel-scoped bits are ever changed.
-     *
-     * @param roles Every role there is.
-     * @param held Ids of the roles the user holds.
-     * @param owner Whether the user is the owner.
-     * @param userId The user, for an entry about them as a member; 0 for none.
-     * @param overwrites The set that applies: the category's for a synced channel, else the channel's own.
-     * @return The permission set there.
+     * Administrators and the owner keep the server-wide set. Else a required role not held leaves no channel bit; otherwise
+     * @everyone's deny then allow, all held roles' denies then allows, then the user's own (@p userId, 0 for none).
+     * @p overwrites: the category's set for a synced channel, else the channel's own. Only channel-scoped bits change.
      */
     inline quint64 channelPermissions(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner,
                                       quint64 userId, const QVector<Overwrite>& overwrites) {
@@ -467,13 +360,8 @@ namespace synapsys::model {
 
     /**
      * @brief The position of the highest role a user holds.
-     * @param roles Every role there is.
-     * @param held Ids of the roles the user holds.
-     * @param owner Whether the user is the owner.
-     * @return kOwnerPosition for the owner, otherwise the highest held position, kEveryonePosition if none.
-     *
-     * A self-assignable role counts for nothing here: anyone may pick it, so
-     * holding it must not put anyone beyond the reach of a moderator.
+     * kOwnerPosition for the owner, kEveryonePosition if none. Self-assignable roles count for nothing: anyone may pick
+     * one, so holding it must not put anyone beyond a moderator's reach.
      */
     inline int topPosition(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
         if (owner) return kOwnerPosition;
@@ -495,8 +383,7 @@ namespace synapsys::model {
 
     /** @brief The highest role a user holds, for colour and grouping; an @everyone-shaped default if none. */
     inline RoleDef topRole(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
-        // @everyone when nothing else is held: the list's own row if it has
-        // one, so its name and permissions are the server's, else the default.
+        // Nothing else held: the list's own @everyone row if any, so its name and permissions are the server's.
         RoleDef best = everyoneRole();
         bool any = false;
         for (const RoleDef& r : roles) {
@@ -516,18 +403,7 @@ namespace synapsys::model {
         return best ? best->color : 0;
     }
 
-    /**
-     * @brief Whether one user may act on another on hierarchy grounds.
-     *
-     * The owner may act on anyone but is acted on by nobody. Otherwise the
-     * actor's top role must be strictly above the target's.
-     *
-     * @param actorTop The actor's top position.
-     * @param actorOwner Whether the actor is the owner.
-     * @param targetTop The target's top position.
-     * @param targetOwner Whether the target is the owner.
-     * @return true if the action may proceed on privilege grounds.
-     */
+    /** @brief Whether one user may act on another by rank: the owner acts on anyone and nobody acts on the owner; else strictly higher top role. */
     inline bool canTarget(int actorTop, bool actorOwner, int targetTop, bool targetOwner) {
         if (targetOwner) return false;
         if (actorOwner) return true;
@@ -536,14 +412,7 @@ namespace synapsys::model {
 
     /**
      * @brief Whether a user may manage, assign or reorder a given role.
-     *
-     * Only roles strictly below their own top, never the owner role, and
-     * never @everyone's identity (its permissions are managed separately).
-     *
-     * @param actorTop The actor's top position.
-     * @param actorOwner Whether the actor is the owner.
-     * @param role The role in question.
-     * @return true if the role is within reach.
+     * Only roles strictly below their own top, never the owner role. @everyone keeps its identity; its permissions are managed separately.
      */
     inline bool canManageRole(int actorTop, bool actorOwner, const RoleDef& role) {
         if (role.isOwner()) return false;
@@ -553,24 +422,14 @@ namespace synapsys::model {
 
     /**
      * @brief Whether a user may grant a set of permissions.
-     *
-     * Only what they hold themselves, so nobody can hand out through a role
-     * what they could not do directly. Administrators may grant anything.
-     *
-     * @param actorPermissions What the actor holds.
-     * @param granted The permissions being put on a role or an overwrite.
-     * @return true if every granted bit is held.
+     * Only what they hold, so nobody hands out through a role what they could not do directly. Administrators grant anything.
      */
     inline bool canGrant(quint64 actorPermissions, quint64 granted) {
         if (actorPermissions & Administrator) return true;
         return (granted & ~actorPermissions) == 0;
     }
 
-    /**
-     * @brief Whether a character is the kind a name is drawn out with into a line.
-     * @param c The character.
-     * @return true for dashes, lines, bars, dots and the like, and spaces.
-     */
+    /** @brief Whether a character is the kind a name is drawn out with into a line: dashes, lines, bars, dots and spaces. */
     inline bool isDividerStroke(QChar c) {
         if (c.isSpace()) return true;
 
@@ -582,11 +441,7 @@ namespace synapsys::model {
         return kStrokes.contains(c);
     }
 
-    /**
-     * @brief The name a divider made from a role would have: the words, without the lines around them.
-     * @param name The role's name, e.g. "-----| ABOUT |-----".
-     * @return "ABOUT", or empty when nothing but lines is left.
-     */
+    /** @brief The words of a divider-style role name without the lines around them: "-----| ABOUT |-----" gives "ABOUT", only lines give empty. */
     inline QString dividerNameFrom(const QString& name) {
         int from = 0, to = name.size();
         while (from < to && isDividerStroke(name.at(from))) ++from;
@@ -594,16 +449,7 @@ namespace synapsys::model {
         return name.mid(from, to - from).simplified();
     }
 
-    /**
-     * @brief Whether a role is one made to look like a divider before dividers existed.
-     *
-     * Such roles hold no permissions, and their names are mostly lines
-     * drawn around a word or two. Only a suggestion: nothing is changed
-     * without the user asking.
-     *
-     * @param role The role.
-     * @return true if turning it into a divider would lose nothing and keep its meaning.
-     */
+    /** @brief Whether a plain role looks like a divider: no permissions, a name mostly of lines around a word or two. Only a suggestion. */
     inline bool looksLikeDivider(const RoleDef& role) {
         if (role.divider || role.isBuiltin() || role.permissions != 0) return false;
 
@@ -633,11 +479,7 @@ namespace synapsys::model {
         Unknown      ///< Unrecognised, always refused.
     };
 
-    /**
-     * @brief Parses an action name from a request.
-     * @param s Action name, lowercase.
-     * @return The matching action, or UserAction::Unknown.
-     */
+    /** @brief Parses a lowercase action name from a request; UserAction::Unknown if none matches. */
     inline UserAction userActionFromString(const QString& s) {
         if (s == "kick") return UserAction::Kick;
         if (s == "ban") return UserAction::Ban;
@@ -682,7 +524,7 @@ namespace synapsys::model {
         return 0;
     }
 
-    /** @brief Whether performing this on yourself would lock you out. @return true for actions that must not be self-targeted. */
+    /** @brief Whether an action must not be self-targeted, since it would lock you out. */
     inline bool isSelfLockoutAction(UserAction a) {
         switch (a) {
             case UserAction::Kick:
@@ -695,15 +537,7 @@ namespace synapsys::model {
         }
     }
 
-    /**
-     * @brief Whether an action needs the actor to outrank the target.
-     *
-     * Adding or removing a role is bounded by the role's position instead,
-     * so a role manager can give a role to anyone below the role.
-     *
-     * @param a The action.
-     * @return true if canTarget applies.
-     */
+    /** @brief Whether an action needs the actor to outrank the target; adding or removing a role is bounded by the role's position instead. */
     inline bool actionNeedsRank(UserAction a) {
         return a == UserAction::Kick || a == UserAction::Ban || a == UserAction::Unban || a == UserAction::Delete
             || a == UserAction::Timeout || a == UserAction::EndTimeout;
@@ -781,7 +615,7 @@ namespace synapsys::model {
         return 0;
     }
 
-    /** @brief The owner role. @return The role. */
+    /** @brief The owner role: every permission, above every role, never assigned. There is one owner, made on first run. */
     inline RoleDef ownerRole() {
         RoleDef r;
         r.id = kOwnerRoleId;

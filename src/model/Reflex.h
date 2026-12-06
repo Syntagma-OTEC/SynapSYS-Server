@@ -3,17 +3,12 @@
  * @brief A reflex: what sets it off, and the steps it then takes, with the checks its shape must pass.
  * @author SashexSRB
  *
- * A reflex arrives from a client as JSON and is untrusted until parse() has
- * read every part of it: known kinds only, every count, length and nesting
- * within its limit, every id well-formed, every value a message names one
- * its trigger has. What parse() cannot know (that a role or a channel exists,
- * that the saver may do each step) the engine checks against the server when
- * it is saved and again whenever it runs.
- *
- * Message text is a template: literal words with values in braces, such as
- * `{member.mention}` or `{server.members|ordinal}`, filled in when it runs.
- * Doubled braces are literal ones.
+ * A reflex from a client is untrusted until parse() has read all of it: known kinds, every limit, well-formed ids,
+ * only values its trigger has. That roles and channels exist and the saver may do each step, the engine checks
+ * against the server on save and on every run. Message text is a template: words with values in braces, such as
+ * `{member.mention}` or `{server.members|ordinal}`, filled in on a run; doubled braces are literal.
  */
+
 #pragma once
 
 #include "src/model/Card.h"
@@ -77,9 +72,8 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief The icons an action may show beside its label, by name; the client draws its own.
-     *
-     * Only a name from this list is kept, so a reflex never puts a picture of its own into anyone's
-     * menu. The same 24 names as the client's Menu::reflexIcons(); none for the bolt.
+     * Only these names are kept, so a reflex never puts a picture of its own into anyone's menu.
+     * The same 24 names as the client's Menu::reflexIcons(); none for the bolt.
      */
     inline const QStringList kActionIcons{
         QStringLiteral("bolt"), QStringLiteral("flag"), QStringLiteral("quote"), QStringLiteral("star"),
@@ -276,11 +270,7 @@ namespace synapsys::model::reflex {
     /** @brief How a condition compares. */
     enum class Op { Is, IsNot, Contains, AtLeast, AtMost };
 
-    /**
-     * @brief A saved value, as reflexes name it: a whole number or a list of lines, per member or for the server.
-     *
-     * Kept by the engine; reading a reflex needs only what values there are, to check what it names.
-     */
+    /** @brief A saved value, as reflexes name it: a whole number or a list of lines, per member or for the server. */
     struct SavedValue {
         QString key;                 ///< As templates name it: lower case letters, digits, - and _.
         bool number = true;          ///< A whole number; else a list of lines.
@@ -316,10 +306,8 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief One condition: of an ONLY IF, or of an If step.
-     *
-     * A subject is "member" (whoever set it off, or an action's member or
-     * message author), "user" (whoever used a command or an action), or
-     * "option.<name>" (a member option of a command).
+     * Subjects: "member" (whoever set it off, or an action's member or message author), "user" (whoever used a
+     * command or an action), or "option.<name>" (a member option of a command).
      */
     struct Condition {
         ConditionKind kind = ConditionKind::HasRole;
@@ -685,11 +673,7 @@ namespace synapsys::model::reflex {
         return out;
     }
 
-    /**
-     * @brief The values a reflex can name in its messages, by its trigger, options and the saved values there are.
-     *
-     * Channel links, `{channel:<id>}`, are always there besides.
-     */
+    /** @brief The values a reflex can name in its messages, by its trigger, options and saved values; `{channel:<id>}` always. */
     inline QSet<QString> valueKeysFor(const Definition& d, const Catalog* catalog = nullptr) {
         QSet<QString> keys = { QStringLiteral("server.name"), QStringLiteral("server.members"), QStringLiteral("date") };
         if (hasMember(d.trigger))
@@ -752,16 +736,9 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief Splits a template into literal text and values.
-     *
-     * Literal text may hold mentions and channel links (`<@id>`, `<@&id>`,
-     * `<#id>`): what its author could type in the composer. Any other token
-     * of the message markup (a reply, an attachment, an emoji) is refused, as
-     * it would name things the template has no business naming.
-     *
-     * @param text The template.
-     * @param error Set to a reason when it is refused.
-     * @param allowed The values it may name; null for any well-formed key (for tests).
-     * @return The parts; nullopt when refused.
+     * Literal text may hold mentions and channel links (`<@id>`, `<@&id>`, `<#id>`), as the composer does; any other
+     * markup token (a reply, an attachment, an emoji) is refused, as it would name what the template has no business naming.
+     * @p allowed: null for any well-formed key (tests). @return The parts; nullopt when refused, with @p error set.
      */
     inline std::optional<QVector<Part>> parseTemplate(const QString& text, QString& error,
                                                       const QSet<QString>* allowed = nullptr) {
@@ -843,10 +820,8 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief Makes a value safe to put in a message: one line, and no markup or formatting of its own.
-     *
-     * Every ASCII punctuation character gets a backslash, which markdown
-     * turns back into the character and which also stops `<@…>` and the
-     * like from being read as markup.
+     * Every ASCII punctuation character gets a backslash, which markdown turns back into the character and which
+     * also stops `<@…>` and the like from being read as markup.
      */
     inline QString escapeValue(const QString& value) {
         QString out;
@@ -868,10 +843,8 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief One value a run fills in.
-     *
-     * Words are kept as they are and escaped when they go into a message. A
-     * mention pings when the step lets it and is otherwise only named; a
-     * token (a channel link, a role) always goes in as it is.
+     * Words are escaped when they go into a message; a mention pings when the step lets it, else is only named;
+     * a token (a channel link, a role) always goes in as it is.
      */
     struct Value {
         QString text;                   ///< The words: a name, an option's text, a number written out.
@@ -915,11 +888,8 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief Fills a template in.
-     * @param parts From parseTemplate().
-     * @param values What the run has.
-     * @param ping Whether mentions ping, or only name.
-     * @param plain Values as their words, nothing escaped: for a line kept in a list, escaped when it is shown.
-     * @return The message text.
+     * @p ping: whether mentions ping, or only name. @p plain: values as their words, nothing escaped, for a line
+     * kept in a list (escaped when it is shown).
      */
     inline QString render(const QVector<Part>& parts, const Values& values, bool ping, bool plain = false) {
         QString out;
@@ -1566,8 +1536,7 @@ namespace synapsys::model::reflex {
                     if (!onlyKeys(s, { "kind", "name", "category", "type", "target", "roles", "perMember", "idleDays" }))
                         return r.refuse("UNKNOWN_FIELD", at);
 
-                    // For someone: the member it is about, or whoever pressed. Where it goes and what kind are fixed here,
-                    // never taken from anything a member typed.
+                    // For the member it is about, or whoever pressed; where it goes and its kind never come from what a member typed.
                     if (!r.user(d)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
                     step.channel = idFrom(s["category"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".category"));
@@ -1878,16 +1847,9 @@ namespace synapsys::model::reflex {
 
     /**
      * @brief Reads a reflex's definition, refusing anything not exactly as expected.
-     *
-     * Names are taken as given here: the caller cleans and checks them
-     * (cleanName, the look-alike check) before calling, so this stays free
-     * of the server's services.
-     *
-     * @param o The definition as JSON.
-     * @param error Set to a reason when refused.
-     * @param where Set to where in it, such as "steps.3.text".
-     * @param catalog The saved values there are, which its steps and messages may name; null for none.
-     * @return The definition; nullopt when refused.
+     * Names are taken as given: the caller cleans and checks them (cleanName, the look-alike check) first, so this
+     * stays free of the server's services. On refusal @p error says why and @p where where ("steps.3.text").
+     * @p catalog: the saved values steps and messages may name; null for none.
      */
     inline std::optional<Definition> parse(const QJsonObject& o, QString& error, QString& where, const Catalog* catalog = nullptr) {
         using namespace detail;
@@ -1925,7 +1887,6 @@ namespace synapsys::model::reflex {
         }
         d.notes = o["notes"].toString();
 
-        // What sets it off.
         if (!o["trigger"].isObject()) {
             r.refuse("INVALID_TRIGGER", QStringLiteral("trigger"));
             return fail();
@@ -2251,7 +2212,6 @@ namespace synapsys::model::reflex {
         }
         if (!readCooldown(t, d, r)) return fail();
 
-        // Only if, every one of them.
         if (o.contains("conditions")) {
             if (!o["conditions"].isArray() || o["conditions"].toArray().size() > kMaxConditions) {
                 r.refuse("INVALID_CONDITION", QStringLiteral("conditions"));
@@ -2265,7 +2225,6 @@ namespace synapsys::model::reflex {
             }
         }
 
-        // The steps, in order.
         if (!readSteps(o["steps"], d, d.steps, r, QStringLiteral("steps"), 0, false)) return fail();
         return d;
     }

@@ -2,9 +2,6 @@
  * @file User.h
  * @brief One account, as the database holds it and as it crosses the wire.
  * @author SashexSRB
- *
- * Kept byte-identical between the server and the client, so the two can never
- * disagree about what a user record contains.
  */
 
 #pragma once
@@ -34,23 +31,13 @@ namespace synapsys::model {
         return out;
     }
 
-    /**
-     * @brief One account, as the database holds it and as it crosses the wire.
-     *
-     * There is one identifier, userId. The table is keyed on it and nothing
-     * else; an account_id exists but is a separate, user-facing string.
-     */
+    /** @brief One account, as the database holds it and as it crosses the wire; keyed on userId alone (accountId is a separate user-facing string). */
     class User {
     public:
         /**
          * @brief Whether a serialised record carries the avatar image itself.
-         *
-         * The roster names every user's avatar by content hash instead of
-         * carrying it, because the image would otherwise be copied to every
-         * client on every presence change. Only a record a user is being sent
-         * about themselves - login, registration, the reply to their own
-         * profile update - ships the image inline, and there is exactly one of
-         * those per request.
+         * The roster names avatars by hash so an image is not copied to every client on each presence change;
+         * only a record about the user themselves (login, registration, own profile update) ships it inline.
          */
         enum class AvatarField {
             HashOnly,
@@ -59,13 +46,8 @@ namespace synapsys::model {
 
         /**
          * @brief SHA-256, lowercase hex, of the base64 avatar text.
-         *
-         * The name every layer uses for one image: the roster, the
-         * profile_picture_hash column, and the client's on-disk store. Hashing
-         * the base64 rather than the decoded bytes is deliberate - it is what
-         * MariaDB's SHA2(profile_picture, 256) computes over the same column,
-         * so the database and this function agree without the server having
-         * to decode anything.
+         * One name per image for the roster, the profile_picture_hash column and the client's store. Hashed over the
+         * base64, not the bytes, so naming an image never needs a decode.
          */
         static QString avatarHashOf(const QString& base64) {
             if (base64.isEmpty()) return {};
@@ -96,10 +78,8 @@ namespace synapsys::model {
 
         /**
          * @brief Author of messages kept from an account deleted without its metadata.
-         *
-         * No account has it: real ids are snowflakes, far above it. Not 0,
-         * which means "no author" to every lookup, and a message nobody wrote
-         * could not be moderated.
+         * No account has it (ids are snowflakes). Not 0, which means "no author" to every lookup, and a message
+         * nobody wrote could not be moderated.
          */
         static constexpr qint64 kDeletedUserId = 1;
 
@@ -128,7 +108,7 @@ namespace synapsys::model {
         /** @return The account's only identifier. */
         qint64      userId()         const { return userId_; }
 
-        /** @return The display name, which the user may change. */
+        /** @return The username, which the user may change; others see shownName(). */
         QString     username()       const { return username_; }
 
         /** @return The user-facing account id used for recovery. */
@@ -146,19 +126,12 @@ namespace synapsys::model {
         /** @return The salt the login credential is derived with, as hex. */
         QString     loginSalt()      const { return loginSalt_; }
 
-        /**
-         * @return The name of the highest role held, for display.
-         *
-         * Authorisation never reads this: it is what the server computed
-         * when the record was sent, and it goes stale. Permissions come from
-         * roles() against the role list.
-         */
+        /** @return The name of the highest role held, for display only: it goes stale, so permissions come from roles(). */
         QString     role()           const { return role_; }
 
         /** @return Ids of the roles held; the owner role appears here for the owner. */
         QVector<quint64> roles()     const { return roles_; }
 
-        /** @return When the account was created. */
         QDateTime   createdAt()      const { return createdAt_; }
 
         /** @return false if the account is banned or deactivated. */
@@ -185,84 +158,54 @@ namespace synapsys::model {
         /** @return What others see this account called: its display name, or its username without one. */
         QString shownName()          const { return displayName_.isEmpty() ? username_ : displayName_; }
 
-        /**
-         * @brief The presence the account chose; see Presence.h.
-         *
-         * Never part of toJsonObject(): whether an account chose to be
-         * invisible is its own business, and the roster says only what it shows.
-         */
+        /** @brief The presence the account chose; see Presence.h. Never in toJsonObject(): choosing invisible is its own business. */
         Presence presence()          const { return presence_; }
 
         /** @return The hash naming the banner image, fetched like an avatar; empty for none. */
         QString bannerHash()         const { return bannerHash_; }
 
-        /** @param v The bio, at most kBioMaxLength characters. */
+        /** @brief At most kBioMaxLength characters. */
         void setBio(const QString& v)            { bio_ = v; }
 
-        /** @param v The custom status, at most kStatusMaxLength characters. */
+        /** @brief At most kStatusMaxLength characters. */
         void setCustomStatus(const QString& v)   { customStatus_ = v; }
-        /** @param v The display name, at most kDisplayNameMaxLength characters; empty for none. */
+        /** @brief At most kDisplayNameMaxLength characters; empty for none. */
         void setDisplayName(const QString& v)    { displayName_ = v; }
         void setPresence(Presence v)             { presence_ = v; }
 
-        /** @param v The banner's hash. */
         void setBannerHash(const QString& v)     { bannerHash_ = v; }
 
-        /** @param v The new display name. */
         void setUsername(const QString& v)       { username_ = v; }
 
-        /** @param v The user-facing account id. */
         void setAccountId(const QString& v)      { accountId_ = v; }
-        /**
-         * @brief Sets the avatar and recomputes its hash.
-         * @param v The avatar as base64, empty to clear it.
-         */
+        /** @brief Sets the avatar and recomputes its hash; @p v empty clears it. */
         void setProfilePicture(const QString& v) {
             profilePicture_ = v;
             profilePictureHash_ = avatarHashOf(v);
         }
 
-        /**
-         * @brief Names the avatar of a record that does not carry the image.
-         *
-         * Roster records are built this way on both sides: the server reads the
-         * hash column and leaves profile_picture unselected, and the client
-         * reads the hash off the wire with no image behind it yet.
-         */
+        /** @brief Names the avatar of a record without the image: roster records on both sides carry only the hash. */
         void setProfilePictureHash(const QString& v) { profilePictureHash_ = v; }
-        /** @param v The Argon2 hash to store. */
         void setHashedPassword(const QString& v) { hashedPassword_ = v; }
 
-        /** @param v The login salt, as hex. */
         void setLoginSalt(const QString& v)      { loginSalt_ = v; }
 
-        /** @param v The name of the highest role held. */
         void setRole(const QString& v)           { role_ = v; }
 
-        /** @param v Ids of the roles held. */
         void setRoles(const QVector<quint64>& v) { roles_ = v; }
 
-        /** @param v When the account was created. */
         void setCreatedAt(const QDateTime& v)    { createdAt_ = v; }
 
-        /** @param v false to mark the account banned or deactivated. */
+        /** @brief false marks the account banned or deactivated. */
         void setIsActive(bool v)                 { isActive_ = v; }
 
-        /** @param v The backup-code hashes to store. */
         void setBackupCodes(const QStringList& v){ backupCodes_ = v; }
 
-        /** @param v Whether to hold direct messages while offline. */
         void setDmMailboxEnabled(bool v)         { dmMailboxOn_ = v; }
 
-        /** @param v Whether a password change is required before anything else. */
         void setMustChangePassword(bool v)       { mustChangePassword_ = v; }
 
-        /**
-         * @brief Serialises the record for transport.
-         * @param avatar Whether to include the avatar image or only its hash.
-         * @return The user as a JSON object. Password and backup codes are
-         *         never included.
-         */
+        /** @brief Serialises the record for transport; never the password or backup codes. */
         QJsonObject toJsonObject(AvatarField avatar = AvatarField::HashOnly) const {
             QJsonObject obj;
             obj["userId"]     = QString::number(userId_);
@@ -283,11 +226,10 @@ namespace synapsys::model {
             obj["customStatus"] = customStatus_;
             obj["displayName"] = displayName_;
             obj["bannerHash"] = bannerHash_;
-            // backup codes and password are excluded from transport
             return obj;
         }
 
-        /** @brief Rebuilds a record from a received JSON object. @return The user. Missing fields yield defaults. */
+        /** @brief Rebuilds a record from a received JSON object; missing fields yield defaults. */
         static User fromJsonObject(const QJsonObject& obj) {
             User u;
             u.userId_         = obj["userId"].toString().toULongLong();
@@ -313,12 +255,12 @@ namespace synapsys::model {
             return u;
         }
 
-        /** @brief Serialises the record without the avatar image. @return Compact JSON. */
+        /** @brief Serialises the record without the avatar image, as compact JSON. */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }
 
-        /** @brief Rebuilds a record from JSON text. @return The user, or a default-constructed one if parsing fails. */
+        /** @return The user from JSON text, or a default-constructed one if parsing fails. */
         static User fromJson(const QByteArray& json) {
             QJsonDocument doc = QJsonDocument::fromJson(json);
             if (!doc.isNull() && doc.isObject()) {
@@ -328,60 +270,43 @@ namespace synapsys::model {
         }
 
     private:
-        /** @brief The account's only identifier. */
         qint64      userId_         = 0;
 
-        /** @brief The display name. */
         QString     username_;
 
-        /** @brief The user-facing account id used for recovery. */
         QString     accountId_;
 
         /** @brief The avatar as base64, empty when loaded by hash alone. */
         QString     profilePicture_;
 
-        /** @brief The avatar's content hash. */
         QString     profilePictureHash_;
 
-        /** @brief The stored Argon2 hash. */
         QString     hashedPassword_;
 
-        /** @brief The login salt, as hex. */
         QString     loginSalt_;
 
-        /** @brief The name of the highest role held, for display. */
         QString     role_;
 
-        /** @brief Ids of the roles held. */
         QVector<quint64> roles_;
 
-        /** @brief When the account was created. */
         QDateTime   createdAt_;
 
-        /** @brief false when banned or deactivated. */
         bool        isActive_       = false;
 
-        /** @brief Stored backup-code hashes. */
         QStringList backupCodes_;
 
-        /** @brief Whether direct messages are held while offline. */
         bool dmMailboxOn_           = true;
         /** @brief Set on a bootstrapped account until it sets its own password. */
         bool mustChangePassword_ = false;
 
-        /** @brief Short text shown on the member card. */
         QString bio_;
 
-        /** @brief One line shown under the name in the members list. */
         QString customStatus_;
 
-        /** @brief See displayName(). */
         QString displayName_;
 
-        /** @brief See presence(). */
         Presence presence_ = Presence::Online;
 
-        /** @brief Hash naming the banner image, served by the avatar fetch. */
         QString bannerHash_;
     };
 }

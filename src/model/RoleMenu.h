@@ -3,11 +3,7 @@
  * @brief A Roles channel's page: groups of roles members pick for themselves.
  * @author SashexSRB
  *
- * A Roles channel holds no messages. It is a page of groups, each a set of
- * self-assignable roles with a rule for how many a member may hold: one
- * (a new pick replaces the old one), any number, or up to a limit. Every
- * pick is a change to the member's roles, checked by the server as one;
- * this file only says what a page is and reads one from what was sent.
+ * Each pick is a change to the member's roles that the server checks as one; this file only says what a page is.
  */
 #pragma once
 
@@ -43,7 +39,7 @@ namespace synapsys::model {
         /** @brief Longest line under a role on its tile, in characters. */
         inline constexpr int kMaxAbout = 100;
 
-        /** @brief How many of a group's roles a member may hold. */
+        /** @brief How many of a group's roles a member may hold: One (a new pick replaces the old), Many, or UpTo max. */
         enum class Mode { One, Many, UpTo };
 
         inline QString modeKey(Mode m) {
@@ -82,7 +78,7 @@ namespace synapsys::model {
         QString description;
         QVector<Group> groups;
 
-        /** @return Which group a role is in, or -1. */
+        /** @brief Which group a role is in, or -1. */
         int groupOf(quint64 roleId) const {
             for (int g = 0; g < groups.size(); ++g)
                 for (const Entry& e : groups.at(g).roles)
@@ -90,7 +86,7 @@ namespace synapsys::model {
             return -1;
         }
 
-        /** @return Every role on the page, in order. */
+        /** @brief Every role on the page, in order. */
         QVector<quint64> roleIds() const {
             QVector<quint64> ids;
             for (const Group& g : groups)
@@ -98,7 +94,7 @@ namespace synapsys::model {
             return ids;
         }
 
-        /** @return How many of its roles a member may hold in group @p g; 0 for any number. */
+        /** @brief How many of its roles a member may hold in group @p g; 0 for any number. */
         int limitOf(int g) const {
             const Group& group = groups.at(g);
             if (group.mode == rolemenu::Mode::One) return 1;
@@ -127,14 +123,8 @@ namespace synapsys::model {
 
         /**
          * @brief Reads a page as a manager sent it.
-         *
-         * Only its shape: names, lengths, counts, modes and that each role
-         * is named once. Whether a role exists and may be picked is the
-         * caller's to check, against the roles there are now.
-         *
-         * @param o The JSON.
-         * @param error Set to the reason when it is not a page.
-         * @return The page; empty and @p error set when refused.
+         * Only its shape (names, lengths, counts, modes, each role named once); whether a role exists and may be
+         * picked is the caller's to check. When refused, the page is empty and @p error holds the reason.
          */
         static RoleMenu fromJson(const QJsonObject& o, QString& error, const std::function<QString(QString)>& clean) {
             RoleMenu menu;

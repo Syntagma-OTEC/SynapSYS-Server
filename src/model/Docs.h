@@ -3,22 +3,10 @@
  * @brief Docs channels: pages in a tree, each with its versions.
  * @author SashexSRB
  *
- * A docs channel holds pages, nested up to kMaxDepth deep and kept in the
- * order their writers give them. A page's title and its words are sealed
- * under the channel's key, apart: the tree needs every title and only the
- * open page's words. Every save is a new version, and the versions before it
- * stay to be read, compared and brought back.
- *
- * A page's words are Markdown. Its pictures, videos and files are the same
- * tokens a message carries (utils/MessageMarkup.h), listed beside the words,
- * and placed among them as `![caption](media:key)`, where the key is the start
- * of the attachment's id.
- *
- * One writer at a time: whoever edits a page holds it, for kLockSeconds at a
- * time, renewed while the editor is open and let go when it closes or their
- * connection does.
- *
- * Kept byte-identical between the server and the client.
+ * A page's title and words are sealed apart under the channel's key: the tree needs every title, only the open page its words.
+ * Words are Markdown; files are message tokens (utils/MessageMarkup.h) listed beside them and placed as `![caption](media:key)`,
+ * the key being the start of the attachment's id. Every save is a new version. One writer at a time holds a page for
+ * kLockSeconds, renewed while the editor is open and let go when it or the connection closes. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -93,7 +81,7 @@ namespace synapsys::model::docs {
     /** @brief What a page's row says of one role: what the page above says, or yes, or no. */
     enum class Grant : int { Inherit = 0, Yes = 1, No = 2 };
 
-    /** @return The grant @p v names; Inherit for anything else. */
+    /** @brief The grant @p v names; Inherit for anything else. */
     inline Grant grantFrom(const QJsonValue& v) {
         const int n = v.toInt(-1);
         return n == 1 ? Grant::Yes : n == 2 ? Grant::No : Grant::Inherit;
@@ -114,10 +102,7 @@ namespace synapsys::model::docs {
         }
     };
 
-    /**
-     * @return A page's rows as sent: distinct roles, at most kMaxAccessRows, the ones that say nothing left out;
-     *         nothing for anything malformed.
-     */
+    /** @brief A page's rows as sent: distinct roles, at most kMaxAccessRows, rows that say nothing left out; nothing if malformed. */
     inline std::optional<QVector<AccessRow>> accessFrom(const QJsonValue& v) {
         if (!v.isArray() || v.toArray().size() > kMaxAccessRows) return std::nullopt;
 
@@ -139,7 +124,7 @@ namespace synapsys::model::docs {
         bool edit = false;
     };
 
-    /** @return Whether @p key could name one of a page's files: lower-case hex, kMediaKeyChars to 32 long. */
+    /** @brief Whether @p key could name one of a page's files: lower-case hex, kMediaKeyChars to 32 long. */
     inline bool isMediaKey(const QString& key) {
         if (key.size() < kMediaKeyChars || key.size() > 32) return false;
         for (const QChar c : key)
@@ -237,10 +222,8 @@ namespace synapsys::model::docs {
 
     /**
      * @brief Whether a page's own rows let someone holding @p held through, for reading or for editing.
-     *
-     * A role that says yes wins over one that says no; a role, either way, over
-     * the row for everyone; nothing said, it lets through. Through here is not
-     * enough: the page above, and the channel, must let them through too.
+     * A role's yes beats a role's no, and any role beats the row for everyone; nothing said lets through.
+     * Not enough alone: the page above and the channel must let them through too.
      */
     inline bool letsThrough(const QVector<AccessRow>& rows, const QSet<quint64>& held, quint64 everyoneId, bool forEdit) {
         bool yes = false;
@@ -262,10 +245,7 @@ namespace synapsys::model::docs {
     /**
      * @brief What a member may do with each page of a channel: never more than the channel lets them,
      *        nor than the page above; a page's rows only take away.
-     * @param held The roles they hold, @p everyoneId among them.
-     * @param channelRead Whether the channel lets them read its pages.
-     * @param channelEdit Whether it lets them write pages.
-     * @param manager Whether they manage the channel: every page as the channel lets them, rows aside.
+     * @p held includes @p everyoneId. A @p manager gets every page as the channel lets them, rows aside.
      */
     inline QHash<quint64, Rights> rightsFor(const std::vector<PageInfo>& pages, const QSet<quint64>& held, quint64 everyoneId,
                                             bool channelRead, bool channelEdit, bool manager) {
@@ -316,10 +296,8 @@ namespace synapsys::model::docs {
 
     /**
      * @brief A comment on a page, a reply to one, or a suggested change.
-     *
-     * What it says is sealed under the channel's key: its words, and for the
-     * first of a thread the text it is about (block, where, and the quote) and
-     * a suggestion's new text. The server keeps who, when and how it stands.
+     * Sealed under the channel's key: its words, and for a thread's first comment the text it is about (block, where,
+     * quote) and a suggestion's new text. The server keeps who, when and how it stands.
      */
     struct Comment {
         enum Kind { Note = 0, Suggestion = 1 };

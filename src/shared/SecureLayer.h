@@ -1,9 +1,8 @@
 /**
  * @file SecureLayer.h
  * @brief Per-connection session crypto: X25519 key agreement and framed AEAD.
- *
- * One XChaCha20-Poly1305 key per direction and frames with sealed sequence numbers. A frame that fails any check
- * is an attack or a bug, never a transient, and ends the connection. Byte-identical in both repositories.
+ * One XChaCha20-Poly1305 key per direction, sealed sequence numbers. A frame failing any check is an attack or a bug,
+ * never a transient, and ends the connection. Byte-identical in both repositories.
  */
 
 #pragma once
@@ -35,16 +34,10 @@ namespace synapsys::network {
     public:
         virtual ~FrameSink() = default;
 
-        /**
-         * @brief Called with the send lock held, which keeps frames in sequence order, so it must never wait on the
-         * peer.
-         */
+        /** @brief Called with the send lock held (it keeps frames in sequence order), so it must never wait on the peer. */
         virtual bool enqueue(quint32 magic, QByteArray&& frame) = 0;
 
-        /**
-         * @brief Called after enqueue once the lock is released. A sink may wait for the frame here without blocking
-         * other senders.
-         */
+        /** @brief Called after enqueue, outside the lock: a sink may wait for the frame here without blocking others. */
         virtual bool settle(quint32 magic) = 0;
     };
 
@@ -120,8 +113,7 @@ namespace synapsys::network {
 
             wipe(privateKey);
 
-            // Client first, server second, whichever side is deriving, so both
-            // build the same transcript.
+            // Client key first whichever side derives, so both build the same transcript.
             const QByteArray& clientPub = (role_ == Role::Client) ? publicKey : peerPublicKey;
             const QByteArray& serverPub = (role_ == Role::Client) ? peerPublicKey : publicKey;
             QByteArray transcript;
@@ -142,10 +134,7 @@ namespace synapsys::network {
         /** @brief 32 bytes that name this session (a hash of both handshake keys), empty before the handshake. */
         const QByteArray& sessionBinding() const { return sessionBinding_; }
 
-        /**
-         * @brief Encrypts a payload into one wire frame. Sequence, magic, status and length are sealed with the body
-         * (see frame).
-         */
+        /** @brief Encrypts a payload into one wire frame; sequence, magic, status and length are sealed with the body. */
         QByteArray sealFrame(quint32 magic, quint8 status, const QByteArray& plaintext) {
             std::lock_guard<std::mutex> lock(sendMutex_);
             return sealFrameUnlocked(magic, status, plaintext);
@@ -171,8 +160,7 @@ namespace synapsys::network {
             memcpy(p + frame::kInnerHeaderSize, plaintext.constData(), static_cast<size_t>(plaintext.size()));
 
             SecureRequest res;
-            // Random in the first sixteen bytes, the sequence number in the last
-            // eight: unique per key by construction, whatever the RNG does.
+            // 16 random bytes, then the 8-byte sequence: unique per key by construction, whatever the RNG does.
             randombytes_buf(res.header.nonce, AEAD_NONCE_SIZE - sizeof(quint64));
             qToBigEndian<quint64>(sendSeq_, res.header.nonce + AEAD_NONCE_SIZE - sizeof(quint64));
             ++sendSeq_;
@@ -238,8 +226,7 @@ namespace synapsys::network {
                 throw std::runtime_error("Frame declares a body longer than it holds");
             }
 
-            // Padding is zeros and nothing else: a sender that puts anything
-            // there is not one of ours.
+            // Padding is zeros only: a sender that puts anything there is not one of ours.
             const qint64 padStart = frame::kInnerHeaderSize + static_cast<qint64>(length);
             if (padStart < plain.size()
                 && !sodium_is_zero(p + padStart, static_cast<size_t>(plain.size() - padStart))) {
@@ -318,8 +305,7 @@ namespace synapsys::network {
                     return drop(sock);
                 }
 
-                // A wait that ends early is re-checked against both budgets
-                // above rather than treated as a failure.
+                // A wait that ends early is re-checked against both budgets, not treated as a failure.
                 if (!waitWritable(sock, static_cast<int>(std::min(left, stall)))) continue;
 
                 const long sent = platformSend(sock, packet.constData() + totalSent,
@@ -339,23 +325,15 @@ namespace synapsys::network {
             return true;
         }
 
-        /**
-         * @brief Longest one frame may take to write. Generous: an avatar batch is megabytes and a slow real link must
-         * finish it.
-         */
+        /** @brief Longest one frame may take to write; generous, as an avatar batch is megabytes on a slow link. */
         static constexpr int kSendDeadlineSeconds = 120;
 
-        /**
-         * @brief Longest a send waits for the peer to take a byte. A link that drains nothing for this long is dead or
-         * hostile.
-         */
+        /** @brief Longest a send waits for the peer to take a byte; a link draining nothing that long is dead or hostile. */
         static constexpr int kDefaultSendStallSeconds = 15;
 
         static int sendStallSeconds() { return stallSeconds_.load(std::memory_order_relaxed); }
 
-        /**
-         * @brief Sets the stall budget for every layer in the process, for servers and tests. Below one counts as one.
-         */
+        /** @brief Sets the stall budget for every layer in the process. Below one counts as one. */
         static void setSendStallSeconds(int seconds) { stallSeconds_.store(std::max(1, seconds), std::memory_order_relaxed); }
 
     private:
@@ -393,10 +371,7 @@ namespace synapsys::network {
             buffer.clear();
         }
 
-        /**
-         * @brief A half-written frame leaves the peer reading at the wrong offset for good, so the write half is closed
-         * and the connection dies instead of carrying on misaligned. Returns false.
-         */
+        /** @brief A half-written frame leaves the peer misaligned for good, so the write half is closed. Returns false. */
         static bool abandon(SocketType sock, size_t totalSent) {
             if (totalSent > 0) {
                 qWarning() << "Closing socket" << sock
@@ -406,10 +381,7 @@ namespace synapsys::network {
             return false;
         }
 
-        /**
-         * @brief Ends both halves of a connection whose peer stopped reading, so the reader here sees the end too.
-         * Returns false.
-         */
+        /** @brief Ends both halves of a connection whose peer stopped reading, so the reader here sees the end too. */
         static bool drop(SocketType sock) {
             shutdownBoth(sock);
             return false;

@@ -3,21 +3,10 @@
  * @brief Polls and forms: messages that carry a card people answer on.
  * @author SashexSRB
  *
- * A poll or a form is a message of kind "poll" or "form". Its words, the
- * question and the options, or the title, description and questions, are its
- * content, sealed under the channel's key like any message's. What the server
- * needs to count votes and check answers is sent beside them in the clear:
- * how many options a poll has and how it is answered, each question's type,
- * whether it must be answered and how many choices it offers. That shape is
- * the Spec; the server keeps it, with the votes or the answers, and sends
- * the card's state with the message.
- *
- * A vote picks options by their place. An answer to a question says what
- * was given, by the question's place: written answers sealed like the
- * content, choices by their places, a number, a date or a point on the scale
- * as themselves.
- *
- * Kept byte-identical between the server and the client.
+ * A message of kind "poll" or "form". Its words are sealed under the channel's key like any message's; the Spec (option
+ * count and answer mode, each question's type, whether it is required, how many choices) goes beside them in the clear so
+ * the server can count votes and check answers. Votes pick options by place; answers name their question by place: written
+ * ones sealed, choices by place, a number, date or scale point as itself. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -39,7 +28,7 @@ namespace synapsys::model::cards {
     inline const QString kPoll = QStringLiteral("poll");
     inline const QString kForm = QStringLiteral("form");
 
-    /** @return Whether a message kind is a card. */
+    /** @brief Whether a message kind is a card. */
     inline bool isCardKind(const QString& kind) { return kind == kPoll || kind == kForm; }
 
     // --- Limits, the same on both sides ---------------------------------------
@@ -88,7 +77,7 @@ namespace synapsys::model::cards {
         return QStringLiteral("short");
     }
 
-    /** @return The type a key names; false in @p ok for none. */
+    /** @brief The type a key names; false in @p ok for none. */
     inline QuestionType questionTypeFrom(const QString& key, bool* ok) {
         static const QVector<QuestionType> all{ QuestionType::Short, QuestionType::Paragraph, QuestionType::One,
                                                 QuestionType::Several, QuestionType::Number, QuestionType::Date,
@@ -99,7 +88,7 @@ namespace synapsys::model::cards {
         return QuestionType::Short;
     }
 
-    /** @return Whether a question of this type offers choices. */
+    /** @brief Whether a question of this type offers choices. */
     inline bool hasChoices(QuestionType t) { return t == QuestionType::One || t == QuestionType::Several; }
 
     /** @brief One question's shape. */
@@ -127,7 +116,7 @@ namespace synapsys::model::cards {
             return QJsonObject{ {"options", options}, {"multiple", multiple}, {"showVoters", showVoters} };
         }
 
-        /** @return The spec in @p o; false in @p ok when it is not one. */
+        /** @brief The spec in @p o; false in @p ok when it is not one. */
         static PollSpec fromJson(const QJsonObject& o, bool* ok) {
             PollSpec s;
             const bool shaped = o["options"].isDouble() && o["multiple"].isBool() && o["showVoters"].isBool();
@@ -152,7 +141,7 @@ namespace synapsys::model::cards {
             return QJsonObject{ {"questions", qs} };
         }
 
-        /** @return The spec in @p o; false in @p ok when it is not one. */
+        /** @brief The spec in @p o; false in @p ok when it is not one. */
         static FormSpec fromJson(const QJsonObject& o, bool* ok) {
             FormSpec s;
             bool good = o["questions"].isArray();
@@ -244,8 +233,7 @@ namespace synapsys::model::cards {
 
     /**
      * @brief Checks a vote against a poll: places that exist, each once, one at most unless several may be picked.
-     * @param picks The options picked; empty to take a vote back.
-     * @return The places, sorted, or nothing in @p ok when the vote does not fit.
+     * Empty @p picks takes a vote back. Returns the places sorted; @p ok is false when the vote does not fit.
      */
     inline QVector<int> checkVote(const PollSpec& spec, const QJsonArray& picks, bool* ok) {
         QVector<int> out;
@@ -264,19 +252,13 @@ namespace synapsys::model::cards {
         return good ? out : QVector<int>{};
     }
 
-    /** @return The length of a sealed written answer, in code points: what the transform keeps. */
+    /** @brief The length of a sealed written answer, in code points: what the transform keeps. */
     inline int codePoints(const QString& s) { return static_cast<int>(s.toUcs4().size()); }
 
     /**
      * @brief Checks a response against a form.
-     *
-     * One entry per question answered, in any order, each at most once; every
-     * required question answered; each answer of the kind its question asks
-     * for. Written answers are sealed and are checked for length only.
-     *
-     * @param answers As sent: [{q, text | picks | number | date | scale}].
-     * @param error Set to why, when it does not fit.
-     * @return Whether it fits.
+     * Each question answered at most once, in any order, every required one answered, each answer of its question's kind;
+     * written answers are sealed, so only their length is checked. @p answers: [{q, text | picks | number | date | scale}].
      */
     inline bool checkResponse(const FormSpec& spec, const QJsonArray& answers, QString* error) {
         auto fail = [error](const char* why) { if (error) *error = QString::fromLatin1(why); return false; };
@@ -358,11 +340,7 @@ namespace synapsys::model::cards {
 
     // --- A card's state, as sent with its message --------------------------------
 
-    /**
-     * @return Whether a card no longer takes votes or answers: closed by hand, or past its closing time.
-     * @param card The card as sent.
-     * @param now The time now.
-     */
+    /** @brief Whether a card as sent no longer takes votes or answers: closed by hand, or past its closing time. */
     inline bool isClosed(const QJsonObject& card, const QDateTime& now) {
         if (card["closed"].toBool()) return true;
         const QDateTime at = QDateTime::fromString(card["closesAt"].toString(), Qt::ISODateWithMs);

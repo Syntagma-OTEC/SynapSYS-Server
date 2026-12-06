@@ -3,13 +3,8 @@
  * @brief Announcement posts: what they say, and how it is kept in a message.
  * @author SashexSRB
  *
- * A post is a message of kind "post" in an announcements channel, written by
- * whoever may create posts there. Its content, sealed under the channel's key
- * like any message's, is a title and a body: the body is message markup, its
- * cover picture the one image it carries, laid out beside, above or below
- * the words as its author chose. Its comments are a thread started from it.
- *
- * Kept byte-identical between the server and the client.
+ * A message of kind "post", sealed under the channel's key like any message's: a title and a body in message markup whose one
+ * image is the cover, laid out as its author chose. Its comments are a thread started from it. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -35,7 +30,7 @@ namespace synapsys::model::posts {
         ImageLast     ///< Across the card, under the words.
     };
 
-    /** @return How a layout is written in a post's content. */
+    /** @brief How a layout is written in a post's content. */
     inline QString layoutKey(Layout layout) {
         switch (layout) {
             case Layout::ImageRight: return QStringLiteral("right");
@@ -46,7 +41,7 @@ namespace synapsys::model::posts {
         return QStringLiteral("banner");
     }
 
-    /** @return The layout written as @p key; a banner for anything else. */
+    /** @brief The layout written as @p key; a banner for anything else. */
     inline Layout layoutFromKey(const QString& key) {
         if (key == QLatin1String("right")) return Layout::ImageRight;
         if (key == QLatin1String("left"))  return Layout::ImageLeft;
@@ -61,7 +56,7 @@ namespace synapsys::model::posts {
         Layout  layout = Layout::Banner;
         bool    confirm = false;   ///< It asks its readers to press Got it; the server keeps who did.
 
-        /** @brief A banner, which every post was before there were others, is not written. */
+        /** @brief Writes the words; a banner is left out, since readers take it as the default. */
         QJsonObject toJson() const {
             QJsonObject o{ {"title", title}, {"body", body} };
             if (layout != Layout::Banner) o["layout"] = layoutKey(layout);
@@ -94,9 +89,7 @@ namespace synapsys::model::posts {
 
     /**
      * @brief A post waiting to go out: sealed as it will be sent, with the files it names, at a time.
-     *
-     * Copies of one post going to several channels share a group, edited and
-     * cancelled together; each is sealed under its own channel's key.
+     * Copies going to several channels share a group, edited and cancelled together; each is sealed under its own channel's key.
      */
     struct ScheduledPost {
         quint64 id = 0;

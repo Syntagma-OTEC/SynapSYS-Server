@@ -3,19 +3,10 @@
  * @brief A thread: a conversation branching off a text channel.
  * @author SashexSRB
  *
- * A thread belongs to the channel it was started in, and is seen, read and
- * written in by whoever may do so there; it has no permissions of its own.
- * A private one is further seen only by its starter, the people and roles
- * put in it, and whoever manages private threads there.
- * Its messages are ordinary messages whose channel is the thread, sealed
- * under the channel's key. It may start from a message of the channel, which
- * then carries the thread's id, or from nothing.
- *
- * Those who started it, wrote in it or chose to follow it follow it. The
- * channel list shows a thread under its channel while it is active, and for
- * as long as one follows it.
- *
- * Kept byte-identical between the server and the client.
+ * A thread has no permissions of its own: whoever may see, read and write in its channel may do so in it. A private one is
+ * seen only by its starter, the people and roles put in it, and who manages private threads there. Its messages are ordinary
+ * messages sealed under the channel's key; a starter message carries the thread's id. Those who started it, wrote in it or
+ * chose to follow it follow it; the channel list shows it while active and while one follows it. Kept byte-identical on both sides.
  */
 
 #pragma once
@@ -73,20 +64,20 @@ namespace synapsys::model {
         QVector<quint64> members;                    ///< A private thread's people, put in by name.
         bool             hidden = false;             ///< Read from hiddenJson(): only known to be there, private.
 
-        /** @return Whether the channel list shows it to @p userId at @p now. */
+        /** @brief Whether the channel list shows it to @p userId at @p now. */
         bool shownTo(quint64 userId, const QDateTime& now) const {
             if (archived) return false;
             return followers.contains(userId)
                 || (lastActivity.isValid() && lastActivity.secsTo(now) <= kThreadActiveSeconds);
         }
 
-        /** @return Whether @p userId, holding @p held, is in it: always for a thread that is not private. Not who manages them. */
+        /** @brief Whether @p userId, holding @p held, is in it: always for a thread that is not private. Not who manages them. */
         bool lets(quint64 userId, const QVector<quint64>& held) const {
             if (!isPrivate || userId == createdBy || members.contains(userId)) return true;
             return std::any_of(roles.cbegin(), roles.cend(), [&held](quint64 role) { return held.contains(role); });
         }
 
-        /** @return What one who is not in a private thread is told of it: that it is there, and nothing of what it is. */
+        /** @brief What one who is not in a private thread is told of it: that it is there, and nothing of what it is. */
         QJsonObject hiddenJson() const {
             QJsonObject o{ {"id", QString::number(id)}, {"channelId", QString::number(channelId)}, {"private", true}, {"hidden", true} };
             if (starterMessageId != 0) o["starterMessageId"] = QString::number(starterMessageId);

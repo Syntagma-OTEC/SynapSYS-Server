@@ -3,35 +3,33 @@
 #include <sodium.h>
 
 #include <stdexcept>
-#include <utility>   // std::swap, used by scramble()
+#include <utility>
 
-// Implementation detail: nothing here is referenced outside this file.
 namespace {
 
-/** @brief Maximum Unicode code point (exclusive upper bound used for modular arithmetic). */
+/** @brief Exclusive upper bound of Unicode code points. */
 static const uint32_t UNICODE_MAX = 0x110000;
 
-// The surrogate block is removed from the index space all cipher arithmetic
-// runs in: a lone surrogate would be replaced with U+FFFD by Qt's strict UTF-8
-// decoder further down the pipeline, corrupting the ciphertext before it is sent.
+// All cipher arithmetic skips the surrogate block: Qt's strict UTF-8 decoder would turn a
+// lone surrogate into U+FFFD and corrupt the ciphertext before it is sent.
 static const uint32_t SURROGATE_LO = 0xD800u;
 static const uint32_t SURROGATE_SPAN = 0x800u; // D800..DFFF inclusive = 2048 values
 
 /** @brief Valid (non-surrogate) code points across the full Unicode range. */
 static const uint32_t VALID_RANGE = UNICODE_MAX - SURROGATE_SPAN;
 
-/** @brief Maps a valid Unicode scalar value to a dense index with the surrogate hole removed. */
+/** @brief Maps a Unicode scalar value to a dense index with the surrogate hole removed. */
 static inline uint32_t toDenseIndex(uint32_t cp) {
     return (cp < SURROGATE_LO) ? cp : (cp - SURROGATE_SPAN);
 }
 
-/** @brief Inverse of toDenseIndex: maps a dense index back to a valid Unicode scalar value. */
+/** @brief Inverse of toDenseIndex. */
 static inline uint32_t fromDenseIndex(uint32_t idx) {
     return (idx < SURROGATE_LO) ? idx : (idx + SURROGATE_SPAN);
 }
 
-// SplitMix64, fully specified so it can be reimplemented outside Qt. Not
-// cryptographically secure: only derives obfuscation parameters, never secrets.
+// SplitMix64, fully specified so it can be reimplemented outside Qt. Not cryptographically
+// secure: it derives obfuscation parameters only, never secrets.
 class DeterministicRng {
 public:
     explicit DeterministicRng(uint32_t seed) : state(seed) {}
@@ -67,16 +65,13 @@ NCCrypt::NCCrypt(uint32_t key) : rotorKey(key) {
 }
 
 
-// --- Public API ---
-
 std::string NCCrypt::msgEncrypt(const std::string& msg) {
     uint32_t nonce;
     randombytes_buf(&nonce, sizeof(nonce));
     MsgParams mp = deriveParams(nonce);
     HeaderMask hm = deriveHeaderMask();
 
-    // Halves sized for VALID_RANGE rather than 16 bits, so two code points still
-    // cover the full nonce and neither can land in the surrogate hole.
+    // Halves sized for VALID_RANGE, not 16 bits: two code points cover the whole nonce, neither a surrogate.
     uint32_t hiRaw = nonce / VALID_RANGE;
     uint32_t loRaw = nonce % VALID_RANGE;
     uint32_t encHi = (hiRaw + hm.maskHi) % VALID_RANGE;
@@ -145,8 +140,6 @@ NCCrypt::MsgParams NCCrypt::deriveParams(uint32_t nonce) const {
 }
 
 
-// --- UTF-8 <-> code point helpers ---
-
 std::vector<char32_t> NCCrypt::utf8Decode(const std::string& input) {
     std::vector<char32_t> out;
     out.reserve(input.size());
@@ -205,7 +198,7 @@ std::string NCCrypt::utf8Encode(const std::vector<char32_t>& input) {
 }
 
 
-// --- Layer 1: scramble - key-independent, symmetric (operates on code points) ---
+// --- Layer 1: key-independent pair swap ---
 
 std::vector<char32_t> NCCrypt::scramble(std::vector<char32_t> input) {
     for (size_t i = 0; i + 1 < input.size(); i += 2)
@@ -215,12 +208,11 @@ std::vector<char32_t> NCCrypt::scramble(std::vector<char32_t> input) {
 
 
 std::vector<char32_t> NCCrypt::unscramble(const std::vector<char32_t>& input) {
-    // Same as scramble (swapping twice restores)
     return scramble(input);
 }
 
 
-// --- Layer 2: Enigma-style rotor transform - fully keyed ---
+// --- Layer 2: keyed rotor transform ---
 
 NCCrypt::Rotor NCCrypt::makeRotor(int seed, uint32_t position) const {
     DeterministicRng rng(static_cast<uint32_t>(seed) ^ rotorKey);

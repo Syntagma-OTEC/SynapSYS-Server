@@ -3,14 +3,9 @@
  * @brief The server's rules: what they say, and agreeing to them.
  * @author SashexSRB
  *
- * A server has one rules channel at most. Its rules are a title, an
- * introduction and numbered rules, each a title and an explanation; their
- * words are sealed under the channel's key like a message's. Each save is a
- * new version. A version may ask everyone to agree again: until a member has
- * agreed to it, they read but do not write, anywhere, unless they own the
- * server or manage its channels.
- *
- * Kept byte-identical between the server and the client.
+ * One rules channel per server at most. Its words are sealed under the channel's key like a message's; each save is a new
+ * version. A version may ask everyone to agree again: until a member agrees, they read but write nowhere, unless they own
+ * the server or manage its channels. Kept byte-identical on both sides.
  */
 
 #pragma once

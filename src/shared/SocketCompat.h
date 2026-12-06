@@ -1,15 +1,9 @@
 /**
  * @file SocketCompat.h
  * @brief The platform differences SecureLayer would otherwise have to carry.
+ * Byte-identical in server and client, so SecureLayer.h can be too. All Windows/POSIX
+ * differences live here; the Windows branches are unused on the POSIX-only server.
  * @author SashexSRB
- *
- * Kept byte-identical between the server and the client, like SecureProtocol.h,
- * so SecureLayer.h can be too. Everything that differs between Windows and
- * POSIX lives here and nowhere else.
- *
- * The server builds only for POSIX today, so its Windows branches are dead
- * code there. They stay anyway: one shared file with an unused branch is
- * cheaper to maintain than two files that drift.
  */
 
 #pragma once
@@ -33,12 +27,7 @@ namespace synapsys::network {
     using SocketType = int;
 #endif
 
-    /**
-     * @brief Flags every send() uses.
-     *
-     * MSG_NOSIGNAL keeps a write to an already-closed peer from raising
-     * SIGPIPE and killing the process. Windows never raises it.
-     */
+    /** @brief Flags every send() uses: MSG_NOSIGNAL stops a write to a closed peer raising SIGPIPE (Windows never does). */
 #ifdef _WIN32
     inline constexpr int kSendFlags = 0;
 #else
@@ -50,16 +39,8 @@ namespace synapsys::network {
 
     /**
      * @brief One send() that never waits for room.
-     *
-     * MSG_DONTWAIT makes the attempt non-blocking without touching the
-     * socket's own mode, which matters because the reactor thread is reading
-     * the same descriptor and expects its recv() to keep blocking. Windows has
-     * no such flag, so there @ref prepareSend bounds the wait instead.
-     *
-     * @param sock Socket to write to.
-     * @param data Bytes to write.
-     * @param length How many of them.
-     * @return What send() returned: bytes written, or negative on failure.
+     * MSG_DONTWAIT leaves the socket's mode alone: the reactor thread reads the same descriptor
+     * and expects recv() to keep blocking. Windows lacks the flag, so @ref prepareSend bounds the wait.
      */
     inline long platformSend(SocketType sock, const char* data, size_t length) {
 #ifdef _WIN32
@@ -69,12 +50,7 @@ namespace synapsys::network {
 #endif
     }
 
-    /**
-     * @brief Waits until @p sock has room, or the wait runs out.
-     * @param sock Socket to wait on.
-     * @param milliseconds How long to wait at most.
-     * @return false on timeout or error; true if a send is worth attempting.
-     */
+    /** @brief Waits until @p sock has room, or the wait runs out. @return false on timeout or error. */
     inline bool waitWritable(SocketType sock, int milliseconds) {
 #ifdef _WIN32
         WSAPOLLFD p{};
@@ -86,16 +62,12 @@ namespace synapsys::network {
         p.fd     = sock;
         p.events = POLLOUT;
         const int ready = ::poll(&p, 1, milliseconds);
-        // EINTR counts as writable so the caller re-checks its own deadline
-        // rather than restarting this wait with a fresh full timeout.
+        // EINTR counts as writable so the caller re-checks its deadline instead of a fresh full wait.
         return ready > 0 || (ready < 0 && errno == EINTR);
 #endif
     }
 
-    /**
-     * @brief Closes the writing half of @p sock, leaving reads alone.
-     * @param sock Socket to half-close.
-     */
+    /** @brief Closes the writing half of @p sock, leaving reads alone. */
     inline void shutdownWrite(SocketType sock) {
 #ifdef _WIN32
         ::shutdown(sock, SD_SEND);
@@ -106,12 +78,7 @@ namespace synapsys::network {
 
     /**
      * @brief Shuts both halves down, so whoever reads the socket sees it end.
-     *
-     * For a peer that has stopped taking what is sent to it: closing only the
-     * write side would leave it able to keep the connection, and its slot,
-     * for as long as it liked.
-     *
-     * @param sock The socket.
+     * For a peer that stopped reading: closing only the write side would let it keep the connection, and its slot.
      */
     inline void shutdownBoth(SocketType sock) {
 #ifdef _WIN32
@@ -122,12 +89,8 @@ namespace synapsys::network {
     }
 
     /**
-     * @brief Whether the last send() failed only because it timed out.
-     *
-     * On Windows a socket Qt has made non-blocking says WSAEWOULDBLOCK
-     * where a blocking one would have waited: no room yet, not an error.
-     *
-     * @return true if the peer simply is not reading.
+     * @brief Whether the last send() failed only for want of room (EAGAIN, or a Windows timeout), not an error.
+     * On Windows a socket Qt made non-blocking says WSAEWOULDBLOCK for "no room yet", not an error.
      */
     inline bool sendTimedOut() {
 #ifdef _WIN32
@@ -138,10 +101,7 @@ namespace synapsys::network {
 #endif
     }
 
-    /**
-     * @brief Whether the last send() was interrupted and should be retried.
-     * @return true on EINTR; never true on Windows.
-     */
+    /** @brief Whether the last send() was interrupted and should be retried. @return true on EINTR; never on Windows. */
     inline bool sendInterrupted() {
 #ifdef _WIN32
         return false;
@@ -152,14 +112,8 @@ namespace synapsys::network {
 
     /**
      * @brief Bounds how long one send() to @p sock may block.
-     *
-     * Nothing to do on POSIX, where @ref platformSend never blocks. On Windows
-     * there is no MSG_DONTWAIT, so SO_SNDTIMEO is what stops a single write
-     * waiting forever on a peer that has stopped reading. Cheap enough to do
-     * per frame, which is why it is here rather than at a connection setup
-     * site someone can forget.
-     *
-     * @param sock Socket to configure.
+     * No-op on POSIX, where @ref platformSend never blocks. On Windows SO_SNDTIMEO stops a write waiting
+     * forever on a peer that stopped reading; set per frame so no connection setup site can forget it.
      */
     inline void prepareSend(SocketType sock) {
 #ifdef _WIN32

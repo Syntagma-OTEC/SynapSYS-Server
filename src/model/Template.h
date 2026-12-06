@@ -3,17 +3,9 @@
  * @brief A server template to import: roles, categories, channels and who may do what in them.
  * @author SashexSRB
  *
- * The owner can start a server, or add to one, from a template made in
- * another app. The client reads that app's JSON, shows what it would bring,
- * and turns what the owner keeps into a Plan in SynapSYS's own terms. The
- * server checks the plan as strictly as anything else a client sends and
- * applies it in one go; the other app's format never reaches it.
- *
- * Nothing in a plan has an id yet, so roles, categories and channels are
- * named by short references ("r3", "k1", "c12") and the overwrites point at
- * those. The server answers with the id each reference was given.
- *
- * Kept byte-identical between the server and the client.
+ * The client turns another app's template into a Plan; the server checks it as strictly as any client input and
+ * applies it in one go, never seeing the other format. Nothing has an id yet, so items go by references ("r3", "k1",
+ * "c12") and the server answers with the id each was given. Kept byte-identical between the server and the client.
  */
 
 #pragma once
@@ -46,10 +38,9 @@ namespace synapsys::model::tmpl {
     /** @brief Longest reference. */
     inline constexpr int kMaxRefChars = 12;
 
-    /** @brief Most categories a server may have once a plan is applied. */
+    /** @brief Most categories, then most channels, a server may hold; a plan must fit, and so must a reflex's new channel. */
     inline constexpr int kMaxServerCategories = 500;
 
-    /** @brief Most channels a server may have once a plan is applied. */
     inline constexpr int kMaxServerChannels = 2000;
 
     /** @return What an overwrite names instead of a role reference to mean @everyone. */
@@ -87,12 +78,7 @@ namespace synapsys::model::tmpl {
         QVector<PlanOverwrite> overwrites;
     };
 
-    /**
-     * @brief A channel to make, in one of the plan's categories.
-     *
-     * Synced with its category, or holding exactly the overwrites listed as
-     * a set of its own: none listed then means none apply there.
-     */
+    /** @brief A channel to make, in one of the plan's categories: synced with it, or exactly the overwrites listed (none means none apply). */
     struct PlanChannel {
         QString ref;
         QString category;          ///< The category's reference.
@@ -158,15 +144,8 @@ namespace synapsys::model::tmpl {
 
         /**
          * @brief Reads a plan, refusing anything malformed, oversized or self-contradictory.
-         *
-         * Checks everything that needs no knowledge of the server: shapes and
-         * types, counts and lengths, references that are well-formed, unique
-         * and lead somewhere, permissions within what each place may carry,
-         * and at most one Rules channel. Whether the names are free and the
-         * server has room is the server's to check.
-         *
-         * @param o The JSON.
-         * @return The plan, or nothing.
+         * Checks all that needs no server knowledge: shapes, counts, lengths, references (well-formed, unique, leading
+         * somewhere), permissions each place may carry, at most one Rules channel. Free names and room are the server's to check.
          */
         static std::optional<Plan> fromJson(const QJsonObject& o) {
             Plan plan;
@@ -268,8 +247,7 @@ namespace synapsys::model::tmpl {
                 role.mentionable = r["mentionable"].toBool();
                 if (!bitsOf(r["permissions"], role.permissions) || (role.permissions & ~kAllPermissions)) return std::nullopt;
 
-                // A divider is a heading and nothing else: no overwrite may name
-                // it, so its reference is not one an overwrite can use.
+                // A divider is only a heading: its reference is not one an overwrite may name.
                 if (r.contains("divider") && !r["divider"].isBool()) return std::nullopt;
                 role.divider = r["divider"].toBool();
                 if (role.divider && (role.color != 0 || role.hoist || role.mentionable || role.permissions != 0)) return std::nullopt;

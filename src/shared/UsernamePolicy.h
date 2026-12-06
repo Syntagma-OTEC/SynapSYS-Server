@@ -1,11 +1,8 @@
 /**
  * @file UsernamePolicy.h
  * @brief The one definition of what a username may look like.
+ * Applied at registration and rename, so no name can pose as an account id or render like a moderator's.
  * @author SashexSRB
- *
- * Applied at registration and at rename. Without it a name can be any length
- * and any characters, which is how a member registers a name that is also
- * someone's account id, or one that renders exactly like a moderator's.
  */
 
 #pragma once
@@ -25,14 +22,8 @@ namespace synapsys::utils {
 
     /**
      * @brief Whether a username is acceptable.
-     *
-     * ASCII letters, digits, dot, underscore and hyphen; starts and ends with
-     * a letter or digit; three to thirty-two characters. Never thirty-two hex
-     * digits, because that is the shape of an account id and recovery must
-     * be able to tell the two apart.
-     *
-     * @param username The name to check, already trimmed.
-     * @return true if it may be used.
+     * ASCII letters, digits, dot, underscore, hyphen; letter or digit at both ends; 3 to 32 characters. Never
+     * 32 hex digits, the shape of an account id, which recovery must tell apart. @p username: already trimmed.
      */
     inline bool isValidUsername(const QString& username) {
         if (username.size() < kUsernameMinLength || username.size() > kUsernameMaxLength)
@@ -49,14 +40,7 @@ namespace synapsys::utils {
 
     /**
      * @brief What a username looks like at a glance, for telling look-alikes apart.
-     *
-     * Lower-cased, with the letters and digits that pass for one another in
-     * most fonts folded together: 0 and o; 1, i and l; rn and m; vv and w.
-     * Two names with the same skeleton can be told apart only by looking
-     * closely, so only one of them may exist.
-     *
-     * @param username A valid username.
-     * @return Its skeleton.
+     * Lower-cased, with 0/o, 1/i/l, rn/m and vv/w folded together. Only one name per skeleton may exist.
      */
     inline QString usernameSkeleton(const QString& username) {
         QString s = username.toLower();
@@ -70,17 +54,8 @@ namespace synapsys::utils {
 
     /**
      * @brief The Latin letter another letter passes for, if any.
-     *
-     * Cyrillic, Greek and Armenian letters drawn the same as Latin ones in
-     * most fonts; Latin's own variants that look like plain letters, such as
-     * the dotless i and the small capitals; and the strokes that pass for an
-     * l. Lower case only: callers lower the case first.
-     *
-     * Kept byte-identical in the client, which compares names it is told
-     * against the ones it has pinned.
-     *
-     * @param c A lower-case character.
-     * @return Its Latin look-alike, or @p c itself.
+     * Covers Cyrillic, Greek, Armenian, Latin variants, small capitals and l-like strokes. @p c: lower case only.
+     * Byte-identical in the client, which compares names it is told against the ones it pinned.
      */
     inline QChar latinLookAlike(QChar c) {
         static const QHash<char16_t, char16_t> table = {
@@ -111,17 +86,8 @@ namespace synapsys::utils {
 
     /**
      * @brief The Latin letter a capital of another script passes for, if any.
-     *
-     * Asked before the case is lowered: some capitals look Latin while their
-     * small letters look like a different Latin letter, or none (Greek Mu,
-     * Eta, Nu and Upsilon lower to letters drawn as u, n, v and u; Zeta to
-     * one drawn as nothing Latin). Cherokee is all capitals to the eye, its
-     * small letters included, and none of it lowers to Latin.
-     *
-     * Kept byte-identical in the client, like latinLookAlike().
-     *
-     * @param c Any character.
-     * @return Its Latin look-alike in lower case, or @p c itself.
+     * Asked before lowering: Greek Mu, Eta, Nu, Upsilon and Zeta lower to other look-alikes or none, and
+     * Cherokee looks all capitals and lowers to nothing Latin. Byte-identical in the client. @return lower case.
      */
     inline QChar capitalLookAlike(QChar c) {
         static const QHash<char16_t, char16_t> table = {
@@ -154,13 +120,7 @@ namespace synapsys::utils {
 
     /**
      * @brief Whether a name mixes Latin letters with letters of a script that has Latin look-alikes.
-     *
-     * A name written in one script is a name; one that puts a Cyrillic,
-     * Greek, Armenian or Cherokee letter among Latin ones is nearly always
-     * pretending to be a Latin name it is not.
-     *
-     * @param name Any name.
-     * @return true if it mixes them.
+     * A Cyrillic, Greek, Armenian or Cherokee letter among Latin ones nearly always poses as another name.
      */
     inline bool mixesLookAlikeScripts(const QString& name) {
         bool latin = false, other = false;
@@ -180,17 +140,8 @@ namespace synapsys::utils {
 
     /**
      * @brief What any name looks like at a glance, whatever script and marks it is written in.
-     *
-     * For display names, which may be anything, against usernames, which
-     * are plain ASCII: compatibility forms unfolded (full-width, bold
-     * mathematical letters), accents dropped, other scripts' look-alike
-     * capitals made Latin before the case is lowered and their small letters
-     * after, and everything that is not a letter or digit left out, spaces
-     * and dots included. Then usernameSkeleton(). Two
-     * names with the same key pass for each other on screen.
-     *
-     * @param name Any name.
-     * @return Its key.
+     * Compares display names to usernames: NFKD, accents and non-alphanumerics (spaces, dots) dropped, look-alike
+     * capitals then small letters made Latin, then usernameSkeleton(). Equal keys pass for each other on screen.
      */
     inline QString lookAlikeKey(const QString& name) {
         const QString unfolded = name.normalized(QString::NormalizationForm_KD);

@@ -3,28 +3,12 @@
  * @brief What counts as a word to search, in a message and in a query.
  * @author SashexSRB
  *
- * A message is searched by its words. A word is a run of letters and digits;
- * a character from a script written without spaces (Chinese, Japanese) is a
- * word by itself. Words are folded before they are compared: decomposed,
- * stripped of accents and case-folded, so "Café", "cafe" and "CAFÉ" are the
- * same word.
- *
- * A query is words too. Each must begin a word of the message, so "deploy"
- * finds "deployment"; a word in quotes must be a whole word. All of them must
- * be there, in any order.
- *
- * The markup a message carries is not its text. A forward's header (see
- * Forward.h) is skipped like a reply's, and a forward's mentions count for
- * nothing. Images, files and videos
- * count by their file names; a link preview by its site and title; the
- * server's emoji and stickers by their names; mentions and channel links by
- * nothing. The tokens also carry the keys the blobs are
- * encrypted under, which is why they are taken apart here and never searched
- * as text. The patterns follow the client's MessageMarkup and change with it.
- *
- * The server indexes channels with this; the client searches conversations,
- * which only it can read, and marks the words it found. Kept byte-identical
- * between the server and the client, so both agree on what matched.
+ * A word is a run of letters and digits, or one character of a script written without spaces, folded (decomposed,
+ * no accents, case-folded) before comparing. Query words must begin a message word, quoted ones match whole, all
+ * in any order. Markup is not text: attachments count by file name, a preview by site and title, server emoji by
+ * name; reply and forward headers and mentions by nothing. Tokens carry blob keys, so they are taken apart here,
+ * never searched as text; the patterns follow the client's MessageMarkup. The server indexes channels with this and
+ * the client searches what only it can read; kept byte-identical between the two so both agree on what matched.
  */
 
 #pragma once
@@ -85,10 +69,7 @@ namespace synapsys::model::search {
             || (c >= 0x20000 && c <= 0x3134F);  // CJK extensions B and on
     }
 
-    /**
-     * @brief Calls @p f(start, length) for every word of @p text, in order.
-     * @param text Text as written: positions are into it, so they can be marked.
-     */
+    /** @brief Calls @p f(start, length) for every word of @p text, in order; positions are into the text as written, for marking. */
     template <typename F>
     inline void eachWord(const QString& text, F&& f) {
         const int n = static_cast<int>(text.size());
@@ -121,10 +102,7 @@ namespace synapsys::model::search {
         if (start >= 0) f(start, n - start);
     }
 
-    /**
-     * @brief A word as it is compared: decomposed, without accents, case-folded, cut short.
-     * @param word One word, as eachWord() finds it.
-     */
+    /** @brief A word, as eachWord() finds it, as it is compared: decomposed, without accents, case-folded, cut short. */
     inline QString fold(const QString& word) {
         const QString decomposed = word.normalized(QString::NormalizationForm_KD);
         QString out;
@@ -156,11 +134,7 @@ namespace synapsys::model::search {
         bool operator==(const Term& o) const { return word == o.word && exact == o.exact; }
     };
 
-    /**
-     * @brief The words of a query, quoted ones whole.
-     * @param query What was typed, filters already taken out.
-     * @return At most kMaxTerms terms, each once.
-     */
+    /** @brief The words of a query, quoted ones whole: at most kMaxTerms, each once. @p query: filters already taken out. */
     inline QVector<Term> terms(const QString& query) {
         QVector<Term> out;
         const QString q = query.left(kMaxQueryChars);
@@ -245,10 +219,7 @@ namespace synapsys::model::search {
         }
     }
 
-    /**
-     * @brief The searchable side of a message's plain text.
-     * @param content The text as its author wrote it, markup and all.
-     */
+    /** @brief The searchable side of a message's plain text. @p content: as written, markup and all. */
     inline Searchable searchable(const QString& content) {
         using namespace detail;
         Searchable out;

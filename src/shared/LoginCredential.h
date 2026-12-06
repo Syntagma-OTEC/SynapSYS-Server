@@ -1,24 +1,10 @@
 /**
  * @file LoginCredential.h
  * @brief What a password and a backup code become before they leave the device.
- *
- * Kept identical in the client and the server, like SecureProtocol.h: the
- * server derives the bootstrapped owner's credential with it, and the tests
- * derive theirs.
- *
- * The login credential is Argon2id over the password, salted with the
- * account's own salt mixed with the server's identity key. What one server is
- * sent therefore logs in nowhere else, not even to an account with the same
- * name and password on another server, and a server that has it still pays
- * an Argon2 for every guess at the password behind it. Since protocol 53 it
- * runs at the moderate limits, and the server keeps only a keyed hash of it
- * (CredentialVerifier.h): the cost of a guess is paid here, once.
- * The interactive one from before is still made while an account converts.
- *
- * A backup code is generated on the device and never sent. What the server
- * holds and is sent is a verifier, Argon2id over the code; the local vault is
- * wrapped under a secret derived from the code under another domain, so the
- * server never learns anything that opens it.
+ * Identical in client and server. The credential is Argon2id (moderate limits) over the password, salted with
+ * the account salt mixed with the server identity key: it logs in nowhere else, and every guess costs an Argon2.
+ * The server keeps only a keyed hash of it (CredentialVerifier.h). A backup code never leaves the device: the
+ * server gets an Argon2id verifier; the vault key comes from the code under another domain, so it opens nothing.
  * @author SashexSRB
  */
 
@@ -58,10 +44,7 @@ namespace synapsys::auth {
             bytes.clear();
         }
 
-        /**
-         * @brief Argon2id into kCredentialBytes, at the interactive limits unless told otherwise.
-         * @throws std::runtime_error if libsodium fails, which is running out of memory.
-         */
+        /** @brief Argon2id into kCredentialBytes, interactive limits by default. @throws std::runtime_error when out of memory. */
         inline QByteArray argon2id(const QByteArray& secret, const unsigned char* salt,
                                    unsigned long long ops = crypto_pwhash_OPSLIMIT_INTERACTIVE,
                                    size_t mem = crypto_pwhash_MEMLIMIT_INTERACTIVE) {
@@ -80,10 +63,7 @@ namespace synapsys::auth {
                                   const QByteArray& tag, unsigned long long ops, size_t mem);
     }
 
-    /**
-     * @brief Whether @p text is shaped like a login salt: 32 hex characters.
-     * @param text The salt as sent.
-     */
+    /** @brief Whether @p text is shaped like a login salt: 32 hex characters. */
     inline bool isLoginSalt(const QString& text) {
         if (text.size() != 2 * kLoginSaltBytes) return false;
         for (const QChar c : text)
@@ -99,12 +79,8 @@ namespace synapsys::auth {
 
     /**
      * @brief Whether @p text is shaped like a resume token: 96 lowercase hex characters.
-     *
-     * A resume token logs a device back in without its password, once: each
-     * use hands back the next. The first 32 characters name the device's
-     * chain of tokens, the other 64 are the secret.
-     *
-     * @param text The token as sent.
+     * It logs a device back in without its password, once; each use hands back the next.
+     * The first 32 characters name the device's token chain, the other 64 are the secret.
      */
     inline bool isResumeToken(const QString& text) {
         if (text.size() != 2 * (kResumeChainBytes + kResumeSecretBytes)) return false;
@@ -123,16 +99,8 @@ namespace synapsys::auth {
 
     /**
      * @brief The login credential for one password on one server.
-     *
-     * The password is taken exactly as typed, not trimmed: every place that
-     * asks for it has to hand it over the same way.
-     *
-     * @param password The password.
-     * @param saltHex The account's login salt.
-     * @param serverIdentityKey The server's Ed25519 identity key, as pinned.
-     * @return 64 lowercase hex characters.
-     * @throws std::invalid_argument for a malformed salt or key.
-     * @throws std::runtime_error if Argon2id fails.
+     * The password is taken exactly as typed, never trimmed, at every call site. @p serverIdentityKey: as pinned.
+     * @return 64 lowercase hex. @throws std::invalid_argument for a bad salt or key, std::runtime_error if Argon2id fails.
      */
     inline QString loginCredential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey) {
         static const QByteArray tag("SynapSYS-login-v3", 18);   // with its terminating zero
@@ -141,11 +109,8 @@ namespace synapsys::auth {
     }
 
     /**
-     * @brief The credential from before protocol 53: interactive limits, under its own tag.
-     *
-     * Sent beside loginCredential() while an account may still hold a server
-     * hash of it, so that hash can be checked once and replaced; see
-     * AuthHandler::handleLogin().
+     * @brief The older credential: interactive limits, under its own tag.
+     * Sent beside loginCredential() while the account may hold a hash of it, so that hash is checked once and replaced.
      */
     inline QString legacyLoginCredential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey) {
         static const QByteArray tag("SynapSYS-login-v2", 18);   // with its terminating zero
@@ -159,9 +124,8 @@ namespace synapsys::auth {
         if (serverIdentityKey.size() != crypto_sign_PUBLICKEYBYTES) throw std::invalid_argument("not an identity key");
         if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
 
-        // The account's salt alone would let a server hand out another
-        // server's salt and be sent that server's credential. Mixed with the
-        // identity key the handshake proved, it cannot.
+        // With the salt alone a server could hand out another server's salt and be sent that
+        // server's credential. Mixing in the identity key the handshake proved stops that.
         const QByteArray salt = QByteArray::fromHex(saltHex.toLatin1());
 
         unsigned char mixed[crypto_pwhash_SALTBYTES];
@@ -213,11 +177,7 @@ namespace synapsys::auth {
         return bits;
     }
 
-    /**
-     * @brief Finds a nonce whose proof has at least @p bits leading zero bits.
-     * @param bits At most kMaxPowBits.
-     * @return The nonce, kPowNonceBytes; empty for a challenge of the wrong shape.
-     */
+    /** @brief Finds a nonce with at least @p bits (at most kMaxPowBits) leading zero bits. @return empty for a bad challenge. */
     inline QByteArray solvePow(const QByteArray& challenge, int bits) {
         if (challenge.size() != kPowChallengeBytes || bits < 0 || bits > kMaxPowBits) return {};
         QByteArray nonce(kPowNonceBytes, 0);
@@ -229,12 +189,7 @@ namespace synapsys::auth {
 
     /**
      * @brief A backup code as typed, in the one form it is checked in.
-     *
-     * Case, spaces and dashes do not matter, and the letters the alphabet
-     * leaves out are read as the digits they look like.
-     *
-     * @param typed The code as the user entered it.
-     * @return The kBackupCodeLength characters, or an empty string if it is not a code of this kind.
+     * Case, spaces and dashes are ignored; O reads as 0, I and L as 1, U is refused. @return empty if not a code.
      */
     inline QString normalizedBackupCode(const QString& typed) {
         QString out;
@@ -252,10 +207,7 @@ namespace synapsys::auth {
         return out.size() == kBackupCodeLength ? out : QString();
     }
 
-    /**
-     * @brief A fresh set of backup codes, shown as XXXX-XXXX-XXXX.
-     * @return kBackupCodeCount codes of 60 random bits each.
-     */
+    /** @brief A fresh set of backup codes, shown as XXXX-XXXX-XXXX. @return kBackupCodeCount codes of 60 random bits each. */
     inline QStringList newBackupCodes() {
         if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
 
@@ -274,15 +226,8 @@ namespace synapsys::auth {
 
     /**
      * @brief What the server is sent and keeps for one backup code.
-     *
-     * Argon2id with a fixed salt: the code is 60 random bits, so a salt has
-     * nothing to protect beyond making one server's set unlike another's,
-     * and the account id it could have used is not chosen yet when the first
-     * set is made.
-     *
-     * @param code A code of this kind, as typed or as generated.
-     * @return 64 lowercase hex characters, or an empty string if @p code is not a code of this kind.
-     * @throws std::runtime_error if Argon2id fails.
+     * Argon2id with a fixed salt: the code holds 60 random bits, and no account id exists yet for the first set.
+     * @return 64 lowercase hex characters, empty if @p code is not a code. @throws std::runtime_error if Argon2id fails.
      */
     inline QString backupCodeVerifier(const QString& code) {
         const QString normal = normalizedBackupCode(code);
@@ -309,17 +254,8 @@ namespace synapsys::auth {
 
     /**
      * @brief What the recovery key signs to prove a seed-phrase recovery.
-     *
-     * Under its own domain, and naming the server, the account, the
-     * challenge and the credential being set, each framed with its length,
-     * so that a signature is good for this one recovery and nothing else the
-     * key might ever sign.
-     *
-     * @param serverIdentityKey The server's identity key.
-     * @param accountId The account being recovered.
-     * @param challenge The server's random challenge.
-     * @param newSaltHex The login salt being set.
-     * @param newCredentialHex The login credential being set.
+     * Own domain, and server, account, challenge, new salt and credential each length-framed,
+     * so a signature is good for this one recovery and nothing else the key signs.
      */
     inline QByteArray recoveryMessage(const QByteArray& serverIdentityKey, const QString& accountId,
                                       const QByteArray& challenge, const QString& newSaltHex,

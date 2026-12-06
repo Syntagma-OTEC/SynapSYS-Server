@@ -16,12 +16,7 @@
 #include <QVector>
 
 namespace synapsys::model {
-    /**
-     * @brief One kind of reaction to a message, and everyone who chose it.
-     *
-     * The key is an emoji as text, or "c:" and a server emoji's id; see
-     * expressions::isReactionKey().
-     */
+    /** @brief One kind of reaction to a message and everyone who chose it; the key is as expressions::isReactionKey() takes it. */
     struct Reaction {
         QString          key;   ///< What was reacted with.
         QVector<quint64> users; ///< Who, in the order they did.
@@ -30,74 +25,44 @@ namespace synapsys::model {
 
     /**
      * @brief A chat message: who sent it, what it says, when, and where.
-     *
-     * Carries its own edited and deleted flags, so a client can render a
-     * message that has been changed or withdrawn without a second lookup,
-     * whether and by whom it is pinned, and who reacted to it with what.
-     *
-     * A message of kind "pin" is a notice the server wrote, not anybody's
-     * text: it says its author pinned target(). One of kind "poll" or "form"
-     * is somebody's card, its words sealed in the content like any text and
-     * its state, the votes or how many answered, sent beside it as card();
-     * see model/Card.h.
+     * Kind "pin" is a server notice that its author pinned target(). Kind "poll" or "form" is a card: its words sealed
+     * in the content, its state (votes, how many answered) sent beside it as card(); see model/Card.h.
      */
     class Message {
     public:
         /**
          * @brief Author of every message a reflex posts.
-         *
-         * No account has it: real ids are snowflakes, 1 is a deleted account's
-         * messages and 2 the console in the audit log. Who posted it is the
-         * reflex(), whose name and picture the server sends with the message.
+         * No account has it (ids are snowflakes; 1 is a deleted account, 2 the audit console). The poster is
+         * reflexId(), whose name and picture the server sends with the message.
          */
         static constexpr quint64 kReflexAuthorId = 3;
 
-        /** @brief Constructs an empty message. */
         Message() {}
 
-        /**
-         * @brief Constructs a Message with the given username and content. ID assigned later by server.
-         * @param username The name of the user who sent the message.
-         * @param content The text content of the message.
-         * @param channelId Channel the message belongs to, empty for none.
-         *
-         * The timestamp is set to now.
-         */
+        /** @brief A message stamped now; the server assigns its id. @p channelId: empty for none. */
         Message(const QString& username, const QString& content, QString channelId = "")
             : username_(username), content_(content), timestamp_(QDateTime::currentDateTimeUtc()), channelId_(channelId){}
 
-        /**
-         * @brief Constructs a Message with a specific timestamp.
-         * @param username The name of the user who sent the message.
-         * @param content The text content of the message.
-         * @param timestamp The timestamp of the message.
-         * @param channelId Optional channel ID where the message was sent.
-         */
+        /** @brief A message with a given timestamp. */
         Message(const QString& username, const QString& content, const QDateTime& timestamp, QString channelId = "")
             : username_(username), content_(content), timestamp_(timestamp), channelId_(channelId) {}
 
         /** @return The message id, empty until the server assigns one. */
         QString id() const { return id_; }
 
-        /** @return The author's user id. */
         uint64_t userId() const { return userId_; }
 
         /** @return The author's name as it was when the message was sent. */
         QString username() const { return username_; }
 
-        /** @return The message text. */
         QString content() const { return content_; }
 
-        /** @return When the message was sent. */
         QDateTime timestamp() const { return timestamp_; }
 
         /**
          * @brief When this device had the message, in milliseconds; 0 if it was not noted.
-         *
-         * What a direct conversation is kept in order by. timestamp() is the
-         * sender's clock, sealed with the message, which says when it was
-         * written but can be off by any amount; the order things reached
-         * this device in is the order they were seen in. Never sent.
+         * Orders a direct conversation: timestamp() is the sender's clock, sealed with it, and may be off by any amount.
+         * Never sent.
          */
         qint64 arrivedAtMs() const { return arrivedAtMs_; }
 
@@ -107,7 +72,6 @@ namespace synapsys::model {
         /** @return The author's role, used for display only. */
         QString authorRole() const { return authorRole_; }
 
-        /** @return Whether the message has been edited since it was sent. */
         bool edited() const { return edited_; }
 
         /** @return When it was last edited. Only meaningful if edited(). */
@@ -118,20 +82,15 @@ namespace synapsys::model {
 
         /**
          * @return Whether the author could ping @everyone and @here when it was sent.
-         *
-         * Stamped by the server from the author's permissions in the channel,
-         * since the text itself is opaque to it. Without it every "@everyone"
-         * in the text is a plain word.
+         * Stamped by the server from the author's channel permissions, since the text is opaque to it; without it
+         * "@everyone" in the text is a plain word.
          */
         bool mentionEveryone() const { return mentionEveryone_; }
 
         /**
          * @return The roles this message may ping, out of the ones it mentions.
-         *
-         * Stamped by the server like mentionEveryone(): a role counts when it
-         * is mentionable, or when the author could ping everyone in the
-         * channel. A role the text mentions that is missing here is shown,
-         * and pings nobody.
+         * Stamped by the server: a role counts if mentionable or if the author could ping everyone. One missing here
+         * is shown and pings nobody.
          */
         QVector<quint64> mentionRoles() const { return mentionRoles_; }
 
@@ -141,7 +100,6 @@ namespace synapsys::model {
         /** @return Who pinned it; 0 while it is not pinned. */
         quint64 pinnedBy() const { return pinnedBy_; }
 
-        /** @return Whether it is pinned. */
         bool pinned() const { return pinnedAt_.isValid(); }
 
         /** @return Its reactions, in the order each was first chosen. */
@@ -150,7 +108,6 @@ namespace synapsys::model {
         /** @return The thread started from it; empty for none. */
         QString threadId() const { return threadId_; }
 
-        /** @param id The thread started from it; empty for none. */
         void setThreadId(const QString& id) { threadId_ = id; }
 
         /**
@@ -168,12 +125,7 @@ namespace synapsys::model {
         /** @return The hash of the reflex's picture; empty for the standard one. */
         QString personaPicture() const { return personaPicture_; }
 
-        /**
-         * @brief Marks the message as a reflex's, under its name and picture.
-         * @param id The reflex.
-         * @param name Its name.
-         * @param picture Its picture's hash; empty for the standard one.
-         */
+        /** @brief Marks the message as a reflex's, under its name and picture (a hash; empty for the standard one). */
         void setReflex(const QString& id, const QString& name, const QString& picture) {
             reflexId_ = id;
             personaName_ = name;
@@ -203,10 +155,7 @@ namespace synapsys::model {
         /** @return Whether it is a notice the server wrote, with no text of its own. */
         bool isNotice() const { return kind_ == QLatin1String("pin"); }
 
-        /**
-         * @brief Where a forward came from, as the server checked it (model/Forward.h).
-         * @return The stamp; empty for a message that is not a forward.
-         */
+        /** @brief Where a forward came from, as the server checked it (model/Forward.h); empty for anything else. */
         const QJsonObject& forward() const { return forward_; }
 
         /** @brief Stamps it as a forward; see forward(). */
@@ -222,62 +171,43 @@ namespace synapsys::model {
         /** @return A card's state as the server sent it for whoever asked; empty for anything else. */
         const QJsonObject& card() const { return card_; }
 
-        /** @param card A card's state; see card(). */
         void setCard(const QJsonObject& card) { card_ = card; }
 
         /** @return A reply of a question and answer post: {votes, voted} as the server sent it for whoever asked; empty otherwise. */
         const QJsonObject& answer() const { return answer_; }
 
-        /** @param answer A reply's votes; see answer(). */
         void setAnswer(const QJsonObject& answer) { answer_ = answer; }
 
         /** @return For a notice, the message it is about; for a media item, what it is (model/Media.h); empty otherwise. */
         QString target() const { return target_; }
 
-        /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
 
-        /** @brief See arrivedAtMs(). */
         void setArrivedAtMs(qint64 ms)          { arrivedAtMs_ = ms; }
 
-        /** @param id The author's user id. */
         void setUserId(const uint64_t id)       { userId_ = id; }
 
-        /** @param username The author's name. */
         void setUsername(const QString& username) { username_ = username; }
 
-        /** @param id The channel the message belongs to. */
         void setChannelId(const QString& id)    { channelId_ = id; }
 
-        /** @param content The message text. */
         void setContent(const QString& content) { content_ = content; }
 
-        /** @param role The author's role, for display. */
         void setAuthorRole(const QString& role) { authorRole_ = role; }
 
-        /** @param edited Whether the message has been edited. */
         void setEdited(bool edited)             { edited_ = edited; }
 
-        /** @param dt When it was last edited. */
         void setEditedAt(const QDateTime& dt)   { editedAt_ = dt; }
 
-        /** @param deleted Whether the message has been withdrawn. */
         void setDeleted(bool deleted)           { deleted_ = deleted; }
 
-        /** @param allowed Whether the author could ping everyone when it was sent. */
         void setMentionEveryone(bool allowed)   { mentionEveryone_ = allowed; }
 
-        /** @param roles The roles the message may ping; see mentionRoles(). */
         void setMentionRoles(const QVector<quint64>& roles) { mentionRoles_ = roles; }
 
-        /**
-         * @brief Pins or unpins it.
-         * @param at When it was pinned; invalid to unpin.
-         * @param by Who pinned it.
-         */
+        /** @brief Pins or unpins it; @p at invalid unpins. */
         void setPinned(const QDateTime& at, quint64 by) { pinnedAt_ = at; pinnedBy_ = at.isValid() ? by : 0; }
 
-        /** @param reactions Its reactions; see reactions(). */
         void setReactions(const QVector<Reaction>& reactions) { reactions_ = reactions; }
 
         /** @brief Adds or takes back one person's reaction. @return Whether anything changed. */
@@ -297,14 +227,10 @@ namespace synapsys::model {
             return true;
         }
 
-        /**
-         * @brief Makes it a notice, a card, a post or an item; see kind().
-         * @param kind See kind(); empty for a message.
-         * @param target See target().
-         */
+        /** @brief Makes it a notice, a card, a post or an item; see kind() (empty for a message) and target(). */
         void setKind(const QString& kind, const QString& target) { kind_ = kind; target_ = target; }
 
-        /** @brief Serialises the message for transport. @return The message as a JSON object. */
+        /** @brief Serialises the message for transport. */
         QJsonObject toJsonObject() const {
             QJsonObject obj;
             obj["id"] = id_;
@@ -312,9 +238,7 @@ namespace synapsys::model {
             obj["username"] = username_;
             obj["content"] = content_;
 
-            // An instant, in UTC with its "Z", never a wall-clock time: without
-            // a zone every reader took it as their own local time, and saw the
-            // server's clock instead of theirs.
+            // An instant in UTC with its "Z": without a zone each reader takes it as its own local time.
             obj["timestamp"] = timestamp_.toUTC().toString(Qt::ISODateWithMs);
             obj["authorRole"] = authorRole_;
             obj["edited"] = edited_;
@@ -359,16 +283,12 @@ namespace synapsys::model {
             return obj;
         }
 
-        /** @brief Converts the message to a JSON-formatted QByteArray @return Compact JSON, suitable for sending or storing. */
+        /** @brief The message as compact JSON, for sending or storing. */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }
 
-        /**
-         * @brief Creates a Message object from a JSON-formatted QByteArray
-         * @param json The JSON data representing a message.
-         * @return The message. Invalid or incomplete JSON yields defaults.
-         */
+        /** @brief A message from JSON text; invalid or incomplete JSON yields defaults. */
         static Message fromJson(const QByteArray& json) {
             QJsonDocument doc = QJsonDocument::fromJson(json);
             if (!doc.isNull() && doc.isObject()) {
@@ -377,14 +297,7 @@ namespace synapsys::model {
             return Message();
         }
 
-        /**
-         * @brief Creates a Message object directly from an already-parsed QJsonObject.
-         * @param obj The JSON object representing a message.
-         * @return The message. Missing fields yield defaults.
-         *
-         * Preferred over fromJson() when the object is already parsed, such as
-         * an element of a QJsonArray: it avoids a serialise and reparse.
-         */
+        /** @brief A message from an already-parsed object, sparing fromJson()'s reparse; missing fields yield defaults. */
         static Message fromJsonObject(const QJsonObject& obj) {
             Message msg;
             msg.id_ = obj["id"].toString();
@@ -465,10 +378,7 @@ namespace synapsys::model {
             return msg;
         }
 
-        /**
-         * @brief Formats the message as a human-readable string.
-         * @return A string in the format "username - dd.MM.yyyy at HH:mm: content"
-         */
+        /** @brief The message as "username - dd.MM.yyyy at HH:mm: content". */
         QString toFormattedString() const {
             // One call: a name holding "%3" must not pull the content into its place.
             return QString("%1 - %2: %3")
@@ -476,81 +386,57 @@ namespace synapsys::model {
         }
 
     private:
-        /** @brief Server-assigned id, empty until then. */
         QString id_;
 
-        /** @brief The author's user id. */
         uint64_t userId_ = 0;
 
-        /** @brief The author's name at the time of sending. */
         QString username_;
 
-        /** @brief The message text. */
         QString content_;
 
-        /** @brief When the message was sent. */
         QDateTime timestamp_;
 
-        /** @brief See arrivedAtMs(). */
         qint64 arrivedAtMs_ = 0;
 
-        /** @brief Channel it belongs to, empty for none. */
         QString channelId_;
 
-        /** @brief The author's role, for display only. */
         QString authorRole_;
 
-        /** @brief Whether the text has been changed since sending. */
         bool edited_ = false;
 
-        /** @brief When it was last edited. */
         QDateTime editedAt_;
 
-        /** @brief Whether the message has been withdrawn. */
         bool deleted_ = false;
 
-        /** @brief Whether the author could ping everyone when it was sent. */
         bool mentionEveryone_ = false;
 
-        /** @brief The roles the message may ping; see mentionRoles(). */
         QVector<quint64> mentionRoles_;
 
-        /** @brief See pinnedAt(). */
         QDateTime pinnedAt_;
 
-        /** @brief See pinnedBy(). */
         quint64 pinnedBy_ = 0;
 
-        /** @brief See kind(). */
         QString kind_;
 
-        /** @brief See target(). */
         QString target_;
 
         /** @brief See card(). Never stored with the message: the server adds it as it sends. */
         QJsonObject card_;
         QJsonObject answer_;
 
-        /** @brief See reactions(). */
         QVector<Reaction> reactions_;
 
-        /** @brief See forward(). */
         QJsonObject forward_;
         QJsonObject moved_;
 
-        /** @brief See threadId(). */
         QString threadId_;
 
-        /** @brief See reflexId(). */
         QString reflexId_;
 
-        /** @brief See personaName(). */
         QString personaName_;
 
-        /** @brief See personaPicture(). */
         QString personaPicture_;
 
-        /** @brief See invokerId() and the rest. */
         quint64 invokerId_ = 0;
         QString invocationKind_;
         QString invocationName_;
