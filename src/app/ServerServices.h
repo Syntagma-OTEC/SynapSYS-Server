@@ -2,8 +2,6 @@
  * @file ServerServices.h
  * @brief The server's long-lived singleton services, as one reference.
  * @author SashexSRB
- *
- * Held by ServerContext, for the same reason: one parameter instead of six.
  */
 #pragma once
 
@@ -39,7 +37,7 @@ namespace synapsys::model {
         /** @brief The server's name, message of the day and picture, as its owner set them. */
         ServerProfile& profile;
 
-        /** @brief GIF search through KLIPY, disabled without a key. */
+        /** @brief GIF search, off without an API key. */
         GifSearch& gifs;
 
         /** @brief The limits the owner can change while the server runs. */

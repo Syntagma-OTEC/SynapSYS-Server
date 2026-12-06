@@ -1,10 +1,7 @@
 /**
-* @file ServerState.h
+ * @file ServerState.h
  * @brief Defines structures for managing connected clients and server state.
  * @author SashexSRB
- *
- * Contains Client and ServerState structs to store user connections, sockets, secure channels,
- * and concurrency primitives for multithreaded access.
  */
 
 #pragma once
@@ -27,11 +24,7 @@ using synapsys::network::SecureLayer;
 namespace synapsys::network { class OutboundQueue; }
 
 namespace synapsys::model {
-    /**
-     * @brief Represents a connected client.
-     *
-     * Stores the client's socket descriptor, and associated user data.
-     */
+    /** @brief One signed-in session: its socket, its account and what it said on this connection. */
     struct Client {
         SocketType socket;  ///< Socket descriptor for communication.
         User user;          ///< User information for this client.
@@ -44,7 +37,7 @@ namespace synapsys::model {
         int powBits = 0;         ///< How many leading zero bits it asks for.
         QString deviceId;        ///< The device this connection named (MAGIC_DEVICE_HELLO), 32 hex digits; empty before.
         DeviceState deviceState = DeviceState::None; ///< Whether that device is in the account's list; see DeviceState.h.
-        QByteArray deviceNonce;  ///< 32 random bytes the next MAGIC_DEVICE_HELLO signs; handed out with the login and each hello answer, spent by each hello.
+        QByteArray deviceNonce;  ///< 32 random bytes the next MAGIC_DEVICE_HELLO signs; sent with the login and each hello answer, spent by each hello.
 
         /** @brief Constructs a Client object. */
         Client(SocketType s, const User& u) : socket(s), user(u) {}
@@ -69,23 +62,20 @@ namespace synapsys::model {
 
     /**
      * @brief One connection's descriptor and session crypto, owned together.
-     *
-     * A broadcast snapshots this under the state mutex and sends after
-     * releasing it. Holding the channel is what keeps the descriptor from
-     * being closed and reused underneath that send, which would deliver one
-     * client's frame into another client's stream.
+     * A broadcast snapshots this under the state mutex and sends after releasing it. Holding the channel keeps
+     * the descriptor from being closed and reused under that send, which would put one client's frame in another's stream.
      */
     struct ClientChannel {
         std::shared_ptr<SocketHandle> handle; ///< Keeps the descriptor open.
         std::shared_ptr<SecureLayer>  layer;  ///< Session crypto for this connection.
 
-        /** @brief What waits to be written to it, so a connection being ended can be ended once its last frame has left. */
+        /** @brief Frames waiting to be written, so an ending connection is closed only once its last frame has left. */
         std::shared_ptr<network::OutboundQueue> outbound;
 
-        /** @brief The descriptor to write to. @return The descriptor, or -1 if this channel has no handle. */
+        /** @brief The descriptor to write to, or -1 if this channel has no handle. */
         SocketType socket() const { return handle ? handle->fd : -1; }
 
-        /** @brief Whether this channel can carry a frame. @return true if both the descriptor and the session crypto are present. */
+        /** @brief Whether this channel can carry a frame: both the descriptor and the session crypto are present. */
         bool usable() const { return layer && socket() >= 0; }
     };
 
@@ -103,41 +93,25 @@ namespace synapsys::model {
         return [ids = std::move(ids)](const Client& c) { return ids.contains(static_cast<uint64_t>(c.user.userId())); };
     }
 
-    /**
-     * @brief Holds the global state of the server.
-     *
-     * Tracks connected clients, active sockets, secure layers, and manages concurrency for multithreaded operations.
-     */
+    /** @brief The server's shared connection state; the containers are guarded by @ref mutex. */
     struct ServerState {
-        std::vector<Client> clients;                                                ///< List of currently connected clients.
+        std::vector<Client> clients;                                                ///< Signed-in sessions.
 
-        /**
-         * @brief The account each logged-in socket belongs to: the answer to "is this connection signed in" without a scan of every session.
-         *
-         * Kept with @ref clients, under the same mutex, by addClient() and
-         * eraseClientsIf(): nothing else adds or removes a client.
-         */
+        /** @brief The account each signed-in socket belongs to, without a scan; kept in step with @ref clients by addClient() and eraseClientsIf(), and cleared with it at shutdown. */
         std::unordered_map<SocketType, uint64_t> userOnSocket;
         std::vector<SocketType> sockets;                                            ///< List of active socket descriptors.
         std::unordered_map<SocketType, std::shared_ptr<ClientChannel>> channels;    ///< Descriptor and session crypto per connected socket.
         std::unordered_map<std::string, int> connectionsPerAddress;                 ///< Open connections by peer address, for the per-address cap.
-        std::mutex mutex;                                                           ///< Mutex to protect concurrent access to server state.
-        std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
+        std::mutex mutex;                                                           ///< Guards the containers above and the revocation epoch (revocationEpochLocked()).
+        std::atomic<bool> shuttingDown{false};                                    ///< Set once the server begins shutting down.
 
-        /**
-         * @brief Adds a signed-in client. Call with @ref mutex held.
-         * @param c The client; its user's id is what the socket is signed in as.
-         */
+        /** @brief Adds a signed-in client; its user is what its socket is signed in as. Call with @ref mutex held. */
         void addClient(const Client& c) {
             clients.push_back(c);
             userOnSocket[c.socket] = static_cast<uint64_t>(c.user.userId());
         }
 
-        /**
-         * @brief Removes every client @p ends picks out. Call with @ref mutex held.
-         * @param ends Takes a Client, returns true to remove it.
-         * @return How many were removed.
-         */
+        /** @brief Removes every client @p ends returns true for. Call with @ref mutex held. @return How many were removed. */
         template <typename Pred>
         size_t eraseClientsIf(Pred ends) {
             size_t removed = 0;
@@ -178,7 +152,7 @@ namespace synapsys::model {
             return out;
         }
 
-        bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.
+        bool hardDelete = false;                                                    ///< If true, deleted messages are removed rather than only marked.
 
         std::atomic<bool> pendingStorageErase{false};
         std::atomic<bool> pendingStorageEraseAnnounce{false};

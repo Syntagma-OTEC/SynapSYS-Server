@@ -2,10 +2,6 @@
  * @file ServerContext.h
  * @brief Every long-lived server-wide dependency, as one reference.
  * @author SashexSRB
- *
- * Passed down through the reactor, ClientConnection, the command handlers and
- * PresenceController so none of them needs a parameter list that grows every
- * time something new is added.
  */
 #pragma once
 
@@ -47,12 +43,7 @@ namespace synapsys::model {
         /** @brief Roles, who holds them, and channel overwrites. */
         services::RoleService& roles;
 
-        /**
-         * @brief Rebuilds and sends the roster, for changes made outside a client request.
-         *
-         * Set once the presence controller exists; null until then and in
-         * tests that build a context without one.
-         */
+        /** @brief Rebuilds and sends the roster for changes made outside a client request; null until set at startup, and in tests without one. */
         controller::PresenceController* presence = nullptr;
         controller::ReflexEngine* reflexes = nullptr;   ///< Set once at startup, before any connection; see ReflexEngine.
         controller::CallService* calls = nullptr;       ///< Set once at startup, before any connection; see CallService.

@@ -1,5 +1,5 @@
 /**
-* @file Server.h
+ * @file Server.h
  * @brief Encapsulates the main server logic, including socket handling and client management.
  * @author SashexSRB
  */
@@ -57,11 +57,7 @@ public:
     /** @brief Closes the listening socket and stops the presence controller. */
     ~Server();
 
-    /**
-     * @brief Sets everything up and runs until shutdown.
-     * @param app The application whose event loop to run.
-     * @return The application's exit code, or -1 if startup failed.
-     */
+    /** @brief Sets everything up and runs app's event loop until shutdown. @return The exit code, negative if startup failed. */
     int run(QCoreApplication& app);
 
     /** @brief Chooses whether deleted messages are removed or only marked. */
@@ -71,34 +67,19 @@ private:
     /** @brief Accept loop, run on its own thread, handing sockets to the reactor. */
     void acceptClients();
 
-    /** @brief Rejects clientSocket with SERVER_FULL and closes it. */
+    /** @brief Sends clientSocket SERVER_FULL and closes it; refusals are logged as a summary every 10 s, not one line each. */
     void rejectAtCapacity(SocketType clientSocket);
 
-    /**
-     * @brief Makes sure the process may open as many descriptors as it is configured to need.
-     *
-     * Raises the soft limit toward the hard one if that is short, and warns
-     * if even that is not enough: past the limit accept() fails, and every
-     * client trying to connect is turned away with nothing in the log to say
-     * why.
-     */
+    /** @brief Raises the soft descriptor limit toward what the config needs, up to the hard limit, and warns if short: past it accept() fails and new clients wait. */
     void checkDescriptorLimit();
 
     int port_;
     SocketType serverSocket_;
     std::atomic<bool> running_{false};
 
-    // --- Connection capacity ------------------------------------------------
-    //
-    // No longer a thread per client. Reactor reads every socket from one
-    // thread and hands whole reads to this pool, so a worker is held only for
-    // as long as a handler runs rather than for the life of a connection, and
-    // the pool size is a throughput knob rather than a ceiling on clients.
-    //
-    // It is still sized well above the core count on purpose: handlers block,
-    // and they are meant to. Argon2 is deliberately slow and every database
-    // call waits, so sizing this to the number of cores would leave the
-    // machine idle while logins queue.
+    // Signed-in members' and Plexus links' handlers: the reactor reads every socket on one thread and hands whole reads
+    // here, so the size is a throughput knob, not a client cap. Above the core count on purpose: handlers block on the
+    // database. Their password checks take one Argon2 slot of their own (HashGate::members()) and answer busy, not queue.
     QThreadPool      workers_;
 
     /** @brief Runs connections until they have logged in; see Reactor::loginWorkers_. */
@@ -109,22 +90,17 @@ private:
     int              sendBufferBytes_ = 0;
     std::atomic<int> activeConnections_{0};
 
-    /** @brief Watches every client socket and schedules work onto workers_. */
+    /** @brief Watches every client socket and schedules work: loginWorkers_ until a connection is signed in, workers_ after. */
     std::unique_ptr<Reactor> reactor_;
 
     /**
      * @brief Creates the owner account if the users table is empty.
-     *
-     * Nothing else in the server can mint an administrator. The account gets
-     * a one-time password and must set its own before it can do anything.
-     *
-     * @return The lines to show the operator, empty if nothing was created.
-     * @throws std::runtime_error if the account could not be created.
+     * Nothing else can mint an administrator; it gets a one-time password it must replace before anything else.
+     * @return The lines to show the operator, empty if none. @throws std::runtime_error if it could not be created.
      */
     std::vector<std::string> bootstrapOwnerIfEmpty();
 
-    // Refusals are summarised rather than logged one line each - see
-    // rejectAtCapacity().
+    // Refusals since the last summary line; see rejectAtCapacity().
     std::atomic<int> rejectedSinceLog_{0};
     qint64           lastRejectLogMs_ = 0;
 
@@ -154,18 +130,13 @@ private:
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
     std::unique_ptr<synapsys::controller::CallService> calls_;
     std::unique_ptr<synapsys::services::PlexusHubs> plexusHubs_;    ///< Plexus Hubs, over plexus_; registered before it starts.
-    std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links, over plexus_ and calls_' LiveKit.
+    std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links, over plexus_ and calls_.
     std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls, over plexusHubs_ and plexusCalls_.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
 
-    // Built once, after the members above exist: bundles everything
-    // long-lived so downstream constructors (ClientTask, ClientConnection,
-    // the command handlers, PresenceController...) take one reference instead
-    // of threading four+ separate ones through by hand. std::optional
-    // because neither ServerServices nor ServerContext is default-
-    // constructible (both hold references), and their real values aren't
-    // ready until partway through run().
+    // Built once in run(): services_ once its members exist, serverContext_ after the message controller, with later
+    // services set into it as they start. Optional because both hold references; declared last so they go first.
     std::optional<ServerServices> services_;
     std::optional<ServerContext> serverContext_;
 };

@@ -79,9 +79,8 @@ int Server::run(QCoreApplication& app) {
     const int workerThreads = synapsys::threads::workers();
     workers_.setMaxThreadCount(workerThreads);
 
-    // One address gets a share of the connection budget, not all of it: a
-    // single host opening sockets and sitting on them must not be able to
-    // turn everyone else away with SERVER_FULL.
+    // One address gets a share of the budget: a host sitting on open sockets
+    // must not turn everyone else away with SERVER_FULL.
     maxPerAddress_ = dotenv::config.get<int>("MAX_CONNECTIONS_PER_ADDRESS", 32);
     if (maxPerAddress_ <= 0) {
         std::cerr << "FATAL: MAX_CONNECTIONS_PER_ADDRESS must be greater than zero (got " << maxPerAddress_ << ")\n";
@@ -90,20 +89,15 @@ int Server::run(QCoreApplication& app) {
 
     sendBufferBytes_ = dotenv::config.get<int>("SOCKET_SEND_BUFFER_KB", 512) * 1024;
 
-    // How long a frame waits for a peer to take a single byte of it. Shorter
-    // than the layer's default in tests, where every second counts.
+    // How long a frame waits for the peer to take one byte of it; tests set it shorter.
     synapsys::network::SecureLayer::setSendStallSeconds(
         dotenv::config.get<int>("SEND_STALL_SECS", synapsys::network::SecureLayer::kDefaultSendStallSeconds));
 
-    // Never expire idle workers: they are cheap to keep and letting them die
-    // only churns thread creation during a reconnect storm, which is exactly
-    // when the server is busiest.
+    // Idle workers never expire: letting them die only churns threads in a reconnect storm, the busiest time.
     workers_.setExpiryTimeout(-1);
 
-    // Logins on their own threads: one per password check that may run at
-    // once, and two for the quick steps around them, the handshake, the salt
-    // and resuming. A crowd logging in then waits behind itself, never in
-    // front of members who are already in.
+    // Logins get their own pool: one thread per concurrent password check, plus two for the
+    // handshake, salt and resume. A login crowd then waits behind itself, never ahead of members.
     const int loginThreads = synapsys::threads::logins();
     loginWorkers_.setMaxThreadCount(loginThreads);
     loginWorkers_.setExpiryTimeout(-1);
@@ -138,8 +132,7 @@ int Server::run(QCoreApplication& app) {
             return -1;
         }
     } catch (const std::exception& e) {
-        // acquire() throws when no pooled connection comes free. Uncaught here
-        // it would be std::terminate rather than a message and a clean exit.
+        // acquire() throws when no pooled connection comes free; uncaught that is std::terminate.
         std::cerr << "Failed to initialize DB: " << e.what() << "\n";
         return -1;
     }
@@ -163,11 +156,9 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    // Both secrets are in use now, as derived keys: the identity above, and
-    // the data key inside the user database. Nothing reads them again, and
-    // the less often they sit in memory as text the less a crash or a stray
-    // read can carry off. Forgotten rather than only erased, because the
-    // databases constructed later reload the .env.
+    // Both secrets now live only as derived keys: the identity above and the user database's data key.
+    // The less they sit in memory as text, the less a crash or stray read can carry off. Forgotten,
+    // not only erased, because the databases built later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
     if (!synapsys::auth::prepareKeys() || !synapsys::services::rowseal::prepareKeys()
         || !synapsys::services::docseal::prepareKeys() || !synapsys::services::anchor::prepareKeys()) {
@@ -199,12 +190,11 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    // Once: the picture every account used to be given goes; the owner's becomes the crown.
+    // Once: the old default pictures go; the owner's becomes the crown.
     userDatabase_.replaceFormerDefaultAvatars(roles_->ownerId(), ownerAvatarBase64());
 
     if (roles_->ownerId() == 0) {
-        // Only if the owner role was taken from everyone from the console.
-        // The server runs, but nobody can manage anything until it is given.
+        // Only after the console took the role from everyone: the server runs, but nobody can manage it.
         std::cerr << "[WARN] No account holds the owner role. Give it to one from the console: /owner <username>\n";
     }
 
@@ -230,8 +220,7 @@ int Server::run(QCoreApplication& app) {
     serverProfile_ = std::make_unique<synapsys::services::ServerProfile>(userDatabase_);
     if (!serverProfile_->current()->icon.isEmpty()) std::cout << "[INFO] Server icon loaded.\n";
 
-    // All five long-lived services now exist - bundle them once instead of
-    // reconstructing a ServerServices temporary on every accept() like before.
+    // The long-lived services, bundled once for every connection.
     services_.emplace(ServerServices{
         *serverIdentity_,
         *inviteCodeService_,
@@ -260,8 +249,7 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    // Both databases open: what the last run journaled is settled, and the
-    // checkpoints and scrubs start. The first scrub adds up while the server serves.
+    // Both databases open: settle the last run's journal, start checkpoints and scrubs (the first runs while serving).
     {
         QString why;
         if (!synapsys::services::anchor::start(&why)) {
@@ -270,14 +258,11 @@ int Server::run(QCoreApplication& app) {
         }
     }
 
-    // Every database opened under this key: a seed moved from the .env is
-    // kept for good now, and its line goes.
+    // Every database opened under this key: a seed moved from the .env is kept for good and its line goes.
     if (!synapsys::services::serverkey::finishIdentityMove()) return -1;
 
-    // Checked once, here: a slow or unreachable database would otherwise
-    // hang whatever asked for this later. SYNAPSYS_APOPTOSIS and
-    // SECOND_APOPTOSIS_DROP were already validated in main.cpp before this
-    // ran, so an invalid value never reaches here.
+    // Checked once here: a slow or unreachable database would otherwise hang whoever asked later.
+    // main.cpp already refused an invalid SECOND_APOPTOSIS_DROP.
     if (synapsys::services::storageeraser::dropEnabled()) {
         const auto cap = synapsys::services::storageeraser::checkCapability();
         synapsys::services::storageeraser::cacheCapability(cap);
@@ -289,9 +274,7 @@ int Server::run(QCoreApplication& app) {
                          "drop the database; firing may leave it sealed.\n";
     }
 
-    // messageController_ and services_ are both ready now - build the shared
-    // context bundle before anything downstream (PresenceController,
-    // ClientTask, ClientConnection, the command handlers) needs it.
+    // After the message controller and services, before anything downstream uses the context.
     serverContext_.emplace(ServerContext{
         context_,
         userDatabase_,
@@ -358,8 +341,7 @@ int Server::run(QCoreApplication& app) {
             std::cerr << "[WARN] PLEXUS_TEST_HOOKS is on: test-only Plexus requests and short timers. Never on a real server.\n";
     }
 
-    // Parts the scrub finds changed outside the server: the clients are told,
-    // and the audit log keeps it. The first scrub may have found some already.
+    // Parts the scrub finds changed outside the server go to clients and the audit log; the first scrub may have some.
     {
         namespace anchor = synapsys::services::anchor;
         const auto tell = [this](const std::vector<anchor::Part>& parts) {
@@ -382,8 +364,7 @@ int Server::run(QCoreApplication& app) {
         }
     }
 
-    // What ends by itself: time-outs, locks and the invite pause that were in
-    // force when the server stopped, and those that ended meanwhile, at once.
+    // Time-outs, locks and the invite pause still in force are rearmed; those that ended while down end at once.
     synapsys::controller::scheduleModerationTimers(*serverContext_);
     synapsys::controller::scheduleWaitingPosts(*serverContext_);
 
@@ -442,9 +423,8 @@ int Server::run(QCoreApplication& app) {
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
     reactor_->setHandshakeTimeout(std::max(1, dotenv::config.get<int>("HANDSHAKE_TIMEOUT_SECS", 5)));
 
-    // A quarter of the slots for connections that have not logged in yet, and
-    // a handful of those per address, so idle sockets cannot keep real
-    // clients out; past either, the oldest of them makes way.
+    // A quarter of the slots, and a few per address, for connections not logged in yet, so idle
+    // sockets cannot keep real clients out. Past either cap the oldest of them makes way.
     reactor_->setPreLoginLimits(
         std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_CONNECTIONS", std::max(1, maxClients_ / 4))),
         std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_PER_ADDRESS", 4)));
@@ -458,9 +438,7 @@ int Server::run(QCoreApplication& app) {
         return reactor_->adoptOutbound(fd, std::move(layer), std::move(session), std::move(leftover));
     });
 
-    // Checked rather than attempted: ncurses exits the process when there is
-    // no terminal, which would stop the server starting under a service
-    // manager, in a container or in CI.
+    // Checked, not tried: ncurses exits without a terminal (service manager, container, CI).
     const bool headless = !::isatty(STDIN_FILENO) || dotenv::config.get<int>("HEADLESS", 0) != 0;
     if (headless)
         std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
@@ -487,14 +465,12 @@ int Server::run(QCoreApplication& app) {
         synapsys::controller::g_console->log(prefix + msg.toStdString());
     });
 
-    // In the log pane, where the operator looks: printed before it existed,
-    // they would have scrolled away with the passphrase prompt.
+    // In the log pane, where the operator looks; printed earlier they would scroll away with the passphrase prompt.
     console.log("[INFO] Server key unlocked");
     console.log(std::string("[INFO] Apoptosis Codes: ") + (synapsys::services::apoptosis::armed() ? "armed" : "off"));
     console.log("[INFO] Server listening on port " + std::to_string(port_));
 
-    // Rows changed behind the server's back, found while it loaded: told
-    // where the operator looks, as nothing earlier reaches the log pane.
+    // Rows changed behind the server's back while it loaded: told here, as nothing earlier reaches the log pane.
     if (const int broken = synapsys::services::rowseal::failures(); broken > 0) {
         console.log("[WARN] [INTEGRITY] " + std::to_string(broken)
                     + " database row(s) do not carry this server's seal and are ignored: "
@@ -531,15 +507,14 @@ int Server::run(QCoreApplication& app) {
     if (plexusDm_) plexusDm_->stop();
     if (plexus_) plexus_->stop();
 
-    // Before the console's streambufs go away: tearing a connection down logs,
-    // and the reactor is the last thing still able to.
+    // Before the console's streambufs go: tearing a connection down logs, and the reactor is the last that can.
     if (reactor_) reactor_->stop();
     loginWorkers_.waitForDone();
     workers_.waitForDone();
     // Nothing appends any more: the last head, which the anchor's last checkpoint keeps.
     if (keyLog_) keyLog_->stop();
-    // Nothing writes any more: a last checkpoint, so the next start has nothing to settle.
-    // The console it speaks to goes when this returns.
+    // A last checkpoint; what the reflexes, scheduler and sweeps stopped below still write is journaled and settled at
+    // the next start. Its console goes next.
     synapsys::services::anchor::stop();
     synapsys::services::anchor::setConsole({});
     // Nothing reports events any more; runs under way finish before what they use goes.
@@ -558,8 +533,7 @@ int Server::run(QCoreApplication& app) {
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);
 
-    // Second Apoptosis asked for the databases too, and everything that
-    // could still be writing to them has now stopped.
+    // Second Apoptosis asked for the databases too, and everything that could write to them has stopped.
     if (context_.pendingStorageErase.load()) {
         if (synapsys::services::storageeraser::claimErase()) {
             // This shutdown got there first: it runs and announces the drop.
@@ -579,11 +553,9 @@ int Server::run(QCoreApplication& app) {
                               << " It is sealed under a key that no longer exists.\n";
             }
         } else {
-            // The deadline thread in SecretFlow::fireSecondApoptosis claimed
-            // the drop first and is still running it; it ends the process itself
-            // with _exit(0) once the drop is done. Returning from here instead
-            // would let main() reach exit() mid-drop - one database dropped, the
-            // other not - so this thread waits rather than finishes run().
+            // The deadline thread in SecretFlow::fireSecondApoptosis claimed the drop and ends the process
+            // with _exit(0) when done. Returning would let main() reach exit() mid-drop, one database
+            // dropped and the other not, so this thread waits.
             for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
@@ -608,14 +580,13 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
     for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    // What the client sends is the credential of LoginCredential.h for the
-    // typed password; the server keeps a keyed hash of that. Same two steps
-    // here, on the same string, under this server's identity key.
+    // The client sends LoginCredential.h's credential for the typed password and the server keeps
+    // a keyed hash of it: the same two steps here, under this server's identity key.
     const QString loginSalt = synapsys::auth::newLoginSalt();
     const QString credential = synapsys::auth::loginCredential(password, loginSalt, serverIdentity_->publicKeyBytes());
     const std::string argon2 = synapsys::auth::keyedVerifier(accountId, credential).toStdString();
 
-    // The owner's own picture: the accent red, a white crown on it.
+    // Accent red with a white crown.
     const QString ownerPicture = ownerAvatarBase64();
 
     User owner(
@@ -660,11 +631,8 @@ void Server::acceptClients() {
             if (!running_) break;
             const int error = errno;
 
-            // Out of descriptors or kernel memory. The pending connection
-            // stays in the backlog, so accept() fails again at once, and
-            // retrying straight away is a busy loop on one core that logs a
-            // line per turn. Said once, then retried at a pace that lets
-            // whatever is holding the descriptors let go.
+            // Out of descriptors or kernel memory: the connection stays in the backlog, so an instant retry
+            // is a busy loop logging a line per turn. Said once, then retried slowly so the holder can let go.
             if (error == EMFILE || error == ENFILE || error == ENOBUFS || error == ENOMEM) {
                 if (!acceptStarved) {
                     std::cerr << "Cannot accept connections: " << std::strerror(error)
@@ -686,8 +654,7 @@ void Server::acceptClients() {
             acceptStarved = false;
         }
 
-        // Refused here, with a message the client can render, rather than
-        // accepted and left to queue.
+        // Refused with a message the client can render, not accepted and left to queue.
         if (activeConnections_.load(std::memory_order_relaxed) >= maxClients_) {
             rejectAtCapacity(clientSocket);
             continue;
@@ -705,8 +672,7 @@ void Server::acceptClients() {
         bool overAddressCap = false;
         {
             std::lock_guard<std::mutex> lock(context_.mutex);
-            // Counted in here and out in ClientConnection::finish(), under
-            // the same key, so the count cannot drift.
+            // In here, out in ClientConnection::finish(), under the same key, so the count cannot drift.
             int& fromThisAddress = context_.connectionsPerAddress[peerAddress];
             if (fromThisAddress >= maxPerAddress_) {
                 overAddressCap = true;
@@ -723,27 +689,23 @@ void Server::acceptClients() {
 
         SocketUtils::tuneAcceptedSocket(clientSocket, sendBufferBytes_);
 
-        // Counted here rather than by whatever ends up serving it: the gate
-        // above reads this, and a socket handed over but not yet registered is
-        // still a client the server has admitted.
+        // Counted here, not by whoever serves it: the gate above reads it, and a socket handed over
+        // but not yet registered is already admitted.
         activeConnections_.fetch_add(1, std::memory_order_relaxed);
         reactor_->adopt(clientSocket, peerAddress);
     }
 }
 
 void Server::checkDescriptorLimit() {
-    // Every client is a descriptor, and so is every pooled database
-    // connection. MariaDB's pool and the two MongoDB pools all read
-    // DB_POOL_SIZE; the margin is the listening socket, epoll, the log, the
-    // invite file, Qt's own and whatever a GIF fetch opens.
+    // A descriptor per client and per pooled connection (MariaDB and two MongoDB pools, counted as DB_POOL_SIZE each);
+    // the margin covers the listener, epoll, the log, the invite file, Qt and GIF fetches.
     const long poolSize = std::max(1, dotenv::config.get<int>("DB_POOL_SIZE", 16));
     const rlim_t needed = static_cast<rlim_t>(maxClients_) + static_cast<rlim_t>(3 * poolSize) + 64;
 
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
     if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < needed) {
-        // The soft limit is ours to raise up to the hard one, and the usual
-        // default of 1024 is a historical number rather than a policy.
+        // The soft limit is ours to raise to the hard one; the usual 1024 is not a policy.
         rlimit raised = limit;
         raised.rlim_cur = (limit.rlim_max == RLIM_INFINITY) ? needed : std::min(needed, limit.rlim_max);
         if (::setrlimit(RLIMIT_NOFILE, &raised) == 0) limit = raised;
@@ -758,15 +720,12 @@ void Server::checkDescriptorLimit() {
 }
 
 void Server::rejectAtCapacity(SocketType clientSocket) {
-    // Plain JSON, not a frame: there is no session key yet, and the client's
-    // pre-handshake reader already parses plain JSON.
+    // Plain JSON, not a frame: no session key yet, and the client's pre-handshake reader parses plain JSON.
     static constexpr char kFull[] = R"({"type":"SERVER_FULL"})";
     ::send(clientSocket, kFull, sizeof(kFull) - 1, MSG_NOSIGNAL);
     SocketUtils::closeSocket(clientSocket);
 
-    // A refused client will retry, so this path can fire as fast as sockets
-    // can be opened. Summarise on a timer instead of one line per refusal,
-    // otherwise the first capacity event scrolls the log pane into uselessness.
+    // Refused clients retry as fast as they open sockets: summarise every 10 s rather than flood the log pane.
     const int n = rejectedSinceLog_.fetch_add(1, std::memory_order_relaxed) + 1;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - lastRejectLogMs_ >= 10000) {
