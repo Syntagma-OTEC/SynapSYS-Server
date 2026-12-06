@@ -82,8 +82,7 @@ GifSearch::GifSearch() {
     key_ = QString::fromStdString(dotenv::config.get<std::string>("KLIPY_API_KEY", "")).trimmed();
     base_ = QUrl(QString::fromStdString(dotenv::config.get<std::string>("KLIPY_API_BASE", "https://api.klipy.com/api/v1")));
 
-    // The key travels in the URL path, so anywhere off this machine has to
-    // be HTTPS. Plain HTTP is for a stand-in on the loopback, as the tests use.
+    // The key travels in the URL path, so off this machine it must be HTTPS; HTTP only for a loopback stand-in (tests).
     const bool loopback = base_.host() == QLatin1String("127.0.0.1") || base_.host() == QLatin1String("localhost")
                        || base_.host() == QLatin1String("::1");
     if (!base_.isValid() || base_.host().isEmpty()

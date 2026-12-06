@@ -3,11 +3,9 @@
  * @brief Every Roles channel's page, kept in memory and in the database.
  * @author SashexSRB
  *
- * The pages are few and small, and read at every pick: they are loaded once
- * and served from memory. A save replaces a channel's whole page in one
- * transaction. A role deleted goes from every page through the database's
- * foreign key; memory may still name it until the next save, so every
- * reader checks the roles it finds against the roles there are.
+ * Pages are few, small and read at every pick, so they are served from memory. A save replaces a channel's whole page
+ * in one transaction. A deleted role leaves every page through the foreign key, but memory may name it until the next
+ * save, so every reader checks the roles it finds against the roles there are.
  */
 #pragma once
 

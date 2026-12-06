@@ -3,10 +3,8 @@
  * @brief The server's own limits, which its owner can change while it runs.
  * @author SashexSRB
  *
- * Each setting is a whole number in a fixed range. What the .env says is the
- * default; a value set from the app is kept in the database and wins over
- * it, until it is set back. Unknown names and values out of range are
- * refused, so nothing here takes what a client says on trust.
+ * Each setting is a whole number in a fixed range. The .env gives the default; a value set from the app is kept in the
+ * database and wins until set back. Unknown names and out-of-range values are refused: nothing a client says is trusted.
  */
 
 #pragma once
@@ -28,31 +26,23 @@ namespace synapsys::services {
         /** @brief One setting: its name, its range, and where its default comes from. */
         struct Spec {
             QString     name;     ///< As the protocol and the database name it.
-            int         min;      ///< The smallest value it takes.
-            int         max;      ///< The largest.
+            int         min;
+            int         max;
             int         fallback; ///< The default when the .env does not say.
             const char* envKey;   ///< The .env line that sets the default.
         };
 
-        /** @return Every setting there is. */
         static const QVector<Spec>& specs();
 
         /** @brief Reads the defaults from the .env and the values set from the app from the database. */
         explicit ServerSettings(UserDatabase& db);
 
-        /**
-         * @brief One setting's value now.
-         * @param name One of specs().
-         * @return Its value; 0 for a name that is none.
-         */
+        /** @brief A setting's value now; 0 for an unknown name. */
         int value(const QString& name) const;
 
         /**
-         * @brief Changes a setting, for this run and the next ones.
-         * @param name One of specs().
-         * @param value The new value, within the setting's range.
-         * @param previous Set to what it was.
-         * @return false for an unknown name, a value out of range, or a write that failed.
+         * @brief Changes a setting for this run and the next; @p previous gets the old value.
+         * @return false for an unknown name, a value out of its range, or a failed write.
          */
         bool set(const QString& name, int value, int* previous = nullptr);
 
@@ -63,7 +53,7 @@ namespace synapsys::services {
         QJsonObject values() const;
 
     private:
-        /** @return The spec of a setting, or nullptr for a name that is none. */
+        /** @brief A setting's spec, or nullptr for an unknown name. */
         static const Spec* specOf(const QString& name);
 
         UserDatabase& db_;

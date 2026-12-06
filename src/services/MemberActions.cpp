@@ -124,9 +124,8 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
                                   SocketType requesterSocket) {
     const auto userId = static_cast<uint64_t>(target.userId());
 
-    // Closed first, so nothing is written as the account while what it left is being taken away, and no login slips in
-    // meanwhile: an inactive account cannot log in, and one checking its password now is caught by the revocation.
-    // Opened again if the deletion fails.
+    // Closed first, reopened if the deletion fails: nothing is written as the account while its things go, and no
+    // login slips in (an inactive account cannot log in; one checking its password now is caught by the revocation).
     const bool wasActive = target.isActive();
     if (wasActive) ctx_.userDatabase.deactivateUser(static_cast<qint64>(userId));
     auto reopen = [&] { if (wasActive) ctx_.userDatabase.reactivateUser(static_cast<qint64>(userId)); };
@@ -166,7 +165,7 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
     ctx_.services.blocks.forgetUser(userId);
     if (ctx_.calls) ctx_.calls->registry().forget(userId);
 
-    // Nor any time-out, lock or invite pause they set as a moderator.
+    // No trace also takes their name off the time-outs, locks and invite pause they set as a moderator; those stay.
     if (options.removeMetadata) {
         ctx_.roles.forgetModerator(userId);
         ctx_.services.invitePause.forgetBy(userId);
@@ -177,7 +176,8 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
         ctx_.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
     }
 
-    // That an account went by its own hand is told by and to whom only if it let its traces stay; reflexes likewise.
+    // A self delete is logged by and about the account only if it let its traces stay; for any delete, reflexes are told
+    // who left only then.
     const bool self = !by.actor.isConsole && by.actor.userId == userId;
     const bool named = !options.removeMetadata;
     if (self) controller::recordAudit(ctx_, named ? userId : 0, model::AuditAction::MemberSelfDelete, model::AuditTarget::User, named ? userId : 0);

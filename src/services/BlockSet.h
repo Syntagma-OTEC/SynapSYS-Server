@@ -14,12 +14,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @brief The blocks themselves, in memory, without locking or storage.
-     *
-     * One hash map per blocker, so the question every DM asks, whether
-     * either of two people blocked the other, is two hash lookups.
-     */
+    /** @brief The blocks in memory, without locking or storage: a map per blocker, so checking either direction is two hash lookups. */
     class BlockSet {
     public:
         /** @brief Most people one account may block. */
@@ -94,11 +89,7 @@ namespace synapsys::services {
             return out;
         }
 
-        /**
-         * @brief Forgets an account on both sides: whom it blocked, and who blocked it.
-         *
-         * Walks every blocker, which only an account deletion does.
-         */
+        /** @brief Forgets an account on both sides, whom it blocked and who blocked it; walks every blocker, as only a deletion does. */
         void forget(uint64_t userId) {
             byBlocker_.erase(userId);
 

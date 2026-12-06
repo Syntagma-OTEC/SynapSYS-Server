@@ -19,7 +19,7 @@ namespace synapsys::services {
         /** @brief Takes a turn to write if it has come; @p slowSeconds 0 always allows. @return 0, or seconds to wait. */
         int take(uint64_t channelId, uint64_t userId, int slowSeconds, qint64 nowMs);
 
-        /** @brief Forgets writes older than an age. */
+        /** @brief Forgets writes older than @p maxAgeMs. */
         void sweep(qint64 nowMs, qint64 maxAgeMs);
 
         /** @return How many entries there are. */

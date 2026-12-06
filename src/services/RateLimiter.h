@@ -1,13 +1,10 @@
 /**
  * @file RateLimiter.h
- * @brief Attempt limiter keyed by an arbitrary string (username, IP, etc.). Thread-safe.
- *
- * Two kinds. A failure counter with lockout, for guessing: so many failures
- * in a window lock the key out for a while. And a refilling budget, for
- * requests (see refilling()): a burst of them, then a steady rate, with no
- * lockout, so a busy member is slowed down to the rate rather than shut out.
- *
+ * @brief Attempt limiter keyed by any string (username, address, ...); thread-safe.
  * @author SashexSRB
+ *
+ * Two kinds: a failure counter, for guessing, where so many failures in a window lock the key out a while;
+ * and a refilling budget (refilling()), a burst then a steady rate, so a busy member is slowed, never shut out.
  */
 
 #pragma once
@@ -30,11 +27,8 @@ namespace synapsys::services {
     class RateLimiter {
     public:
         /**
-         * @param maxAttempts   Failures allowed within windowSeconds before lockout.
-         * @param windowSeconds Rolling window during which failures count toward the limit.
-         * @param lockoutSeconds How long a key stays locked out once the limit is hit.
-         * @param maxEntries    Most keys tracked at once; past it a spent key makes room, or the new
-         *                      key is counted with every other one that found none (see recordFailure()).
+         * @brief A failure counter: @p maxAttempts failures within @p windowSeconds lock a key out for @p lockoutSeconds.
+         * @param maxEntries Most keys tracked; past it a spent key makes room, or the new key counts in a shared overflow count (recordFailure()).
          */
         RateLimiter(int maxAttempts, int windowSeconds, int lockoutSeconds, int maxEntries)
             : maxAttempts_(maxAttempts), windowSeconds_(windowSeconds), lockoutSeconds_(lockoutSeconds),
@@ -47,12 +41,9 @@ namespace synapsys::services {
         }
 
         /**
-         * @brief A refilling budget: @p perWindow requests at once, then @p perWindow every @p windowSeconds.
+         * @brief A refilling budget: @p perWindow requests at once, then one back every windowSeconds / perWindow seconds.
          *
-         * Each key holds up to @p perWindow requests and gets them back
-         * steadily, one every windowSeconds / perWindow seconds. Asking past
-         * an empty budget is refused until the next one is back; nothing
-         * locks the key out. recordFailure() spends one request.
+         * An empty budget refuses until the next one is back; nothing locks the key out. recordFailure() spends one.
          */
         static RateLimiter refilling(int perWindow, int windowSeconds) {
             RateLimiter limiter(std::max(1, perWindow), std::max(1, windowSeconds), 0);
@@ -65,23 +56,22 @@ namespace synapsys::services {
               maxEntries_(other.maxEntries_), refilling_(other.refilling_), maxLockoutSeconds_(other.maxLockoutSeconds_) {}
 
         /**
-         * @brief Makes each lockout twice the one before, up to @p maxLockoutSeconds.
+         * @brief Makes each lockout twice the one before, up to @p maxLockoutSeconds; call before the limiter is shared.
          *
-         * For guessing that never stops: without it, a key yields a guess
-         * every lockout for ever. The count is forgotten a day after the
-         * last lockout, or at a success. Call before the limiter is shared.
+         * Else guessing that never stops gets a guess every lockout for ever. The count is forgotten a day after the
+         * last lockout, or at a success.
          */
         void escalateUpTo(int maxLockoutSeconds) {
             maxLockoutSeconds_ = std::max(lockoutSeconds_, maxLockoutSeconds);
         }
 
-        /** @return true if `key` is currently allowed to attempt (not locked out). */
+        /** @return Whether @p key may try now: not locked out, or a request left in its budget. */
         bool isAllowed(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             return allowedLocked(key);
         }
 
-        /** @brief Spends one request, checked and counted under one lock. @return false when none is left. */
+        /** @brief Spends one request, checked and counted under one lock so racing requests cannot both pass. @return false when none is left. */
         bool take(const QString& key) {
             return refilling_ ? trySpend(key, 1.0) : takeAll({ key });
         }
@@ -95,7 +85,7 @@ namespace synapsys::services {
             return true;
         }
 
-        /** Records a failed attempt for `key`. Locks the key out if the threshold is now reached. */
+        /** @brief Counts a failure for @p key and locks it out once the threshold is reached; a budget spends one. */
         void recordFailure(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             countLocked(key);
@@ -149,7 +139,6 @@ namespace synapsys::services {
                 return;
             }
 
-            // Reset the window if it's expired since the first failure
             if (!entry.windowStart.isValid() || entry.windowStart.secsTo(now) > windowSeconds_) {
                 entry.windowStart = now;
                 entry.failureCount = 0;
@@ -170,15 +159,9 @@ namespace synapsys::services {
 
     public:
         /**
-         * @brief Spends @p amount of a refilling budget at once, if it holds that much now.
-         *
-         * For budgets counted in something other than requests, such as
-         * characters written. Not for a failure counter.
-         *
-         * @param key Whose budget.
-         * @param amount How much; more than the whole budget never fits.
-         * @param retryAfterSeconds Set, when refused, to how long until it would fit.
-         * @return false, spending nothing, if it does not hold that much.
+         * @brief Spends @p amount of a refilling budget at once, for budgets in other units such as characters written.
+         * @param retryAfterSeconds Set, when refused, to how long until it would fit; more than the whole budget never fits.
+         * @return false, spending nothing, if it does not hold that much now, or for a failure counter.
          */
         bool trySpend(const QString& key, double amount, int* retryAfterSeconds = nullptr) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -203,18 +186,13 @@ namespace synapsys::services {
             return false;
         }
 
-        /** Clears any tracked failures for `key`, call on a successful attempt. */
+        /** @brief Forgets @p key's failures; call on a successful attempt. */
         void recordSuccess(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             eraseLocked(entries_.find(key));
         }
 
-        /**
-         * @brief Clears every key @p matches says yes to, as recordSuccess would each.
-         *
-         * For keys made of parts, such as the login lockout's address and
-         * name, cleared by one part.
-         */
+        /** @brief recordSuccess() for every key @p matches accepts, to clear keys made of parts (address and name) by one part. */
         template <typename Match>
         void recordSuccessWhere(Match matches) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -224,13 +202,13 @@ namespace synapsys::services {
             for (const QString& key : std::as_const(gone)) eraseLocked(entries_.find(key));
         }
 
-        /** @brief How many keys are tracked right now. @return The count. */
+        /** @return How many keys are tracked now. */
         int size() {
             std::lock_guard<std::mutex> lock(mutex_);
             return static_cast<int>(entries_.size());
         }
 
-        /** @return seconds remaining until `key` is unlocked, or 0 if not locked.*/
+        /** @return Seconds until @p key (or its overflow share) may try again; 0 if it may now. */
         int secondsUntilUnlocked(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = entries_.find(key);
@@ -244,7 +222,7 @@ namespace synapsys::services {
             return static_cast<int>(now.secsTo(it->lockedUntil));
         }
 
-        /** @brief Every key currently locked out, for the console. @return Each key with the seconds left on its lockout. */
+        /** @return Every key locked out (or out of budget) now, with the seconds left, for the console. */
         QVector<QPair<QString, int>> lockouts() {
             std::lock_guard<std::mutex> lock(mutex_);
             QVector<QPair<QString, int>> out;
@@ -265,7 +243,7 @@ namespace synapsys::services {
         }
 
     private:
-        /** @brief Most keys tracked at once unless the constructor says otherwise. */
+        /** @brief Default cap on tracked keys. */
         static constexpr int kMaxEntries = 50000;
 
         struct Entry {
@@ -307,10 +285,9 @@ namespace synapsys::services {
         static constexpr uint kOverflowBuckets = 64;
 
         /**
-         * @brief Where the failures of a key that found no room are counted, with its share of such keys.
+         * @brief The shared count a key that found no room falls in; no peer can send such a key.
          *
-         * By a hash seeded per limiter at random, so nobody can aim their keys
-         * at the share a given name or address falls in. No peer can send it.
+         * The hash is seeded per limiter at random, so nobody can aim keys at the share a given name or address falls in.
          */
         QString overflowKeyFor(const QString& key) const {
             return QStringLiteral("\x01overflow:") + QString::number(qHash(key, overflowSeed_) % kOverflowBuckets);
@@ -321,7 +298,7 @@ namespace synapsys::services {
             return key.startsWith(QLatin1Char('\x01'));
         }
 
-        /** @brief How many of the oldest keys are looked at for one that may go, at most, per new key. */
+        /** @brief Most of the oldest keys looked at for one that may go, per new key. */
         static constexpr int kEvictionScan = 16;
 
         /** @return Whether an entry is locked out now. Caller holds the lock. */
@@ -341,14 +318,10 @@ namespace synapsys::services {
         }
 
         /**
-         * @brief Frees a place for one more key, if one may be freed. Caller holds the lock.
+         * @brief Frees a place for one more key if one may go; caller holds the lock. @return false if every key looked at counts.
          *
-         * A budget gives up the key that spent longest ago, which is nearly
-         * always back to full. A failure counter gives up only a key that is
-         * spent (spentLocked()), among the few that failed longest ago, so
-         * the cost per new key stays constant.
-         *
-         * @return false if every key looked at still counts.
+         * A budget drops the key that spent longest ago, nearly always full again. A failure counter drops only a spent key
+         * (spentLocked()) among the few oldest, so each new key costs the same.
          */
         bool makeRoomLocked() {
             if (refilling_) {
@@ -370,10 +343,8 @@ namespace synapsys::services {
         }
 
         /**
-         * @brief The entry for a key, moved to the young end of the age order; made if there is room.
-         * @param key The key.
-         * @param overCap Make it even past the cap (only for a shared count, so the cap grows by kOverflowBuckets at most).
-         * @return The entry, or end() if there was no room.
+         * @brief The entry for @p key, moved to the young end of the age order; made if there is room, else end().
+         * @param overCap Make it even past the cap; only for a shared count, so the cap grows by kOverflowBuckets at most.
          */
         QHash<QString, Entry>::iterator trackLocked(const QString& key, bool overCap) {
             auto it = entries_.find(key);
@@ -388,24 +359,14 @@ namespace synapsys::services {
             return it;
         }
 
-        /**
-         * @brief Forgets one entry and its place in the age order. Caller holds the lock.
-         * @param it The entry, or end() for none.
-         */
+        /** @brief Forgets an entry (end() for none) and its place in the age order. Caller holds the lock. */
         void eraseLocked(QHash<QString, Entry>::iterator it) {
             if (it == entries_.end()) return;
             order_.erase(it->seq);
             entries_.erase(it);
         }
 
-        /**
-         * @brief Forgets an entry once it has expired and is not locked out.
-         *
-         * Without this the map grows without bound under sustained attempts
-         * against made-up keys, such as spoofed usernames.
-         *
-         * @param key The entry to consider dropping.
-         */
+        /** @brief Drops @p key once it holds nothing, else made-up keys (spoofed usernames) grow the map without bound. */
         void prune(const QString& key) {
             auto it = entries_.find(key);
             if (it == entries_.end()) return;

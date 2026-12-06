@@ -57,8 +57,7 @@ void Scheduler::push(qint64 dueMs, const QString& key, Waiting& waiting) {
     waiting.seq = nextSeq_++;
     heap_.push(Entry{ dueMs, waiting.seq, key });
 
-    // Entries of replaced jobs stay until they come up. Keep the heap
-    // from growing past what is waiting when the same keys keep moving.
+    // Replaced jobs' entries stay until they come up; rebuilt so the heap stays near what waits when keys keep moving.
     if (heap_.size() > 4 * static_cast<size_t>(jobs_.size()) + 64) {
         std::priority_queue<Entry, std::vector<Entry>, Later> live;
         while (!heap_.empty()) {

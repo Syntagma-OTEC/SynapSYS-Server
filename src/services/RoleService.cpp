@@ -69,11 +69,8 @@ namespace {
     }
 
     /**
-     * @brief Whether two role names pass for each other on screen.
-     *
-     * The same regardless of case, or the same look-alike key: a role named
-     * like the owner's in another script would show the same pill. Names of
-     * symbols only have no key and are told apart as written.
+     * @brief Whether two role names pass for each other on screen: equal ignoring case, or the same look-alike key
+     *        (the owner's name in another script would show the same pill). Symbol-only names have no key.
      */
     bool namesLookAlike(const QString& a, const QString& b) {
         if (a.compare(b, Qt::CaseInsensitive) == 0) return true;
@@ -421,9 +418,8 @@ QString RoleService::renumberInto(QHash<quint64, RoleDef>& next) {
         return a->id < b->id;
     });
 
-    // Measured against what is stored: a role new in next is stored as next
-    // has it, every other as roles_ has it. Against next alone a reorder,
-    // which only swaps positions that are dense already, would write nothing.
+    // Measured against what is stored (roles_, or next for a new role): against next alone a reorder, which only
+    // swaps positions already dense, would write nothing.
     QVector<QPair<quint64, int>> moved;
     for (int i = 0; i < ordered.size(); ++i) {
         const auto stored = roles_.constFind(ordered[i]->id);
@@ -459,8 +455,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
 
     WriteLock lock(*this);
 
-    // Every permission check walks the whole table, and every change is sent
-    // to everyone: a server does not need hundreds of roles.
+    // Every permission check walks the whole table and every change goes to everyone: no need for hundreds of roles.
     if (roles_.size() >= kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
     for (const RoleDef& r : std::as_const(roles_))
         if (namesLookAlike(r.name, def.name)) return QStringLiteral("NAME_TAKEN");
@@ -499,9 +494,8 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
     WriteLock lock(*this);
     if (roles_.size() + defs.size() > kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
 
-    // Unique as createRole() has them (namesLookAlike()): regardless of case
-    // or of look-alike letters, the new ones among themselves too. Each name
-    // stands for both its keys, so one pass finds any pair.
+    // Unique as namesLookAlike() has it, the new ones among themselves too; each name stands for both its keys,
+    // so one pass finds any pair.
     QSet<QString> names;
     const auto keysOf = [](const QString& name) {
         QStringList keys{ QStringLiteral("case:") + name.toCaseFolded() };
@@ -570,8 +564,7 @@ QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
 
     RoleDef r = *it;
     if (it->isOwner()) {
-        // The owner role keeps its permissions, position and holder; only
-        // what it is called and what colour it shows can change.
+        // The owner role keeps its permissions, position and holder; only its name and colour change.
         if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
         if (def.name != it->name && nameTakenBy(def.id, def.name)) return QStringLiteral("NAME_TAKEN");
         r.name = def.name;
@@ -593,8 +586,7 @@ QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
         r.hoist = def.hoist;
         r.mentionable = def.mentionable;
 
-        // Members may pick it only while it allows everyday things alone. Asked for, that is checked here;
-        // kept, it goes by itself when the role gains more.
+        // Pickable only while it allows everyday things alone: refused when asked for, dropped when it gains more.
         const bool fits = everydayOnly(r.permissions) && overwritesEverydayLocked(r.id);
         if (def.selfAssignable && !it->selfAssignable && !fits) return QStringLiteral("NOT_EVERYDAY");
         r.selfAssignable = def.selfAssignable && fits;
@@ -668,8 +660,7 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");
     if (it->divider) return QStringLiteral("DIVIDER");
 
-    // Only a role that gives nothing, here or in any channel: its holders
-    // lose it, and losing it must change nothing they can do.
+    // Only a role that gives nothing, here or in any channel: losing it must change nothing its holders can do.
     if (it->permissions != 0) return QStringLiteral("HAS_PERMISSIONS");
     for (const auto& list : std::as_const(overwrites_))
         for (const Overwrite& w : list)
@@ -754,8 +745,7 @@ QString RoleService::assign(uint64_t userId, quint64 roleId, std::optional<uint6
     WriteLock lock(*this);
     lock.onlyHolder(userId);
 
-    // Whatever was checked against may have moved since: the role's
-    // permissions, its overwrites, the actor's own roles.
+    // What was checked may have moved since: the role's permissions, its overwrites, the actor's own roles.
     if (checkedAt && generation_.load(std::memory_order_acquire) != *checkedAt) return QStringLiteral("ROLE_CHANGED");
     const auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
@@ -779,8 +769,7 @@ QString RoleService::unassign(uint64_t userId, quint64 roleId, std::optional<uin
     WriteLock lock(*this);
     lock.onlyHolder(userId);
 
-    // Whatever was checked against may have moved since: the role's
-    // permissions, its overwrites, the actor's own roles.
+    // What was checked may have moved since: the role's permissions, its overwrites, the actor's own roles.
     if (checkedAt && generation_.load(std::memory_order_acquire) != *checkedAt) return QStringLiteral("ROLE_CHANGED");
     const auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
@@ -1200,8 +1189,7 @@ bool RoleService::forgetModerator(uint64_t userId) {
     WriteLock lock(*this);
     lock.onlyModeration();
 
-    // Who set a time-out is kept only in the row; who locked a channel in
-    // memory too, and written back with every change to its moderation.
+    // Who set a time-out is kept only in the row; who locked a channel also in memory, written back on every change.
     bool ok = false;
     {
         auto tx = transaction("forgetting a moderator's time-outs and locks");

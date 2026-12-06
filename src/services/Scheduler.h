@@ -3,14 +3,9 @@
  * @brief Runs a job at a time or every so often: one thread, one heap, for everything that ends by itself.
  * @author SashexSRB
  *
- * Time-outs, channel locks and the invite pause end at a time. Whether they
- * hold is always decided by comparing with the clock, so nothing is wrong if a
- * job runs late; the job only tells the clients and clears the record. Each
- * job has a key: scheduling a key again replaces its job, so a time-out that
- * is changed never ends twice.
- *
- * The heap is ordered by time; a replaced or cancelled job's entry stays in it
- * and is skipped when it comes up, which keeps every operation O(log n).
+ * Time-outs, channel locks and the invite pause hold by the clock, so a late job is harmless: it only tells the
+ * clients and clears the record. Scheduling a key again replaces its job, so a changed time-out never ends twice.
+ * A replaced or cancelled job's heap entry stays and is skipped when it comes up, so every operation is O(log n).
  */
 #pragma once
 
@@ -30,10 +25,8 @@
 namespace synapsys::services {
 
     /**
-     * @brief Runs keyed jobs at their time on a thread of its own.
-     *
-     * Jobs run one after another, outside the scheduler's lock, so a job may
-     * schedule or cancel others. A job that throws is logged and dropped; a repeating one still runs again.
+     * @brief Runs keyed jobs one at a time on a thread of its own, outside its lock, so a job may schedule or cancel others.
+     * A job that throws is logged and dropped; a repeating one still runs again.
      */
     class Scheduler {
     public:
@@ -48,12 +41,7 @@ namespace synapsys::services {
         Scheduler(const Scheduler&) = delete;
         Scheduler& operator=(const Scheduler&) = delete;
 
-        /**
-         * @brief Runs a job at a time, replacing any job with the same key.
-         * @param dueMs When, in milliseconds since the epoch; a time already past runs it at once.
-         * @param key What it is about, e.g. "timeout:42".
-         * @param job The work.
-         */
+        /** @brief Runs @p job at @p dueMs (epoch ms; a past time runs it at once), replacing any job with @p key, e.g. "timeout:42". */
         void at(qint64 dueMs, const QString& key, Job job);
 
         /** @brief Runs a job every @p everyMs, the first in @p firstInMs, until its key is cancelled or replaced. */

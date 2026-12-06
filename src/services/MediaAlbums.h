@@ -3,12 +3,9 @@
  * @brief Every media channel's albums, kept in memory and in the database.
  * @author SashexSRB
  *
- * An album is a sealed name, its maker, a cover and the items it holds in
- * order, each with its kind so counts need nothing opened. They are small
- * and few, read whenever a gallery's albums are shown: loaded once and served
- * from memory. Every change is one transaction, made in memory only once it
- * is in the database. Items deleted leave every album they were in; albums
- * go with their channel.
+ * An album is a sealed name, its maker, a cover and its items in order, each with its kind so counts open nothing.
+ * Small, few and read often, so loaded once and served from memory. Every change is one transaction, applied in memory
+ * only after the database. Deleted items leave every album; albums go with their channel.
  */
 #pragma once
 
@@ -57,30 +54,22 @@ namespace synapsys::services {
         MediaAlbums(const MediaAlbums&) = delete;
         MediaAlbums& operator=(const MediaAlbums&) = delete;
 
-        /** @return The albums of these channels, for the files of their covers to go with them. */
+        /** @brief Album ids in these channels, so their cover files go with them. */
         std::vector<uint64_t> albumIdsIn(const std::vector<uint64_t>& channelIds) const;
 
         /** @return A channel's albums, newest change first. */
         std::vector<Album> albums(uint64_t channelId) const;
 
-        /** @return One album; nothing for one there is not. */
         std::optional<Album> album(uint64_t albumId) const;
 
-        /** @return How many albums a channel has. */
         int count(uint64_t channelId) const;
 
-        /**
-         * @brief Makes an album.
-         * @param made Its id, once made.
-         * @return Empty, ALBUM_LIMIT (the channel's, or the maker's own, kMaxPerMaker) or SERVER_ERROR.
-         */
+        /** @brief Makes an album, id in @p made. @return Empty, ALBUM_LIMIT (channel's or kMaxPerMaker) or SERVER_ERROR. */
         QString create(uint64_t channelId, const QString& name, uint64_t makerId, const QVector<Entry>& items, uint64_t* made);
 
         /**
-         * @brief Changes an album as one step: @p change is given it as it is now, under the lock, and what it
-         *        leaves is written, unless it refuses. Its channel and maker stay as they were.
-         * @param change Returns empty to keep the change, or why not.
-         * @return Empty, what @p change refused with, ALBUM_NOT_FOUND or SERVER_ERROR.
+         * @brief Changes an album atomically: @p change gets it under the lock and returns empty to keep its changes, or
+         * a refusal. Channel and maker stay. @return Empty, the refusal, ALBUM_NOT_FOUND or SERVER_ERROR.
          */
         QString edit(uint64_t albumId, const std::function<QString(Album&)>& change);
 

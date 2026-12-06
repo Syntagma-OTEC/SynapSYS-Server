@@ -3,38 +3,22 @@
  * @brief Finds channel messages by their words, author, mentions and attachments.
  * @author SashexSRB
  *
- * An inverted index, kept in memory: every word ever written points to a
- * sorted list of the messages that have it. A query looks up a list per word
- * and intersects them, smallest first, galloping through the others, so it
- * costs what the shortest list costs rather than what the whole history does.
- * A word typed as the start of others reads the range of words beginning
- * with it from the sorted dictionary, and those lists are merged first.
+ * An in-memory inverted index: each word points to a sorted list of message numbers. A query intersects the lists,
+ * smallest first, galloping through the rest, so it costs what the shortest list costs. A typed word's start reads
+ * its range of the sorted dictionary. Authors, mentions and attachments are words nobody can type; channel, time and
+ * pinned are checked per candidate.
  *
- * Authors, mentions and attachments are words of their own, which nobody can
- * type: "from" a member is that member's list. The channel, the time and
- * whether a message is pinned are kept beside each message and checked as
- * candidates come out.
+ * Numbers rise as messages arrive, so a new one only goes on the ends of lists. An edit retires its number and takes a
+ * new one, a deletion retires it, and retired numbers are swept out in bulk. Results are sorted by message id.
  *
- * Messages are numbered as they come in, and every list is in that order, so
- * a new message only ever goes on the end of the lists it is in. An edit
- * retires its message's number and gives it a new one, a deletion retires
- * it, and the retired numbers are swept out once there are enough of them.
- * Results are sorted by message id, not by number.
+ * Words are held in the clear, as the server holds every channel's obfuscation key and reads them anyway. They are
+ * never written anywhere: the index is rebuilt from the database at every start, answers not ready until then, and
+ * plays back the changes noted meanwhile. Every channel is indexed; Query::channels limits a query to what the asker
+ * may read.
  *
- * The words of channels are kept here in the clear, because the server reads
- * those channels anyway: the key every channel is obfuscated under is its
- * own. They are never written anywhere; the index is built again from the
- * database each time the server starts, while it runs, and answers that it
- * is not ready until then. Changes that arrive meanwhile are noted and played
- * back once it is.
- *
- * Safe to use from any thread: queries share a lock, changes take it alone,
- * and the work of decrypting and splitting a message into words is done
- * before the lock is taken.
- *
- * Plexus Hubs use one per hosted hub with words in the clear: made
- * without a KeyLookup, an entry's content is its text as it is, and the
- * dictionary has a smaller bound of its own (PlexusHubSearch.h).
+ * Thread-safe: queries share the lock, changes take it alone, and decrypting and splitting run before it is taken.
+ * Plexus Hubs use one per hosted hub, made without a KeyLookup (content in the clear) and with a smaller dictionary
+ * bound (PlexusHubSearch.h).
  */
 
 #pragma once
@@ -64,11 +48,11 @@ namespace synapsys::services {
 
         /** @brief A message as it is stored. */
         struct Entry {
-            uint64_t id = 0;          ///< Its id.
-            uint64_t channelId = 0;   ///< Where it is.
-            uint64_t authorId = 0;    ///< Who wrote it.
-            int64_t  timestampMs = 0; ///< When.
-            bool     pinned = false;  ///< Whether it is pinned.
+            uint64_t id = 0;
+            uint64_t channelId = 0;
+            uint64_t authorId = 0;
+            int64_t  timestampMs = 0;
+            bool     pinned = false;
             QString  content;         ///< Its text as stored, obfuscated under the channel's key.
             bool     card = false;    ///< A poll or a form: its words are a card's, not text (model/Card.h).
             bool     mayPingAny = false;             ///< Stamped when sent: its author could ping everyone here.
@@ -98,8 +82,7 @@ namespace synapsys::services {
             std::optional<Pings> pings;            ///< Pinging any of these; unset for no matter.
             std::unordered_set<uint64_t> skipAuthors; ///< Not written by any of these.
 
-            /// A thread's channel, 0 for a channel itself. Set, a thread is read where its channel is, so
-            /// `channels` need not list every thread there is; unset, only the listed ones are looked in.
+            /** @brief A thread's channel, 0 for a channel; set, threads are read wherever their channel is listed. */
             std::function<uint64_t(uint64_t)> parentOf;
             std::unordered_set<uint64_t> notChannels; ///< Left out although their channel is listed: muted threads.
 
@@ -113,20 +96,19 @@ namespace synapsys::services {
             }
         };
 
-        /** @brief The most distinct words of one message that are indexed; the rest are not found by their words. */
+        /** @brief Distinct words indexed per message; the rest do not find it. */
         static constexpr size_t kMaxWordsPerMessage = 200;
-        /** @brief The most accounts of one message that are indexed as mentioned. */
+        /** @brief Mentioned accounts indexed per message. */
         static constexpr size_t kMaxMentionsPerMessage = 20;
-        /** @brief The most distinct words and mentions in the dictionary; past it new ones are not indexed. */
+        /** @brief Distinct words and mentions kept, so memory is bounded; past it new ones are not indexed. */
         static constexpr size_t kMaxDictionary = 2'000'000;
-        /** @brief The most words one author adds to the dictionary in a day; past it theirs are not indexed. */
+        /** @brief New dictionary words per author per day, so one member's junk cannot fill it for everyone. */
         static constexpr int kNewWordsPerAuthorPerDay = 5000;
-        /** @brief The most a query with `wide` may ask for. */
         static constexpr int kMaxWideLimit = 500;
-        /** @brief The most words one typed word's start is expanded to, and the most entries of their lists. */
+        /** @brief Bounds on one typed word's prefix expansion (words, then list entries), so a query's cost is bounded. */
         static constexpr size_t kMaxPrefixWords = 50'000;
         static constexpr size_t kMaxPrefixPostings = 5'000'000;
-        /** @brief The newest messages a query with nothing to look up by (dates, pinned) walks through. */
+        /** @brief The newest messages walked by a query with nothing to look up by (only dates or pinned). */
         static constexpr size_t kMaxFilterScan = 400'000;
 
         /** @brief What a query found. */
@@ -136,10 +118,7 @@ namespace synapsys::services {
             bool more = false;         ///< Whether there is a page after this one.
         };
 
-        /**
-         * @param keys Where the channels' keys come from. Asked once per channel. None: contents are text in the clear.
-         * @param maxDictionary The most distinct words and mentions it keeps (kMaxDictionary for the server's channels).
-         */
+        /** @brief @p keys is asked once per channel; without it, contents are text in the clear. */
         explicit SearchIndex(KeyLookup keys, size_t maxDictionary = kMaxDictionary);
 
         SearchIndex(const SearchIndex&) = delete;
@@ -173,20 +152,15 @@ namespace synapsys::services {
         /** @brief Finds messages. @return Nothing if the index is not built yet. */
         std::optional<Result> search(const Query& query) const;
 
-        /** @brief The most posting entries one word of similar() reads: a word that common says little. */
+        /** @brief The most list entries one word of similar() reads: a word that common says little. */
         static constexpr size_t kMaxSimilarPostings = 200'000;
-        /** @brief The most words of a text similar() looks for. */
         static constexpr int kMaxSimilarWords = 12;
 
         /**
-         * @brief The messages of one channel itself, not its threads, most like @p text.
+         * @brief Up to @p limit messages of @p channel itself (not its threads) most like @p text, best first.
          *
-         * Each word of the text found in one counts by how rare the word is
-         * everywhere, so a few telling words outweigh many common ones; one
-         * that shares a single word with a longer text is no match. The last
-         * word may still be being typed, so it counts as the start of one.
-         *
-         * @return Their ids, the most alike first, at most @p limit; nothing while the index is not ready.
+         * Shared words weigh by their rarity; one shared word with a longer text is no match; the last word counts as
+         * a prefix, as it may still be typed. @return Nothing while the index is not ready.
          */
         std::optional<std::vector<uint64_t>> similar(const QString& text, uint64_t channel, int limit) const;
 
@@ -251,7 +225,7 @@ namespace synapsys::services {
         std::vector<Doc> docs_;
         std::unordered_map<uint64_t, uint32_t> numberOf_;
         std::map<std::string, std::vector<uint32_t>> postings_;
-        /// The roles a message was let ping, by its id: kept for an edit to find it by them again. Only the few that have any.
+        /** @brief Roles a message was let ping, by id, so an edit keeps them; only messages that have any. */
         std::unordered_map<uint64_t, std::vector<uint64_t>> stampedRoles_;
         int64_t retired_ = 0;
         bool dictionaryFullLogged_ = false;

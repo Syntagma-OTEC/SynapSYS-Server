@@ -36,10 +36,8 @@ void PresenceController::userDisconnected() {
 }
 
 void PresenceController::scheduleRoster() {
-    // A roster is one read of every account and a frame to every connection.
-    // The first change after a quiet spell goes out at once, so one login is
-    // seen at once; the rest of a burst, a crowd arriving after a restart or
-    // leaving together, is folded into one more at the end of the interval.
+    // A roster reads every account and frames every connection. The first change after a quiet spell goes out at
+    // once; the rest of a burst (a crowd after a restart) is folded into one more at the end of the interval.
     if (!rosterTimer_) {
         rosterTimer_ = new QTimer(this);
         rosterTimer_->setSingleShot(true);
@@ -59,10 +57,8 @@ void PresenceController::sendRosterNow() {
 }
 
 void PresenceController::broadcastActiveUsers() {
-    // Qt cannot carry an exception out of a queued slot: it aborts the process.
-    // getUsers() below throws when the connection pool is saturated, so a
-    // database that stops answering used to take the whole server with it. A
-    // missed roster is recoverable; the next presence change sends a fresh one.
+    // An exception out of a queued slot aborts the process, and getUsers() throws when the pool is saturated. A
+    // missed roster is recoverable: the next presence change sends a fresh one.
     try {
         broadcastActiveUsersOrThrow();
     } catch (const std::exception& e) {
@@ -89,8 +85,7 @@ QJsonObject PresenceController::rosterEntry(const User& user) const {
 }
 
 void PresenceController::broadcastActiveUsersOrThrow() {
-    // Who is connected, one entry per account, copied out under the lock:
-    // away only if every one of its sessions is.
+    // Connected accounts, copied out under the lock; away only if every session is.
     struct Live { Presence choice; bool everySessionAway; };
     QHash<uint64_t, Live> live;
     {
@@ -104,9 +99,8 @@ void PresenceController::broadcastActiveUsersOrThrow() {
         }
     }
 
-    // Every account as the roster shows it, from memory. One shown online
-    // carries its presence; invisible is listed with everyone who is not
-    // connected, exactly as they are, with nothing added.
+    // Every account, from memory. Online ones carry their presence; invisible ones are listed with the offline,
+    // exactly as they are, with nothing added.
     QJsonArray active, inactive, changed, removed;
     QHash<uint64_t, QByteArray> current;
     for (const User& user : context.userDatabase.getUsers()) {

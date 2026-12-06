@@ -33,8 +33,7 @@ ServerProfile::ServerProfile(UserDatabase& db) : db_(db) {
     QFile file(path);
     if (file.exists() && file.open(QIODevice::ReadOnly)) icon = file.read(kMaxIconBytes + 1);
 
-    // Sent whole to every peer that connects, before it has proved anything,
-    // so what that costs is bounded here rather than by whatever file the operator pointed at.
+    // Sent whole to every peer that connects, before it proves anything, so the cost is bounded here, not by the file.
     if (icon.size() > kMaxIconBytes) {
         qWarning() << "Server icon" << path << "is over" << kMaxIconBytes << "bytes; no icon will be shown";
         icon.clear();

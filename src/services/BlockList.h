@@ -3,10 +3,8 @@
  * @brief Who has blocked whom.
  * @author SashexSRB
  *
- * A block hides the other person on the blocker's devices, which the clients
- * do. What the server enforces is the direct-message guard: neither of two
- * people one of whom blocked the other can start, send or answer a DM.
- * Moderation never looks here.
+ * A block hides the other person on the blocker's devices; the clients do that. The server enforces the DM guard:
+ * if either of two people blocked the other, neither can start, send or answer a DM. Moderation never looks here.
  */
 #pragma once
 
@@ -24,11 +22,8 @@
 namespace synapsys::services {
 
     /**
-     * @brief The blocks, read once at start, written through to user_blocks.
-     *
-     * Read on every direct message and written rarely, so a shared lock
-     * guards the set and a second mutex keeps writes in order while the
-     * database is written; memory changes only once the row has.
+     * @brief The blocks, read once at start and written through to user_blocks; memory changes only once the row has.
+     * Read on every DM and written rarely: a shared lock guards the set, a second mutex keeps writes in order while the row is written.
      */
     class BlockList : SqlStore {
     public:
@@ -39,10 +34,8 @@ namespace synapsys::services {
         explicit BlockList(UserDatabase& db);
 
         /**
-         * @brief Blocks someone.
-         * @return An error code (CANNOT_BLOCK_SELF, INVALID_USER_ID, BLOCK_LIMIT, SERVER_ERROR), empty on
-         *         success; blocking someone already blocked succeeds and changes nothing.
-         * @param atMs Set to when the block was made, the old time for one that was already there.
+         * @brief Blocks @p who; blocking again succeeds and changes nothing. @param atMs Set to when, the old time if already blocked.
+         * @return An error code (CANNOT_BLOCK_SELF, INVALID_USER_ID, BLOCK_LIMIT, SERVER_ERROR), empty on success.
          */
         QString block(uint64_t by, uint64_t who, qint64& atMs);
 

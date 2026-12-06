@@ -1,5 +1,6 @@
 /**
-* @file PresenceController.h
+ * @file PresenceController.h
+ * @brief Keeps every client's copy of the member roster current.
  * @author SashexSRB
  */
 
@@ -21,27 +22,14 @@ using synapsys::model::User;
 class QTimer;
 
 namespace synapsys::controller {
-    /** @brief Tracks user connections and broadcasts active user lists. */
-    /**
-     * @brief Keeps every client's copy of the user list current.
-     *
-     * Rebuilds and sends the roster on its own thread, so a broadcast never
-     * runs on the connection that triggered it.
-     */
+    /** @brief Rebuilds and sends the roster on its own thread, never on the connection that caused it. */
     class PresenceController : public QObject {
         Q_OBJECT
 
     public:
-        /**
-         * @brief Constructs a PresenceController.
-         * @param context Shared server context (state, user DB, message handler, services).
-         */
         explicit PresenceController(ServerContext& context, QObject* parent = nullptr);
 
-        /**
-         * @brief Moves this object onto a thread and starts it.
-         * @param thread The thread to run on. Started by this call.
-         */
+        /** @brief Moves this object onto @p thread and starts it. */
         void moveToWorkerThread(QThread* thread);
 
         /** @brief Refreshes the roster for a login; @p socket has none yet. */
@@ -54,38 +42,26 @@ namespace synapsys::controller {
         void refreshUserList();
 
     private:
-        /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& context;
 
-        /**
-         * @brief Every account's entry as last sent, by account, serialised.
-         *
-         * What every connection that has a roster holds: the next round sends
-         * them only the entries that differ from these. Touched only on this
-         * object's thread.
-         */
+        /** @brief Each account's entry as last sent, serialised; the next round sends what differs. This thread only. */
         QHash<uint64_t, QByteArray> lastSent_;
 
         /** @brief Guards freshSockets_. */
         std::mutex freshMutex_;
 
         /**
-         * @brief Connections that logged in since the last roster went out, and have none.
+         * @brief Connections that logged in since the last roster and have none yet.
          *
-         * A roster that has not changed goes to these alone. Sent to everyone,
-         * it would say that somebody had just connected, which for an
-         * invisible account is what it must not say.
+         * An unchanged roster goes to these alone: sent to everyone, it would say somebody just connected, which an
+         * invisible account must not.
          */
         std::set<SocketType> freshSockets_;
 
-        /**
-         * @brief Builds and sends the roster, letting failures out.
-         *
-         * Separate so broadcastActiveUsers stays a slot that cannot throw.
-         */
+        /** @brief Builds and sends the roster and may throw, so broadcastActiveUsers stays a slot that cannot. */
         void broadcastActiveUsersOrThrow();
 
-        /** @brief One user as the roster carries them. @return Its record, without fields that are the account's own business. */
+        /** @brief One account's roster entry, without fields that are the account's own business. */
         QJsonObject rosterEntry(const User& user) const;
 
         /** @brief Shortest time between two rosters; changes within it are folded together. */
@@ -98,25 +74,15 @@ namespace synapsys::controller {
         QElapsedTimer sinceLastRoster_;
 
     private slots:
-        /**
-         * @brief Sends the roster now, or once the current interval is over.
-         *
-         * Every change to who is online lands here, on this object's thread,
-         * so a burst of logins or departures costs one roster rather than one
-         * each.
-         */
+        /** @brief Sends the roster now or at the interval's end, so a burst of logins or departures costs one roster. */
         void scheduleRoster();
 
         /** @brief Notes the time and sends the roster. */
         void sendRosterNow();
 
         /**
-         * @brief Sends every client what changed in the roster.
-         *
-         * A connection that has none yet gets all of it, MAGIC_USER_LIST_UPDATE;
-         * every other one only the entries that changed and the accounts that
-         * went, MAGIC_USER_LIST_DELTA, and nothing at all when nothing did.
-         * Administrators receive account ids, everyone else a redacted copy.
+         * @brief Sends each client what changed: all of it (MAGIC_USER_LIST_UPDATE) to a connection without a roster,
+         * else changed and removed entries (MAGIC_USER_LIST_DELTA), or nothing. Account ids only with ViewAccountIds.
          */
         void broadcastActiveUsers();
     };

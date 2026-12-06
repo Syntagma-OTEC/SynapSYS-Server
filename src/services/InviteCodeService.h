@@ -39,14 +39,7 @@ namespace synapsys::services {
 
     class InviteCodeService {
     public:
-        /**
-         * @brief Loads the code file, once, at construction.
-         *
-         * Nothing reloads it afterwards, so codes written by another process
-         * while the server is running are not seen.
-         *
-         * @param filePath Where the codes are kept.
-         */
+        /** @brief Loads the code file once; codes another process writes while the server runs are not seen. */
         explicit InviteCodeService(const QString& filePath = "invite_codes.json") : path(filePath) {
             load();
         }
@@ -58,8 +51,7 @@ namespace synapsys::services {
         static constexpr int kMaxLivePerCreator = 50;
 
         /**
-         * @brief Mints a single-use code and writes it to the file.
-         * @param validForHours How long the code may be redeemed for.
+         * @brief Mints a single-use code, redeemable for @p validForHours, and writes it to the file.
          * @param createdBy User id of whoever asked; empty for the console.
          * @return The new code; empty when kMaxLive are already waiting, or kMaxLivePerCreator of @p createdBy's.
          */
@@ -91,12 +83,8 @@ namespace synapsys::services {
         }
 
         /**
-         * Atomically checks a code, and if valid and unused, marks it used.
-         * @param code The code, as typed.
-         * @param usedById The user id the new account will have. An id rather
-         *        than a name: names are personal data, stored sealed, and this
-         *        file is not.
-         * @return The specific reason for success/failure, so the caller can report accurately.
+         * @brief Checks a code and, if valid and unused, marks it used, under one lock. @return Valid, or why not.
+         * @param usedById The new account's user id; not its name, since names are personal data stored sealed and this file is not.
          */
         InviteResult validateAndConsume(const QString& code, const QString& usedById) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -115,12 +103,9 @@ namespace synapsys::services {
         }
 
         /**
-         * @brief Returns a consumed code to the unused pool.
+         * @brief Returns a consumed code to the pool, only to roll back a registration that failed after (name taken, hashing).
          *
-         * Only for rolling back a registration that failed after the code was consumed
-         * (username taken, hashing fail). Deliberately not a general purpose "unuse".
-         * It no-ops on a code that isn't currently marked unused, so a double rollback
-         * can't resurrect anything.
+         * Does nothing to a code not marked used, so a double rollback cannot resurrect anything.
          */
         void release(const QString& code) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -134,14 +119,7 @@ namespace synapsys::services {
             }
         }
 
-        /**
-         * @brief Forgets which codes an account was registered with.
-         *
-         * For a deleted account. The code stays used; only the link to the
-         * account goes.
-         *
-         * @param userId The account's user id.
-         */
+        /** @brief Unlinks a deleted account from the codes it registered with; the codes stay used. */
         void forgetUser(const QString& userId) {
             std::lock_guard<std::mutex> lock(mutex_);
             bool changed = false;
@@ -153,12 +131,7 @@ namespace synapsys::services {
             if (changed) save();
         }
 
-        /**
-         * @brief Drops codes that expired long ago, and the account ids they name; see pruneStale().
-         *
-         * From the hourly retention sweep, so they go when their time is up
-         * even when nobody makes a new code.
-         */
+        /** @brief pruneStale() for the hourly retention sweep, so old codes and the ids they name go even when no code is made. */
         void prune() {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto before = codes_.size();
@@ -182,11 +155,7 @@ namespace synapsys::services {
             return out;
         }
 
-        /**
-         * @brief Who made an unused code, for deciding whether someone may withdraw it.
-         * @param code The code, as printed.
-         * @return Nothing if there is no unused code by that name; else the creator's user id, empty for the console.
-         */
+        /** @return Who made the unused @p code (empty for the console), to decide who may withdraw it; nullopt if none. */
         std::optional<QString> creatorOf(const QString& code) {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto it = std::find_if(codes_.cbegin(), codes_.cend(),
@@ -196,13 +165,9 @@ namespace synapsys::services {
         }
 
         /**
-         * @brief Withdraws a code that has not been redeemed.
+         * @brief Withdraws an unredeemed code, such as one handed to the wrong person. @return false if none by that name.
          *
-         * For a code handed to the wrong person. A used code is left alone:
-         * it records who registered with it, and revoking it changes nothing.
-         *
-         * @param code The code, as printed.
-         * @return false if there is no unused code by that name.
+         * A used code stays: it records who registered with it, and revoking it would change nothing.
          */
         bool revoke(const QString& code) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -216,7 +181,6 @@ namespace synapsys::services {
         }
 
     private:
-        /** @brief Where the codes are stored. */
         QString path;
 
         /** @brief Every code, used and unused, until it is pruned. */
@@ -225,22 +189,13 @@ namespace synapsys::services {
         /** @brief Guards codes_ and the file. */
         std::mutex mutex_;
 
-        /**
-         * @brief Builds a random code.
-         *
-         * The alphabet leaves out characters that are read wrong aloud, since
-         * these get dictated and typed by hand.
-         *
-         * @return A code in the form ABCD-EFGHJ.
-         */
+        /** @brief A code like ABCD-EFGHJ: 9 characters of 32, so 45 bits, from the generator every secret uses. */
         static QString randomCode() {
-            // Uppercase alnum, ambiguous characters (0/O, 1/I) excluded on purpose,
-            // since these codes get read aloud or typed by hand.
+            // No 0/O or 1/I: codes are read aloud and typed by hand.
             static const QString alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
             QString out;
             for (int i = 0; i < 9; ++i) {
                 if (i == 4) out += '-';
-                // The same generator as every other secret in the codebase.
                 out += alphabet.at(static_cast<int>(randombytes_uniform(static_cast<uint32_t>(alphabet.size()))));
             }
             return out;
@@ -284,9 +239,8 @@ namespace synapsys::services {
                 arr.append(o);
             }
 
-            // Unused codes are credentials: nobody else on the host reads them,
-            // from the first byte. Written whole and then put in place, so a
-            // crash part way never leaves a file with every code gone.
+            // Unused codes are credentials: owner-only from the first byte, and written whole then put in place,
+            // so a crash part way never leaves a file with every code gone.
             QSaveFile f(path);
             if (!f.open(QIODevice::WriteOnly)) return;
             f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
@@ -294,11 +248,7 @@ namespace synapsys::services {
             if (!f.commit()) qWarning() << "Could not save the invite codes to" << path;
         }
 
-        /**
-         * @brief Drops codes that expired long ago, so the file stops growing.
-         *
-         * Call with the lock held.
-         */
+        /** @brief Drops codes expired over kRetentionDays ago, so the file stops growing. Call with the lock held. */
         void pruneStale() {
             static constexpr int kRetentionDays = 30;
             const QDateTime cutoff = QDateTime::currentDateTimeUtc().addDays(-kRetentionDays);

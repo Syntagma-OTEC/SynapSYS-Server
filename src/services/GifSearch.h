@@ -3,17 +3,13 @@
  * @brief Searches KLIPY for GIFs on the clients' behalf.
  * @author SashexSRB
  *
- * The server holds the API key and makes every request, so the provider
- * never learns which user searched for what, or from where, and the key is
- * not something shipped inside the client.
+ * The server holds the API key, which no client ships, and makes every request, so the provider never learns which
+ * user searched for what, or from where: it gets the query, page, content filter and locale. Files come only from
+ * addresses the provider returned in a result, looked up by id; a client cannot name a URL, so the server cannot be
+ * steered to fetch anything else. Every fetch has a transfer timeout and a byte cap enforced as the bytes arrive.
  *
- * Files are only ever fetched from addresses KLIPY itself returned in a
- * result, looked up by the GIF's id. A client cannot name a URL, so the
- * server cannot be steered into fetching anything else on the network.
- *
- * Results and files are cached for a while: GIF search is bursty, a page of
- * results is two dozen previews, and a test key allows a hundred calls an hour.
- * Sponsored items KLIPY mixes into results are left out.
+ * Results and files are cached for a while: search is bursty, a page is two dozen previews, and a test key allows a
+ * hundred calls an hour. Sponsored items are left out.
  */
 
 #pragma once
@@ -31,18 +27,13 @@
 
 namespace synapsys::services {
 
-    /**
-     * @brief KLIPY search and media, cached and fetched only from what KLIPY listed.
-     *
-     * Safe to call from any worker thread; each call makes its own network
-     * requests and waits for them.
-     */
+    /** @brief Cached GIF search and media; safe from any worker thread, each call waits on its own requests. */
     class GifSearch {
     public:
         /** @brief One GIF from a result, with where its two sizes live. */
         struct Item {
-            QString id;           ///< KLIPY's slug.
-            QString title;        ///< What KLIPY calls it.
+            QString id;           ///< The provider's slug.
+            QString title;
             QUrl    previewUrl;   ///< The small file, for the picker.
             QSize   previewSize;
             QUrl    fullUrl;      ///< The file that is sent.
@@ -70,41 +61,34 @@ namespace synapsys::services {
         /** @brief Reads the key and settings from the .env. */
         GifSearch();
 
-        /** @return Whether a key is configured, and so whether searching works at all. */
+        /** @brief Whether a key is configured; without one, searching is off. */
         bool enabled() const { return !key_.isEmpty(); }
 
         /**
-         * @brief One page of search results.
-         * @param query What to search for; empty for trending.
-         * @param page From 1.
-         * @param owner Who asks, to bound how many fetches one account holds open; empty for no bound.
+         * @brief Page @p page (from 1) of results for @p query, empty for trending.
+         * @param owner Bounds the fetches one account holds open; empty for no bound.
          * @return The page, or RATE_LIMITED when the fetch slots are taken.
          */
         Page search(const QString& query, int page, const QString& owner = {});
 
         /**
-         * @brief GIF files by id, fetched side by side.
-         * @param ids GIFs that appeared in a result.
-         * @param full The file to send rather than the preview.
-         * @param owner Who asks, to bound how many fetches one account holds open; empty for no bound.
-         * @return One entry per id, in order; RATE_LIMITED for files not cached when the fetch slots are taken.
+         * @brief Files of GIFs seen in a result, fetched side by side; @p full for the file sent, not the preview.
+         * @param owner As for search().
+         * @return One entry per id, in order; RATE_LIMITED for uncached files when the fetch slots are taken.
          */
         QVector<Media> media(const QStringList& ids, bool full, const QString& owner = {});
 
     private:
         /**
-         * @brief Takes a slot for a fetch that waits on the network.
-         *
-         * A fetch parks a request worker for up to twenty seconds, so only one
-         * per account and two in all run at a time; the rest are refused
-         * instead of queueing behind them and stalling every other member.
+         * @brief Takes a fetch slot. A fetch parks a request worker for up to twenty seconds, so one per account and
+         * two in all run at once; the rest are refused rather than queued, so other members never stall behind them.
          */
         bool beginFetch(const QString& owner);
 
         /** @brief Gives the slot back. */
         void endFetch(const QString& owner);
 
-        /** @brief Whether an address KLIPY gave is one to fetch from. */
+        /** @brief Whether an address is the provider's, and so one to fetch from. */
         bool isProviderUrl(const QUrl& url) const;
 
         /** @brief Makes sense of one result page's JSON, remembering its items. */

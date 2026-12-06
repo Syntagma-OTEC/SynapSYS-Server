@@ -22,8 +22,7 @@ namespace search = synapsys::model::search;
 namespace {
     constexpr int64_t kDayMs = 24LL * 60 * 60 * 1000;
 
-    // Words nobody can type: what is not text, kept in the same dictionary.
-    // Typed words never start with a control character.
+    // Words nobody can type, as typed words never start with a control character.
     std::string authorWord(uint64_t id)  { return "\x01" "a" + std::to_string(id); }
     std::string mentionWord(uint64_t id) { return "\x01" "m" + std::to_string(id); }
     std::string hasWord(int bit)         { return "\x01" "h" + std::to_string(bit); }
@@ -108,9 +107,8 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
         }
     }
 
-    // A card is found by what it asks and offers, a post by its title and
-    // body, not by the shape their words are kept in. An edit says nothing
-    // of its kind: words kept that way are known by their shape.
+    // A card is found by what it asks and offers, a post by its title and body. An edit does not carry its kind,
+    // so the stored shape tells.
     if (entry.card || plain.startsWith(QLatin1Char('{'))) {
         const QJsonObject words = QJsonDocument::fromJson(plain.toUtf8()).object();
         QStringList parts;
@@ -129,9 +127,7 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
     }
 
     const search::Searchable s = search::searchable(plain);
-    // However much text there is, a message adds only so many keys to the
-    // dictionary: taken in the order written, so what stays is the same
-    // after every start. Words past that are not found by their words.
+    // Only so many words per message, taken in the order written so every rebuild keeps the same ones.
     std::unordered_set<std::string> seen;
     p.words.reserve(std::min<size_t>(static_cast<size_t>(s.text.size() / 4) + 1, kMaxWordsPerMessage) + 12);
     search::eachWord(s.text, [&](int start, int length) {
@@ -142,8 +138,7 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
     for (qsizetype i = 0; i < s.mentions.size() && static_cast<size_t>(i) < kMaxMentionsPerMessage; ++i)
         p.words.push_back(mentionWord(s.mentions[i]));
 
-    // Pings, as the inbox finds them: a reply's, and only the roles and the
-    // @everyone the server let its author ping when it was sent.
+    // Inbox pings: a reply's, and only the roles and @everyone the server let the author ping when it was sent.
     if (s.replyTo != 0) p.words.push_back(replyWord(s.replyTo));
     for (quint64 r : s.roles)
         if (std::find(entry.mentionRoles.begin(), entry.mentionRoles.end(), r) != entry.mentionRoles.end())
@@ -179,8 +174,7 @@ void SearchIndex::buildAdd(const Entry& entry) {
 }
 
 void SearchIndex::finishBuild() {
-    // Played back in the order they happened. More may be noted while the
-    // last of them are played, so this goes round until there are none.
+    // Played back in order; more may be noted meanwhile, so this loops until none are left.
     for (;;) {
         std::vector<Op> ops;
         {
@@ -348,13 +342,9 @@ void SearchIndex::insertLocked(const Prepared& p) {
     numberOf_[p.entry.id] = n;
     if (!p.entry.mentionRoles.empty()) stampedRoles_[p.entry.id] = p.entry.mentionRoles;
 
-    // The newest number there is, so it goes on the end of every list. A
-    // word the dictionary has no room for is skipped, so the memory is
-    // bounded however much is written; its list is only started while there is room.
-    // The words are everyone's, so how many new ones one author can add in a
-    // day is bounded too: a member filling the dictionary with junk would
-    // otherwise leave nobody's new words searchable. Counted by the day of
-    // the message, so a rebuild reads the same days as they were written.
+    // The newest number, so it goes on the end of every list. A new word is skipped when the dictionary is full, so
+    // memory is bounded, and past its author's daily share, so one member's junk cannot leave nobody's new words
+    // searchable. The share counts by the message's day, so a rebuild sees the same days.
     const int64_t day = p.entry.timestampMs / kDayMs;
     for (const std::string& w : p.words) {
         auto it = postings_.find(w);
@@ -367,8 +357,7 @@ void SearchIndex::insertLocked(const Prepared& p) {
                 continue;
             }
 
-            // Past an author's share the word is not indexed: the message
-            // is still found by its author and by the words already known.
+            // The message is still found by its author and by words already known.
             NewWords& spent = newWordsBy_[p.entry.authorId];
             if (spent.day != day) spent = NewWords{ day, 0 };
             if (spent.count >= kNewWordsPerAuthorPerDay) {
@@ -446,8 +435,7 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
         if (term.exact) {
             if (const auto it = postings_.find(word); it != postings_.end()) lists.push_back(&it->second);
         } else {
-            // A short start can be the start of most of the dictionary; the
-            // words read and their lists are bounded, so one query costs a bounded amount.
+            // A short start may match most of the dictionary: words and entries read are capped.
             size_t entries = 0;
             for (auto it = postings_.lower_bound(word);
                  it != postings_.end() && it->first.compare(0, word.size(), word) == 0; ++it) {
@@ -553,7 +541,6 @@ std::optional<std::vector<uint64_t>> SearchIndex::similar(const QString& text, u
     std::vector<uint64_t> out;
     limit = std::clamp(limit, 1, 25);
 
-    // Each word once, at most so many.
     QVector<search::Term> terms;
     QSet<QString> seen;
     for (const search::Term& t : search::terms(text)) {
