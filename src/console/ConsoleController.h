@@ -1,8 +1,7 @@
 /** @file ConsoleController.h @brief The server's terminal console (log pane, command list, input) and the sink every log line passes through; headless without a terminal. */
 #pragma once
 
-// Ahead of <ncurses.h>: it defines wtimeout as a macro, which breaks the
-// mongocxx headers ServerContext pulls in through ChannelDirectory.
+// Ahead of <ncurses.h>: its timeout() macro breaks the mongocxx headers ServerContext pulls in.
 #include "src/app/ServerContext.h"
 
 #include <QCoreApplication>
@@ -49,7 +48,7 @@ namespace synapsys::controller {
         /** @brief Stops the input thread and tears down the windows. */
         ~ConsoleController();
 
-        // Non-copyable, non-movable: owns ncurses windows and a background thread.
+        // Owns ncurses windows and a thread, so never copied or moved.
         ConsoleController(const ConsoleController&) = delete;
         ConsoleController& operator=(const ConsoleController&) = delete;
 

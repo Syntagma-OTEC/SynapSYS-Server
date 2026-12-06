@@ -22,7 +22,7 @@ namespace {
     /** @brief How long a shutdown after Second Apoptosis may take before the process just ends. */
     constexpr int kSecondApoptosisExitSeconds = 10;
 
-    /** @brief Set by onSigtermDuringErase() and polled by fireSecondApoptosis()'s deadline thread: all a signal handler may touch. */
+    /** @brief Raised by onSigtermDuringErase(), polled by the deadline thread: all a signal handler may touch. */
     std::atomic<bool> g_sigtermDuringErase{false};
 
     /** @brief While a drop is pending, SIGTERM only raises the flag, so the deadline thread still runs the drop (off the handler). */
@@ -89,9 +89,7 @@ SecretFlow::Step SecretFlow::step() const {
     return f ? f->steps[static_cast<std::size_t>(std::clamp(step_.load(), 0, 3))] : Step::Unlock;
 }
 
-// ---------------------------------------------------------------------------
-// The lock
-// ---------------------------------------------------------------------------
+// --- The lock ---
 
 void SecretFlow::lock() {
     if (console_.headless_ || console_.torndown_) return;
@@ -137,7 +135,6 @@ void SecretFlow::drawLockScreen() {
     centered(top, std::string("SynapSYS Server ") + SYNAPSYS_VERSION, 1);
     centered(top + 1, "The console is locked. Type the server passphrase.", 0);
 
-    // The prompt and its dots as one line, the cursor after them.
     const std::string label = "Passphrase: ";
     const int dots = std::min(static_cast<int>(typedDots_.load()), std::max(0, cols - static_cast<int>(label.size()) - 4));
     const int width = static_cast<int>(label.size()) + dots;
@@ -162,7 +159,7 @@ void SecretFlow::submitUnlock() {
         doupdate();
     }
 
-    // The check the server ran at start; while Second Apoptosis is armed the code is checked too, every time, so neither answers sooner.
+    // The check the server ran at start; while Second Apoptosis is armed the code is checked every time, so neither answers sooner.
     const bool codeArmed = synapsys::services::apoptosis::armed() && secondapoptosis::isSet();
 
     utils::SecretBuffer key(serverkey::kKeyBytes);
@@ -207,9 +204,7 @@ void SecretFlow::submitUnlock() {
     console_.log("[INFO] Console unlocked");
 }
 
-// ---------------------------------------------------------------------------
-// The steps
-// ---------------------------------------------------------------------------
+// --- The steps ---
 
 void SecretFlow::start(Mode flow, const QStringList& args) {
     const Flow* f = flowOf(flow);
@@ -389,9 +384,7 @@ bool SecretFlow::drawStep(WINDOW* input, int cols) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// /erase-server's message and dialog
-// ---------------------------------------------------------------------------
+// --- /erase-server's message and dialog ---
 
 void SecretFlow::textKey(int ch) {
     if (ch == KEY_RESIZE) { console_.redraw(); return; }
@@ -477,7 +470,6 @@ void SecretFlow::drawEraseDialog() {
     line(4, "Every client is disconnected and the server stops.");
     line(6, "Type the server's name to confirm: " + name);
 
-    // The field, framed in brackets, the end of what is typed kept in view.
     const int fieldWidth = width - 6;
     const std::string shown = ConsoleController::utf8TruncateBack(eraseName_, static_cast<size_t>(std::max(0, fieldWidth)));
     mvwprintw(dialog, 8, 2, "[");
@@ -486,7 +478,6 @@ void SecretFlow::drawEraseDialog() {
     if (eraseFocus_ == 0) wattroff(dialog, A_UNDERLINE);
     mvwprintw(dialog, 8, 3 + fieldWidth, "]");
 
-    // OK in red once the name matches, dim until then.
     const bool nameMatches = QString::fromStdString(eraseName_) == QString::fromStdString(name);
     const int buttons = 10;
     const int okCol = width / 2 - buttons;
@@ -510,16 +501,14 @@ void SecretFlow::drawEraseDialog() {
     delwin(dialog);
 }
 
-// ---------------------------------------------------------------------------
-// Second Apoptosis
-// ---------------------------------------------------------------------------
+// --- Second Apoptosis ---
 
 void SecretFlow::fireSecondApoptosis(const QString& message) {
     // The key first: from here on nothing stored can be read.
     const bool keyGone = secondapoptosis::fire();
     const bool atTheLock = mode_.load() == Mode::Locked;
 
-    // Then its copies in memory, now: a worker stuck in a query could hold the shutdown off for as long as it likes.
+    // Then its copies in memory, now, not at shutdown, which a worker stuck in a query can hold up.
     synapsys::security::KeyRegistry::wipeAll();
 
     // And the identity: no handshake from here on proves this server is the one devices know.

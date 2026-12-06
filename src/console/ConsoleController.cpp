@@ -31,9 +31,7 @@ synapsys::controller::ConsoleController* synapsys::controller::g_console = nullp
 
 namespace synapsys::controller {
 
-// ---------------------------------------------------------------------------
-// UTF-8 helpers
-// ---------------------------------------------------------------------------
+// ---- UTF-8 helpers ----
 
 namespace {
     bool isUtf8Continuation(char c) {
@@ -48,7 +46,7 @@ void ConsoleController::utf8PopBack(std::string& s) {
     s.erase(i);
 }
 
-// Truncate keeping the FRONT of the string, never splitting a codepoint.
+// Keeps the front, never splitting a codepoint.
 std::string ConsoleController::utf8TruncateFront(const std::string& s, size_t maxBytes) {
     if (s.size() <= maxBytes) return s;
     size_t i = maxBytes;
@@ -56,8 +54,7 @@ std::string ConsoleController::utf8TruncateFront(const std::string& s, size_t ma
     return s.substr(0, i);
 }
 
-// Truncate keeping the BACK of the string (used for scrolling input display),
-// never splitting a codepoint.
+// Keeps the back, for the scrolling input line, never splitting a codepoint.
 std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t maxBytes) {
     if (s.size() <= maxBytes) return s;
     size_t start = s.size() - maxBytes;
@@ -65,9 +62,7 @@ std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t max
     return s.substr(start);
 }
 
-// ---------------------------------------------------------------------------
-// Construction / destruction
-// ---------------------------------------------------------------------------
+// ---- Construction / destruction ----
 
 ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, QThreadPool& clientPool, bool headless)
         : ctx_(ctx), context(ctx.state), serverSocket(serverSock), inviteCodeService(ctx.services.invites), clientPool(clientPool), headless_(headless)
@@ -107,8 +102,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
     };
 
     if (headless_) {
-        // No windows and no input thread. torndown_ keeps log() and the
-        // destructor away from ncurses calls that never happened.
+        // No windows, no input thread: torndown_ keeps log() and the destructor off ncurses.
         torndown_ = true;
         return;
     }
@@ -122,8 +116,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
 }
 
 ConsoleController::~ConsoleController() {
-    // Signal the input loop to stop and wait for it to actually exit before
-    // it touches/destroys any ncurses window it might still be reading from.
+    // Both threads stop and are joined before the windows they may still read go.
     running_ = false;
     {
         std::lock_guard<std::mutex> lock(shutdownMutex_);
@@ -137,9 +130,7 @@ ConsoleController::~ConsoleController() {
     if (!torndown_) teardownCurses();
 }
 
-// ---------------------------------------------------------------------------
-// ncurses init / teardown
-// ---------------------------------------------------------------------------
+// ---- ncurses init / teardown ----
 
 void ConsoleController::initCurses() {
     initscr();
@@ -176,22 +167,18 @@ void ConsoleController::createWindows() {
     int cmdListWidth = cols - logWidth;
     int contentRows  = rows - 3; // leave 3 rows for input pane
 
-    // Log pane, top left
     logWin_ = newwin(contentRows, logWidth, 0, 0);
     scrollok(logWin_, TRUE);
     box(logWin_, 0, 0);
 
-    // Command list pane, top right
     cmdListWin_ = newwin(contentRows, cmdListWidth, 0, logWidth);
     box(cmdListWin_, 0, 0);
 
-    // Input pane, bottom full width
     inputWin_ = newwin(3, cols, contentRows, 0);
     box(inputWin_, 0, 0);
 
-    // Keys are read from this window, so it needs its own keypad flag.
-    // Non-blocking, so the input thread can check running_ instead of sitting
-    // in wgetch() forever and outliving the console.
+    // Keys are read from this window, so it needs its own keypad flag. Non-blocking, so the
+    // input thread sees running_ go false instead of outliving the console in wgetch().
     keypad(inputWin_, TRUE);
     nodelay(inputWin_, TRUE);
 }
@@ -202,9 +189,7 @@ void ConsoleController::destroyWindows() {
     if (inputWin_)   { delwin(inputWin_);   inputWin_   = nullptr; }
 }
 
-// ---------------------------------------------------------------------------
-// Redraw
-// ---------------------------------------------------------------------------
+// ---- Redraw ----
 
 void ConsoleController::redraw() {
     std::lock_guard<std::mutex> lock(cursesMutex_);
@@ -241,8 +226,6 @@ void ConsoleController::redrawLogPane() {
     for (int i = start, row = 1;
          i < static_cast<int>(logLines_.size()) && row < rows - 1;
          ++i, ++row) {
-        // Truncate to fit width, on a UTF-8 codepoint boundary so Cyrillic
-        // or German text never prints a broken trailing byte sequence.
         std::string line = logLines_[i];
         int maxW = cols - 4;
         if (maxW > 0 && static_cast<int>(line.size()) > maxW)
@@ -265,8 +248,7 @@ void ConsoleController::redrawCmdListPane() {
     mvwprintw(cmdListWin_, 0, 2, " COMMANDS ");
     if (has_colors()) wattroff(cmdListWin_, COLOR_PAIR(2));
 
-    // Descriptions only when every command fits with one; otherwise a
-    // short terminal would cut the list off halfway. /help has them all.
+    // Descriptions only when every command fits with one; else the usages alone. /help lists them all.
     const bool withDescriptions = rows - 3 >= 2 * static_cast<int>(commands_.size());
     const int maxW = cols - 4;
 
@@ -283,7 +265,6 @@ void ConsoleController::redrawCmdListPane() {
         if (!withDescriptions) continue;
         if (row >= rows - 1) break;
 
-        // Codepoint-safe truncation, one column in from the usage line
         std::string d = c.description;
         if (maxW > 1 && static_cast<int>(d.size()) > maxW - 1)
             d = utf8TruncateFront(d, static_cast<size_t>(maxW - 1));
@@ -315,23 +296,19 @@ void ConsoleController::redrawInputPane() {
     mvwprintw(inputWin_, 1, 2, "> ");
     if (has_colors()) wattroff(inputWin_, COLOR_PAIR(3) | A_BOLD);
 
-    // Show input buffer, truncated on a codepoint boundary so a long
-    // Cyrillic/German line scrolls cleanly instead of splitting a character.
+    // A long line shows its end, cut on a codepoint boundary.
     std::string display = inputBuf_;
     int maxW = cols - 6;
     if (maxW > 0 && static_cast<int>(display.size()) > maxW)
         display = utf8TruncateBack(display, static_cast<size_t>(maxW));
     mvwprintw(inputWin_, 1, 4, "%s", display.c_str());
 
-    // Position cursor. This is a column count, fine for display purposes
-    // even though multi-byte codepoints render as a single terminal cell.
+    // Bytes, not terminal cells: after non-ASCII text the cursor sits too far right.
     wmove(inputWin_, 1, 4 + static_cast<int>(display.size()));
     wnoutrefresh(inputWin_);
 }
 
-// ---------------------------------------------------------------------------
-// Input handling
-// ---------------------------------------------------------------------------
+// ---- Input handling ----
 
 void ConsoleController::inputLoop() {
     inputThreadId_.store(std::this_thread::get_id());
@@ -339,8 +316,7 @@ void ConsoleController::inputLoop() {
     while (running_.load()) {
         drawLogIfDirty();
 
-        // A /shutdown countdown ran out; it is carried out here, where the
-        // windows are, as for a /shutdown without a delay.
+        // A /shutdown countdown ran out: carried out here, where the windows are, as /shutdown 0 is.
         if (shutdownDue_.exchange(false)) {
             QString reason;
             {
@@ -353,8 +329,7 @@ void ConsoleController::inputLoop() {
 
         int ch = wgetch(secrets_.mode() == SecretFlow::Mode::Locked ? secrets_.lockWindow() : inputWin_);
         if (ch == ERR) {
-            // Nothing typed this tick (nodelay mode), sleep briefly and
-            // re-check running_ so shutdown doesn't have to wait on a key.
+            // Nothing typed: a short sleep, then running_ again, so shutdown never waits on a key.
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
             // Left alone too long, it locks, a /passphrase half done included.
@@ -366,12 +341,7 @@ void ConsoleController::inputLoop() {
 }
 
 namespace {
-    /**
-     * @brief Whether a command line gives one of the secret-taking commands an argument.
-     *
-     * Those commands ask for their secret apart, hidden, and refuse it on the
-     * line; what was typed there must not be kept.
-     */
+    /** @brief Whether a line gives a secret-taking command an argument: refused there, and what was typed must not be kept. */
     bool givesASecretArgument(const QString& line) {
         if (!line.startsWith('/')) return false;
 
@@ -445,9 +415,8 @@ void ConsoleController::processKey(int ch) {
         if (secretGiven) sodium_memzero(inputBuf_.data(), inputBuf_.size());
         inputBuf_.clear();
 
-        // A secret typed as an argument is refused below, but by then the line
-        // would be on the screen and in the history for good: only the
-        // command's name is kept.
+        // A secret typed as an argument is refused below, but by then the line would be on the
+        // screen and in the history for good: only the command's name is kept.
         if (secretGiven) {
             const std::string name = typed.section(' ', 0, 0).toStdString();
             sodium_memzero(raw.data(), raw.size());
@@ -460,7 +429,7 @@ void ConsoleController::processKey(int ch) {
         historyDraft_.clear();
 
         // The whole line on the screen, only the command's name in the file:
-        // its arguments can be addresses and names, which the log never keeps.
+        // an argument can be an address, an invite code or a name.
         logSensitive("[CMD] " + raw);
         synapsys::utils::FileLogger::instance().write("[CMD] " + raw.substr(0, raw.find(' ')));
 
@@ -471,8 +440,7 @@ void ConsoleController::processKey(int ch) {
             return;
         }
 
-        // poweroff() tears curses down itself when it runs; guard against
-        // drawing into windows that no longer exist.
+        // poweroff() may have torn the windows down already.
         if (!torndown_) {
             std::lock_guard<std::mutex> lock(cursesMutex_);
             redrawLogPane();
@@ -525,9 +493,8 @@ void ConsoleController::processKey(int ch) {
         return;
     }
 
-    // Part of a multi-byte UTF-8 sequence. ncurses hands these over one byte
-    // at a time, so the buffer is kept as opaque bytes and only ever cut on a
-    // codepoint boundary.
+    // A byte of a multi-byte UTF-8 character: ncurses hands them over one at a time,
+    // so the buffer holds raw bytes and is only ever cut on a codepoint boundary.
     if (ch >= 128 && ch < 256) {
         inputBuf_ += static_cast<char>(ch);
         std::lock_guard<std::mutex> lock(cursesMutex_);
@@ -536,9 +503,7 @@ void ConsoleController::processKey(int ch) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Integrity and codes
-// ---------------------------------------------------------------------------
+// ---- Integrity and codes ----
 
 void ConsoleController::integrity(const QStringList& args) {
     namespace anchor = synapsys::services::anchor;
@@ -649,15 +614,12 @@ void ConsoleController::showCodes() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Logging
-// ---------------------------------------------------------------------------
+// ---- Logging ----
 
 void ConsoleController::logSensitive(const std::string& message) {
     if (headless_) {
-        // No screen, and standard error is kept by whatever runs the server
-        // (a service manager, a container): the line goes into a file only
-        // this user can read, and only where to find it goes out.
+        // No screen, and stderr is kept by whatever runs the server (a service manager, a container):
+        // the line goes into a file only this user can read, and only where to find it goes out.
         static const std::string path = QDir::current().absoluteFilePath(QStringLiteral("console-secrets.txt")).toStdString();
         // Created owner-only from the first byte, not narrowed afterwards.
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -693,23 +655,20 @@ void ConsoleController::log(const std::string& message) {
     if (headless_) {
         synapsys::utils::FileLogger::instance().write(message);
 
-        // Straight to the descriptor: std::cerr is redirected back into this
-        // function, so using it here would recurse.
+        // Straight to the descriptor: std::cerr is redirected into log(), so it would recurse.
         const std::string line = message + "\n";
         ssize_t written = ::write(STDERR_FILENO, line.data(), line.size());
         (void) written;
         return;
     }
 
-    // Before the console's timestamp, since the file keeps a full date. Every
-    // log line in the server passes through here.
+    // Every server log line passes here; to the file without the pane's timestamp, as it keeps a full date.
     utils::FileLogger::instance().write(message);
 
     std::string ts = QDateTime::currentDateTime().toString("[HH:mm:ss] ").toStdString();
     {
         std::lock_guard<std::mutex> lock(logMutex_);
         logLines_.push_back(ts + message);
-        // Keep log buffer bounded
         if (logLines_.size() > 1000)
             logLines_.erase(logLines_.begin());
     }
@@ -718,17 +677,15 @@ void ConsoleController::log(const std::string& message) {
 }
 
 void ConsoleController::showLogChange() {
-    // Not on the input thread, and one is running: marked, and drawn by it. A
-    // redraw per line from every thread cost a screen's worth of work for each,
-    // and a terminal that stopped taking output (flow control) held every
-    // thread that logged, the reactor's among them.
+    // Off the input thread while it runs: only marked, and it draws. A redraw here would cost
+    // a screen per line, and a terminal that stops taking output (flow control) would hold
+    // every thread that logs, the reactor's among them.
     if (running_.load() && std::this_thread::get_id() != inputThreadId_.load()) {
         logDirty_.store(true);
         return;
     }
 
-    // log() runs on many threads at once, so every ncurses call below has to
-    // be serialised, not just the append before it.
+    // log() runs on many threads at once: every ncurses call below is serialised, not just the append.
     if (torndown_) return; // console already shut down, nothing to draw into
     std::lock_guard<std::mutex> lock(cursesMutex_);
     if (!logWin_) return; // being torn down concurrently
@@ -753,9 +710,7 @@ void ConsoleController::drawLogIfDirty() {
     doupdate();
 }
 
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
+// ---- Commands ----
 
 void ConsoleController::poweroff(const QString& reason) {
     log("[INFO] Initiating graceful shutdown...");
@@ -795,9 +750,8 @@ void ConsoleController::poweroff(const QString& reason) {
 
     log("[INFO] Server stopped.");
 
-    // This runs on the input thread, so joining it here would deadlock.
-    // Clearing running_ lets inputLoop() exit on its own; the destructor
-    // joins it later from the main thread.
+    // On the input thread, so joining it would deadlock: clearing running_ lets inputLoop()
+    // end, and the destructor joins it later from the main thread.
     running_ = false;
     teardownCurses();
 
@@ -808,8 +762,7 @@ void ConsoleController::poweroff(const QString& reason) {
 }
 
 void ConsoleController::listClients() {
-    // Copied first: a line is logged after the lock is let go, not while every
-    // worker, the accept thread and the reactor's teardown wait for it.
+    // Copied, then logged after the lock goes, not while workers, the accept thread and the reactor wait on it.
     std::vector<std::string> lines;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
@@ -899,10 +852,8 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
         shutdownReason_ = reason;
     }
 
-    // A thread of its own: the countdown used to sleep on the input thread,
-    // so for up to ten minutes the console could neither be locked, nor typed
-    // into, nor stopped. An earlier countdown has ended, or been cancelled
-    // and is about to.
+    // Its own thread, so the console can still be locked, typed into and stopped while it counts.
+    // An earlier countdown has ended, or been cancelled and is about to.
     if (shutdownTimer_.joinable()) shutdownTimer_.join();
     shutdownTimer_ = std::thread([this, delay, reason] {
         const auto announce = [&](int left) {
@@ -942,15 +893,13 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
 }
 
 void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
-    // Announcements are for the people on the server, not for connections
-    // that have only completed the handshake.
+    // For the people signed in, not connections that only completed the handshake.
     for (const auto& t : context.signedInSessions(model::everyone()))
         t.channel->layer->sendSecure(t.channel->socket(), magic, 0, payload);
 }
 
 model::User ConsoleController::resolveUser(const QString& name) {
-    // getUsers() rather than getUser(): that one only finds active accounts,
-    // and /unban and /whois are mostly about the inactive ones.
+    // getUsers(): getUser() finds only active accounts, and /unban and /whois are mostly about the others.
     model::User found;
     for (const auto& u : ctx_.userDatabase.getUsers()) {
         if (u.username() == name || u.accountId().compare(name, Qt::CaseInsensitive) == 0) {
@@ -1072,8 +1021,7 @@ void ConsoleController::changeRole(const QStringList& args, bool give) {
     const model::User u = resolveUser(args.first());
     if (u.userId() == 0) return;
 
-    // Not bound by the hierarchy: the console is the way back in when no
-    // account is left that could do this from a client.
+    // Not bound by the hierarchy: the console is the way back in when no account could do this.
     services::MemberActions members(ctx_);
     const QString result = members.changeRole(*members.authorize(services::Actor::console(), u.userId()), static_cast<uint64_t>(u.userId()), role->id, give);
     if (!result.isEmpty()) {
@@ -1102,12 +1050,10 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
     if (u.userId() == 0) return;
     const uint64_t userId = static_cast<uint64_t>(u.userId());
 
-    // A password someone else may know is not asked for again: it is taken
-    // away, and the member comes back with a backup code or their recovery
-    // phrase, which whoever learned the password does not have. An account
-    // with neither keeps its password and must change it at its next login,
-    // as before; the operator is told why.
-    // Read strictly: an account whose phrase cannot be read is taken as having none.
+    // A password someone else may know is taken away: the member comes back with a backup code
+    // or their recovery phrase, which whoever learned the password lacks. An account with neither
+    // keeps its password and must change it at the next login; the operator is told why.
+    // Read strictly: a phrase that cannot be read counts as none.
     const bool recoverable = !ctx_.userDatabase.getRecoveryKey(u.accountId()).isEmpty();
     const bool done = recoverable ? ctx_.userDatabase.revokePassword(userId)
                                   : ctx_.userDatabase.setMustChangePassword(userId, true);
@@ -1116,8 +1062,7 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
         return;
     }
 
-    // Ends every session and every remembered login, so nothing signed in
-    // with the old password stays.
+    // Ends every session and remembered login, so nothing signed in with the old password stays.
     const int n = disconnectUserSessions(ctx_, userId, "KICKED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::AuditAction::MemberForcePassword, model::AuditTarget::User, userId);
     if (recoverable) {
@@ -1137,8 +1082,7 @@ void ConsoleController::messageUser(const QStringList& args) {
 
     if (targets.empty()) { logSensitive("[ERR] User not online: " + target.toStdString()); return; }
 
-    // The prefix also keeps the text clear of "DISCONNECTED" and "ERROR ",
-    // which the client treats as control strings on this channel.
+    // The prefix keeps the text clear of "DISCONNECTED" and "ERROR ", control strings to the client here.
     QJsonObject payload;
     payload["message"] = "[SERVER]: " + text;
     for (const auto& t : targets)
@@ -1182,8 +1126,7 @@ void ConsoleController::listLockouts() {
     for (const auto& [name, limiter] : ctx_.services.limiters.all()) {
         for (const auto& [key, secs] : limiter->lockouts()) {
             ++total;
-            // Screen only: a key is an address or a name, and SECURITY.md
-            // promises no address is ever recorded.
+            // Screen only: a key is an address or a name, and SECURITY.md promises no address is recorded.
             logSensitive(std::string("  - ") + name + ": " + key.toStdString()
                          + " (" + std::to_string(secs) + "s left)");
         }
@@ -1194,10 +1137,8 @@ void ConsoleController::listLockouts() {
 void ConsoleController::unlockKey(const QStringList& args) {
     const QString key = args.first();
 
-    // Every form the key takes: the name as typed, and in lowercase as the
-    // login limiter keys names; an address, and the login salt's key for it;
-    // and for an account, its id and the keys made from it, which is what
-    // most limiters count by.
+    // Every form of the key: as typed, lowercased (the login limiter's names), the login salt's key
+    // for an address, and for an account its id and the keys made from it, which most limiters count by.
     QStringList keys{ key, key.toLower(), QStringLiteral("salt:") + key };
     const model::User user = ctx_.userDatabase.getUser(qint64(0), key.toStdString());
     if (user.userId() != 0) {
@@ -1207,8 +1148,7 @@ void ConsoleController::unlockKey(const QStringList& args) {
             keys << QLatin1String(prefix) + id;
     }
 
-    // Every limiter: the operator knows who is locked out, not which limiter
-    // did it, and clearing a key a limiter never held is a no-op.
+    // Every limiter: the operator knows who is locked out, not by which; clearing an unheld key is a no-op.
     for (const auto& [name, limiter] : ctx_.services.limiters.all())
         for (const QString& k : std::as_const(keys)) limiter->recordSuccess(k);
 
@@ -1252,8 +1192,7 @@ void ConsoleController::generateInvite(const QStringList& args) {
     }
     recordAudit(ctx_, model::kAuditConsole, model::AuditAction::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
 
-    // On the screen for the operator to hand out, never in the log file:
-    // a code is a way in for whoever reads it first.
+    // Screen only, never the log file: a code lets in whoever reads it first.
     logSensitive("[INVITE] Generated one-time code: " + code.toStdString()
         + " (valid " + std::to_string(hours) + "h)");
     broadcastInvites(ctx_);
@@ -1262,8 +1201,7 @@ void ConsoleController::generateInvite(const QStringList& args) {
 void ConsoleController::listInvites() {
     const QDateTime now = QDateTime::currentDateTimeUtc();
 
-    // Invites record the account by id; a name only appears in files from
-    // before that, and nothing at all once the account is deleted.
+    // usedBy is an account id; older files hold a name, shown as is, and a deleted account leaves it empty.
     QHash<QString, QString> names;
     for (const auto& u : ctx_.userDatabase.getUsers()) names.insert(QString::number(u.userId()), u.username());
     auto who = [&](const QString& usedBy) -> std::string {

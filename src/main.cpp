@@ -30,15 +30,9 @@
 namespace {
     /**
      * @brief Keeps the process's memory out of core files and away from debuggers.
-     *
-     * The identity seed and the data key, and every session key, live in this
-     * process. A core file is a copy of all of it, written wherever the
-     * system's core pattern says, often readable by more than this user.
-     * Not dumpable also means another process of the same user cannot attach
-     * to read it.
-     *
-     * Left alone under AddressSanitizer, whose leak checker attaches to the
-     * process the same way a debugger would and fails when it may not.
+     * The identity seed, data key and session keys live here; a core file copies them where others may read.
+     * Not dumpable also stops other processes of this user from attaching; skipped under AddressSanitizer, whose leak
+     * checker attaches like a debugger.
      */
     void disableCoreDumps() {
         rlimit none{0, 0};
@@ -50,13 +44,8 @@ namespace {
 
     /**
      * @brief Refuses a .env that users other than this one can read.
-     *
-     * It holds the identity seed, the data key and the database passwords.
-     * A container that mounts its secrets with wider permissions, and keeps
-     * other users out some other way, can set
-     * SYNAPSYS_ALLOW_SHARED_ENV=1 in the real environment to start anyway.
-     *
-     * @param path The file.
+     * It holds the identity seed, the data key and the database passwords. A container that keeps other
+     * users out another way can set SYNAPSYS_ALLOW_SHARED_ENV=1 in the real environment to start anyway.
      * @return false if the server should not start.
      */
     bool envFileIsPrivate(const char* path) {
@@ -64,9 +53,8 @@ namespace {
         // A missing file is reported by the load that follows.
         if (::stat(path, &st) != 0) return true;
 
-        // Not only unreadable by others: this user's own, and in a directory
-        // nobody else can write to, where another user could have put one of
-        // their own, with their seed and their database, in its place.
+        // Also this user's own, in a directory nobody else can write to:
+        // else another user could put theirs in its place, with their seed and database.
         struct stat here{};
         const bool othersRead = (st.st_mode & (S_IRWXG | S_IRWXO)) != 0;
         const bool notOurs = st.st_uid != ::geteuid();
@@ -97,12 +85,8 @@ namespace {
 
     /**
      * @brief Refuses to run as root.
-     *
-     * The server parses what anyone sends it, pictures included; whatever
-     * goes wrong in that should not have the whole machine to go wrong in.
-     * SYNAPSYS_ALLOW_ROOT=1 in the environment starts it anyway, for a
-     * container that is itself the boundary.
-     *
+     * It parses what anyone sends, pictures included; a flaw there should not get the whole machine.
+     * SYNAPSYS_ALLOW_ROOT=1 in the environment starts it anyway, for a container that is itself the boundary.
      * @return false if the server should not start.
      */
     bool notRoot() {
@@ -124,8 +108,7 @@ int main(int argc, char* argv[]) {
     // First, before anything secret is in memory.
     disableCoreDumps();
 
-    // Every file the server makes is its own alone, from the moment it
-    // exists: the log, the invite codes, the console's secrets.
+    // Every file the server makes is its own alone from the start: the log, the invite codes, the console's secrets.
     ::umask(077);
 
     QCoreApplication app(argc, argv);
@@ -185,8 +168,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Before anything reads the databases or listens: the passphrase opens
-    // the key everything stored encrypted is under.
+    // Before anything reads the databases or listens: the passphrase opens the key everything stored is sealed under.
     try {
         if (!synapsys::services::serverkey::unlockAtStart()) {
             if (synapsys::services::serverkey::firedAtStart()
@@ -204,9 +186,8 @@ int main(int argc, char* argv[]) {
     int port = dotenv::config.get<int>("PORT", 1644);
     std::string deleteMode = dotenv::config.get<std::string>("MSG_DELETE_MODE", "soft");
 
-    // Its databases connect as it is built: a refusal there (wrong
-    // credentials, no server, too many connections) is a message and a
-    // clean exit, not std::terminate.
+    // Its databases connect as it is built: a refusal there (wrong credentials, no server,
+    // too many connections) is a message and a clean exit, not std::terminate.
     std::unique_ptr<Server> server;
     try {
         server = std::make_unique<Server>(port);

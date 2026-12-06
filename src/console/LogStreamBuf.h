@@ -3,14 +3,8 @@
  * @brief Stream buffer that redirects std::cout and std::cerr into the console.
  * @author SashexSRB
  *
- * Installed over the standard streams at startup so output from code that
- * predates ConsoleController still reaches the same place as qWarning and the
- * log file, instead of being drawn over by the ncurses panes.
- *
- * Every thread gets its own partial line. One buffer shared between them was a
- * data race on a std::string, which corrupted the heap when a worker appended
- * while the reactor thread cleared, and it also interleaved half-written lines
- * from different threads into each other.
+ * Stray prints reach the log and its file instead of drawing over the ncurses panes. Each thread
+ * keeps its own partial line, so lines from different threads never mix.
  */
 
 #pragma once
@@ -26,14 +20,11 @@ namespace synapsys::controller {
     /** @brief Buffers characters into lines, per thread, and hands each one to the console. */
     class LogStreamBuf : public std::streambuf {
     public:
-        /**
-         * @brief Binds the buffer to a console.
-         * @param console Receives one call per completed line. Must outlive this.
-         */
+        /** @brief Binds the buffer to a console, which must outlive it. */
         explicit LogStreamBuf(ConsoleController& console) : console_(console) {}
 
     protected:
-        /** @brief Takes one character, emitting the line when it is a newline. @return @p ch, or EOF when given EOF. */
+        /** @brief Takes one character, emitting the line at a newline. */
         int overflow(int ch) override {
             if (ch == EOF) return EOF;
             const char c = static_cast<char>(ch);
@@ -49,28 +40,21 @@ namespace synapsys::controller {
                 line.swap(buffer);
             }
 
-            // Outside the lock: console_.log takes its own, and writes to a
-            // terminal and a file.
+            // Outside the lock: console_.log takes its own and writes to a terminal and a file.
             if (!line.empty()) console_.log(line);
             return ch;
         }
 
         /**
          * @brief Does nothing, deliberately.
-         *
-         * std::cerr is unit-buffered, so this fires after every `<<`. Flushing
-         * a partial line here split single log lines across several console
-         * entries. Lines are emitted on their newline instead, and every
-         * logging site in the server ends its line.
-         *
-         * @return Always 0.
+         * std::cerr syncs after every `<<`, so a flush here would split log lines.
+         * Lines go out at their newline; every logging site ends its line.
          */
         int sync() override {
             return 0;
         }
 
     private:
-        /** @brief Where completed lines go. */
         ConsoleController& console_;
 
         /** @brief Guards @ref buffers_. */

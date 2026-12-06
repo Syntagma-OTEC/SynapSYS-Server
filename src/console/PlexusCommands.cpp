@@ -92,7 +92,6 @@ void PlexusCommands::run(const QStringList& args) {
         const QString code = links.setBlocked(args.mid(1).join(QString()), block, model::kAuditConsole, block, &shown);
         done(QStringLiteral("Server %1 %2").arg(shown, block ? QStringLiteral("blocked") : QStringLiteral("unblocked")), code);
     };
-    // One person on another server: by a link's alias or the server's fingerprint, then a name or #userId.
     const auto blockUser = [&](bool block) {
         QJsonObject shown;
         const QString code = ctx_.plexusDm->setUserBlock(args.at(1), args.at(2), block, model::kAuditConsole, &shown);
@@ -301,7 +300,6 @@ void PlexusCommands::hub(const QStringList& typed) {
 }
 
 void PlexusCommands::hubList() {
-    // Hubs hosted here, taken part in and invited to: name, id, host, state, as Settings › Plexus › Hubs lists them.
     const QJsonObject page = ctx_.plexusHubs->adminPage();
     const QJsonArray hosted = page.value(QStringLiteral("hosted")).toArray();
     const QJsonArray taking = page.value(QStringLiteral("taking")).toArray();

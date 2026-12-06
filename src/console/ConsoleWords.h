@@ -2,10 +2,6 @@
  * @file ConsoleWords.h
  * @brief The words of a console command with "quoted names" kept whole: /plexus hub accept "Workbench Hub".
  * @author SashexSRB
- *
- * The console splits a line at its spaces. A name with spaces in it, such as a
- * hub's, is typed in double quotes and comes back here as one word, without
- * the quotes. A quote left open takes the rest of the line.
  */
 
 #pragma once
@@ -18,7 +14,7 @@
 
 namespace synapsys::controller::console {
 
-    /** @return @p args (the line split at its spaces) with each "quoted name" joined back into one word. */
+    /** @brief @p args (the line split at its spaces) with each "quoted name" as one word, quotes dropped; an open quote takes the rest. */
     inline QStringList quotedWords(const QStringList& args) {
         QStringList out;
         QString open;
@@ -57,11 +53,8 @@ namespace synapsys::controller::console {
 
     /**
      * @brief The longest leading run of @p words that names something, leaving at least @p after words behind it.
-     *
      * For a name typed without quotes before other words: "/plexus hub invite Workbench Hub basalt".
-     *
-     * @param names Whether a text names exactly one thing.
-     * @return How many words name it; empty when none do.
+     * @p names: whether a text names exactly one thing. @return How many words name it; empty when none do.
      */
     inline std::optional<int> leadingName(const QStringList& words, int after, const std::function<bool(const QString&)>& names) {
         for (int n = int(words.size()) - after; n >= 1; --n)

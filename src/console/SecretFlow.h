@@ -28,7 +28,7 @@ namespace synapsys::controller {
         Mode mode() const { return mode_.load(); }
         WINDOW* lockWindow() const { return lockWin_; }
 
-        /** @return Whether the command @p name (lowercase, with its slash) asks for its secrets apart. */
+        /** @brief Whether the command @p name (lowercase, with its slash) asks for its secrets apart. */
         static bool takesSecrets(const QString& name);
 
         /** @brief Hides everything behind the lock screen until the passphrase is typed. Backs /lock. */
