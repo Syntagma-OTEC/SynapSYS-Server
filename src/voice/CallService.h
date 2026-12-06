@@ -211,6 +211,7 @@ namespace synapsys::controller {
         std::unique_ptr<services::VoiceRooms> rooms_;
         services::RateLimiter talkBudget_ = services::RateLimiter::refilling(40, 10);
         std::mutex roomWrites_;          ///< One room or settings write at a time, so memory follows the database's order.
+        QSet<uint64_t> sealShut_;        ///< Rooms shut by role rows that failed their seal, until pruneRooms() marks them; under roomWrites_.
         std::mutex streamLocksMutex_;    ///< Guards streamLocks_ alone, never held while one of them is.
         QHash<uint64_t, std::shared_ptr<std::mutex>> streamLocks_;  ///< One start of a stream at a time in a channel, so its cap holds.
         std::mutex announceMutex_;       ///< Guards folds_ alone.

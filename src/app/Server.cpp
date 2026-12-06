@@ -513,10 +513,6 @@ int Server::run(QCoreApplication& app) {
     workers_.waitForDone();
     // Nothing appends any more: the last head, which the anchor's last checkpoint keeps.
     if (keyLog_) keyLog_->stop();
-    // A last checkpoint; what the reflexes, scheduler and sweeps stopped below still write is journaled and settled at
-    // the next start. Its console goes next.
-    synapsys::services::anchor::stop();
-    synapsys::services::anchor::setConsole({});
     // Nothing reports events any more; runs under way finish before what they use goes.
     if (reflexes_) reflexes_->stop();
     if (calls_) calls_->stop();
@@ -526,6 +522,9 @@ int Server::run(QCoreApplication& app) {
     synapsys::controller::stopRetentionSweeps();
     // Nothing can ask for a tree any more; the one being sent is let finish.
     if (messageController_) messageController_->directory().stopTreePushes();
+    // Nothing writes any more: the last checkpoint covers every write. Its console goes next.
+    synapsys::services::anchor::stop();
+    synapsys::services::anchor::setConsole({});
 
     // Nothing seals or opens any more.
     synapsys::services::content::forget();
@@ -697,10 +696,10 @@ void Server::acceptClients() {
 }
 
 void Server::checkDescriptorLimit() {
-    // A descriptor per client and per pooled connection (MariaDB and two MongoDB pools, counted as DB_POOL_SIZE each);
-    // the margin covers the listener, epoll, the log, the invite file, Qt and GIF fetches.
-    const long poolSize = std::max(1, dotenv::config.get<int>("DB_POOL_SIZE", 16));
-    const rlim_t needed = static_cast<rlim_t>(maxClients_) + static_cast<rlim_t>(3 * poolSize) + 64;
+    // A descriptor per client and per pooled connection (MariaDB and the two MongoDB pools); the margin covers the
+    // listener, epoll, the log, the invite file, Qt, GIF fetches and the hub store's small pool.
+    const long pools = std::max(1, synapsys::threads::sqlConnections()) + 2L * synapsys::threads::mongoConnections();
+    const rlim_t needed = static_cast<rlim_t>(maxClients_) + static_cast<rlim_t>(pools) + 64;
 
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return;

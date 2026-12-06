@@ -40,8 +40,8 @@ namespace synapsys::utils {
     private:
         FileLogger() = default;
 
-        /** @brief Shifts foo.log to foo.log.1, .1 to .2, and so on. Call with the lock held. */
-        void rotate();
+        /** @brief Shifts foo.log to foo.log.1, .1 to .2, and so on. Call with the lock held. @return false if logging went off. */
+        bool rotate();
 
         /** @brief Opens file_ for appending, created readable by the owner only. Call with the lock held. */
         bool openOwnerOnly();

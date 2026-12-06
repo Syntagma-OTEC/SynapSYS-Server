@@ -62,6 +62,12 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
         roomRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
     });
 
+    // A room whose role rows all failed their seal is shut, not open to everyone; an unsealed id can only shut a room.
+    QSqlQuery roleRooms(guard.db());
+    if (!roleRooms.exec(QStringLiteral("SELECT DISTINCT room_id FROM voice_room_roles"))) throw std::runtime_error("Calls: room roles unread");
+    while (roleRooms.next())
+        if (const uint64_t id = roleRooms.value(0).toULongLong(); !roomRoles.contains(id)) sealShut_.insert(id);
+
     QHash<uint64_t, QVector<quint64>> speakerRoles;
     forEachSealed(guard.db(), QStringLiteral("voice_room_speakers"), {}, [&](const QSqlQuery& q) {
         speakerRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
@@ -76,7 +82,7 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
         room.pushToTalkOnly = q.value("ptt_only").toBool();
         room.position = q.value("position").toInt();
         room.createdBy = q.value("created_by").toULongLong();
-        room.rolesGone = q.value("roles_gone").toBool();
+        room.rolesGone = q.value("roles_gone").toBool() || sealShut_.contains(room.id);
         room.roles = roomRoles.value(room.id);
         room.stage = q.value("stage").toBool();
         room.maxSpeakers = q.value("max_speakers").toInt();
@@ -794,7 +800,7 @@ void CallService::pruneRooms() {
         for (VoiceRooms::Room room : rooms_->rooms(channelId)) {
             const qsizetype before = room.roles.size();
             room.roles.removeIf([&roleIds](quint64 role) { return !roleIds.contains(role); });
-            if (room.roles.size() == before) continue;
+            if (room.roles.size() == before && !sealShut_.contains(room.id)) continue;
 
             // Kept first, so memory never says more than the database: a restart must not open the room.
             if (room.roles.isEmpty()) {
@@ -815,6 +821,7 @@ void CallService::pruneRooms() {
                     }
                 }
                 room.rolesGone = true;
+                sealShut_.remove(room.id);
             }
             rooms_->put(room);
         }

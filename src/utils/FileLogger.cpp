@@ -50,7 +50,7 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
 }
 
 void FileLogger::write(const std::string& line) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     if (!enabled_) return;
 
     // Full date, unlike the console's HH:mm:ss: a file outlives the day it was written on.
@@ -61,10 +61,15 @@ void FileLogger::write(const std::string& line) {
     file_.write(stamped);
     file_.flush();
 
-    if (maxBytes_ > 0 && file_.size() >= maxBytes_) rotate();
+    if (maxBytes_ <= 0 || file_.size() < maxBytes_ || rotate()) return;
+
+    // After the lock: cerr may come back here through the console, and this lock is not recursive.
+    const std::string path = path_.toStdString();
+    lock.unlock();
+    std::cerr << "FileLogger: could not reopen " << path << " after rotating - file logging is off\n";
 }
 
-void FileLogger::rotate() {
+bool FileLogger::rotate() {
     file_.close();
 
     // Oldest first, so nothing is overwritten before it has been moved on.
@@ -80,12 +85,8 @@ void FileLogger::rotate() {
         QFile::remove(path_);
     }
 
-    if (!openOwnerOnly()) {
-        std::cerr << "FileLogger: could not reopen " << path_.toStdString()
-                  << " after rotating - file logging is off\n";
-        enabled_ = false;
-        return;
-    }
+    enabled_ = openOwnerOnly();
+    return enabled_;
 }
 
 bool FileLogger::openOwnerOnly() {

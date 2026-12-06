@@ -13,6 +13,7 @@
 #include <sstream>
 #include <cstdlib>
 #include <algorithm>
+#include <cctype>
 
 namespace dotenv {
     /** @brief Loads and manages the settings in an .env file. */
@@ -29,40 +30,43 @@ namespace dotenv {
             for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
         }
 
-        /** @brief Trims whitespace from both ends of a string. */
-        static inline std::string trim(const std::string& s) {
-            size_t start = s.find_first_not_of(" \t\r\n");
-            size_t end = s.find_last_not_of(" \t\r\n");
-            if (start == std::string::npos) return "";
-            return s.substr(start, end - start + 1);
+        /** @brief Narrows [@p b, @p e) of @p s past whitespace at both ends, without a copy. */
+        static void trim(const std::string& s, std::size_t& b, std::size_t& e) {
+            while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+            while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
         }
 
     public:
         /** @brief Loads a .env file; '#' lines and lines without '=' are skipped, surrounding double quotes removed. @return false if it cannot be opened. */
         bool load(const std::string& path = ".env") {
-            std::ifstream file(path);
-            if (!file.is_open()) return false;
+            // Unbuffered, read whole into one string and wiped after: no copy of a secret outlives the call.
+            std::ifstream file;
+            file.rdbuf()->pubsetbuf(nullptr, 0);
+            file.open(path, std::ios::binary | std::ios::ate);
+            if (!file.is_open() || file.tellg() < 0) return false;
+            std::string text(static_cast<std::size_t>(file.tellg()), '\0');
+            file.seekg(0).read(text.data(), static_cast<std::streamsize>(text.size()));
+            text.resize(static_cast<std::size_t>(file.gcount()));
 
-            std::string line;
-            while (std::getline(file, line)) {
-                line = trim(line);
-                if (line.empty() || line[0] == '#') continue;
+            for (std::size_t at = 0; at < text.size();) {
+                std::size_t b = at, e = std::min(text.find('\n', at), text.size());
+                at = e + 1;
+                trim(text, b, e);
+                const std::size_t eq = text.find('=', b);
+                if (b == e || text[b] == '#' || eq >= e) continue;
 
-                auto pos = line.find('=');
-                if (pos == std::string::npos) continue;
+                std::size_t ke = eq, vb = eq + 1;
+                trim(text, b, ke);
+                trim(text, vb, e);
+                if (e - vb >= 2 && text[vb] == '"' && text[e - 1] == '"') { ++vb; --e; }
 
-                std::string key = trim(line.substr(0, pos));
-                std::string value = trim(line.substr(pos + 1));
-
-                if (!value.empty() && value.front() == '"' && value.back() == '"')
-                    value = value.substr(1, value.size() - 2);
-
-                // Never put into the environment: other processes of the same user can read it, every child
-                // inherits it, and this file holds the identity seed and the data key.
-                if (forgotten.count(key) == 0) vars[key] = value;
-                wipe(value);
-                wipe(line);
+                // Never into the environment: the user's other processes and every child could read the seed and data key.
+                const std::string key = text.substr(b, ke - b);
+                if (forgotten.count(key) != 0) continue;
+                wipe(vars[key]);
+                vars[key].assign(text, vb, e - vb);
             }
+            wipe(text);
             return true;
         }
 

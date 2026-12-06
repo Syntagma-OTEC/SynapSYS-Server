@@ -204,14 +204,14 @@ namespace synapsys::model::events {
         const QTime at = first.time();
 
         // The step that could first reach the stretch: one starting no later than its length before it.
-        const QDate near = QDateTime::fromMSecsSinceEpoch(fromMs - length, zone).date();
+        const QDate nearDate = QDateTime::fromMSecsSinceEpoch(fromMs - length, zone).date();
         const int step = e.repeat == Repeat::Daily ? 1 : e.repeat == Repeat::Weekly ? 7 : 14;
         qint64 k = 0;
         if (e.repeat == Repeat::Monthly) {
-            const qint64 months = qint64(near.year() - firstDate.year()) * 12 + (near.month() - firstDate.month());
+            const qint64 months = qint64(nearDate.year() - firstDate.year()) * 12 + (nearDate.month() - firstDate.month());
             k = std::max<qint64>(0, months - 1);
         } else {
-            k = std::max<qint64>(0, firstDate.daysTo(near) / step - 1);
+            k = std::max<qint64>(0, firstDate.daysTo(nearDate) / step - 1);
         }
 
         for (int guard = 0; guard < 4 * kMaxOccurrences && out.size() < limit; ++guard, ++k) {

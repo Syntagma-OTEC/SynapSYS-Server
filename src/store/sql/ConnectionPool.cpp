@@ -32,7 +32,7 @@ void DbAccount::applyTo(QSqlDatabase& conn) const {
 ConnectionPool::ConnectionPool() {
     // One per handler thread and a few for the threads around them; more would sit unused.
     const int handlers = threads::workers() + threads::logins();
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", threads::databaseConnections());
+    const int poolSize = threads::sqlConnections();
 
     const DbAccount account = DbAccount::fromEnv();
 

@@ -750,13 +750,14 @@ namespace synapsys::controller {
             }
         }
         if (id == 0 || !mayUse(def->roles, userId)) return refuse("NOT_FOUND");
-        if (!def->channels.isEmpty() && !def->channels.contains(ctx_.channels.permissionsFrom(channelId))) return refuse("NOT_FOUND");
 
+        // A channel the member cannot see answers first, so the command's channel list says nothing about it.
         const QString channel = QString::number(channelId);
         if (!ctx_.channels.channelExists(channelId) || !takesChat(ctx_.channels.channelType(channelId)))
             return refuse("CHANNEL_NOT_FOUND");
         const quint64 perms = channelPermissions(ctx_, userId, channel);
         if (!hasPermission(perms, ViewChannel)) return refuse("CHANNEL_NOT_FOUND");
+        if (!def->channels.isEmpty() && !def->channels.contains(ctx_.channels.permissionsFrom(channelId))) return refuse("NOT_FOUND");
         if (!hasPermission(perms, SendMessages)) {
             const QString why = interactionRefusal(ctx_, userId, channel);
             result.error = why.isEmpty() ? QStringLiteral("FORBIDDEN") : why;

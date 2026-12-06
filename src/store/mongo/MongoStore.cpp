@@ -18,7 +18,7 @@ using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 
 std::unique_ptr<mongocxx::pool> makePool(int size, int waitMs) {
-    if (size <= 0) size = std::clamp(dotenv::config.get<int>("MONGO_POOL_SIZE", threads::databaseConnections()), 2, 500);
+    if (size <= 0) size = threads::mongoConnections();
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
     uri += (uri.find('?') == std::string::npos) ? '?' : '&';
     uri += "maxPoolSize=" + std::to_string(size) + "&waitQueueTimeoutMS=" + std::to_string(waitMs);
