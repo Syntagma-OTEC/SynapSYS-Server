@@ -33,10 +33,6 @@ namespace {
     /** @brief Longest name a channel or category may have. */
     constexpr int kMaxItemNameLength = 100;
 
-    /**
-     * @brief The real id an operation names, a client id from earlier in the batch included.
-     * @return 0 if it is neither a number nor a client id already resolved.
-     */
     /** @brief An audit entry for something a batch did, its actor filled in by whoever ran the batch. */
     void note(std::vector<model::AuditEntry>& done, model::AuditAction action, model::AuditTarget kind, uint64_t id,
               const QJsonObject& details) {
@@ -53,6 +49,7 @@ namespace {
         return QJsonObject{ {"id", QString::number(id)}, {"name", name} };
     }
 
+    /** @brief The real id an operation names, a client id from earlier in the batch included; 0 if neither. */
     uint64_t resolveItemId(const QString& idStr, const QHash<QString, uint64_t>& mappings) {
         if (idStr.startsWith(QLatin1String("temp-"))) return mappings.value(idStr, 0);
         bool ok = false;
@@ -90,8 +87,7 @@ void MessageController::purgeOrphanedMessages() {
 }
 
 int MessageController::sweepDocFiles() {
-    // A file is named by its id inside the page's words, which the server
-    // opens with the channel's key; anything in them shaped like one counts.
+    // A file is named by its id in the page's words, opened with the channel's key; anything shaped like one counts.
     static const QRegularExpression kFileId(QStringLiteral("[0-9a-f]{32}"));
     int freed = 0;
     for (const auto& [pageId, channelId] : msgDb.docPagesWithChannels()) {
@@ -103,8 +99,7 @@ int MessageController::sweepDocFiles() {
         if (held.isEmpty()) continue;
         QSet<QString> unnamed(held.begin(), held.end());
 
-        // Only words that open as a page's (an object with its body and files) say what a page names;
-        // a version that does not keeps every file, as it might name any of them.
+        // Only words that open as a page's (an object with a body) say what it names; one that does not keeps every file.
         NCCrypt crypt(msgDb.getChannelKey(channelId));
         bool readable = true;
         const auto strike = [&](const QString& sealed) {
@@ -121,8 +116,8 @@ int MessageController::sweepDocFiles() {
         if (!page) continue;
         strike(page->content);
 
-        // Newest versions first, and only until every file is found named. Each one the page keeps
-        // must be read: one that cannot be (its seal fails, it is gone meanwhile) might name any file.
+        // Newest versions first, until every file is named. Each kept one must be read: one that cannot be
+        // (its seal fails, it went meanwhile) might name any file.
         constexpr int kPage = model::docs::kHistoryPageSize;
         int64_t total = 0, read = 0;
         for (int offset = 0; readable && !unnamed.isEmpty(); offset += kPage) {
@@ -159,7 +154,6 @@ void MessageController::broadcastIntegrityReadOnly(const QStringList& channelIds
     broadcastPayload(payload, MAGIC_SYSTEM_MESSAGE);
 }
 
-// Handle a new chat message from a client (now encrypted broadcast)
 bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId,
                                             const QVector<QString>& reflexShown) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
@@ -171,30 +165,27 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     uint64_t msgId = generateSnowflake();
     msg.setId(QString::number(msgId));
 
-    // The files first, each claimed for this message alone. A claim that does
-    // not take leaves no message behind it, and nothing bound to one that
-    // never was.
+    // Files first, each claimed for this message alone; a failed claim leaves no message and nothing bound to one.
     if (!attachmentDb.bindToMessage(attachmentIds, msg.userId(), msgId)) {
         attachmentDb.removeForMessages({ msgId });
         return false;
     }
 
-    // A reflex's are its own, and only noted as shown here, before anyone can read the message that names them.
+    // A reflex's files are its own, noted as shown here before anyone can read the message naming them.
     const uint64_t channel = msg.channelId().toULongLong();
     if (!attachmentDb.noteShown(reflexShown, channel, msgId)) {
         attachmentDb.removeForMessages({ msgId });
         return false;
     }
 
-    // Refused in a channel that is read-only: its files go with it.
+    // Refused in a read-only channel: its files go with it.
     if (!msgDb.insertMessageWithId(msg, msgId, directory_.parentOf(channel) != 0)) {
         attachmentDb.removeForMessages({ msgId });
         return false;
     }
 
-    // A message in a thread brings it back to the channel list, its author
-    // following it: said first, so a thread gone quiet is known again, with
-    // its channel's key, by the time its message arrives.
+    // A thread message brings the thread back to the list, its author following. Sent first, so a quiet
+    // thread is known again, with its channel's key, by the time its message arrives.
     noteThreadActivity(channel, msg.userId());
 
     QJsonObject payload;
@@ -257,8 +248,7 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     std::vector<model::AuditEntry>& done = applied ? *applied : local;
     BatchPlaces placed;
 
-    // Whatever the batch got through before it ended is in the database, so the
-    // cache and the tree are read again on every way out, a refusal part-way too.
+    // What the batch did before it ended is in the database, so cache and tree reload on every way out.
     struct Refresh {
         MessageController& self;
         ~Refresh() {
@@ -267,10 +257,8 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
         }
     } refresh{ *this };
 
-    // Deletes go last, whatever order they came in. A delete takes the
-    // category's channels with it as the database has them at that moment,
-    // so one that ran before the layout moved a channel out would delete the
-    // channel, its messages and its files too. Everything else keeps its order.
+    // Deletes go last; the rest keep their order. A category delete takes its channels as the database has them,
+    // so one run before the layout moved a channel out would delete that channel, its messages and files too.
     std::vector<QJsonObject> ordered, deletes;
     for (const QJsonValue& v : ops) {
         if (!v.isObject()) continue;
@@ -438,8 +426,6 @@ bool MessageController::applySyncOp(const QJsonObject& op, const QHash<QString, 
     return true;
 }
 
-// HELPERS
-
 bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
                                             std::vector<model::AuditEntry>& done) {
     QString name     = cleanName(op["name"].toString());
@@ -589,8 +575,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     bool isCategory = (op["type"].toString() == "delete_category");
 
-    // The channels that went, a category's included, straight from the
-    // database: one created earlier in this same batch is not in the cache yet.
+    // Removed channels straight from the database: one made earlier in this batch is not cached yet.
     const QString name = msgDb.itemName(id, isCategory);
     std::vector<uint64_t> removedChannels;
     if (!msgDb.deleteItem(id, isCategory, &removedChannels)) {
@@ -598,8 +583,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
         return false;
     }
 
-    // What was said in them goes with them, files included: no client can
-    // reach a channel that no longer exists.
+    // Their messages and files go too: no client can reach a channel that no longer exists.
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
@@ -624,13 +608,12 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     // A Roles channel's page goes with it, and a media channel's albums.
     if (roleMenus_) roleMenus_->remove(removedChannels);
     if (mediaAlbums_) {
-        // Their own covers' files with them.
         const std::vector<uint64_t> albums = mediaAlbums_->albumIdsIn(removedChannels);
         attachmentDb.removeForAlbums(QVector<uint64_t>(albums.cbegin(), albums.cend()));
         mediaAlbums_->removeChannels(removedChannels);
     }
 
-    // A channel a reflex made is no longer its to keep count of once it is gone.
+    // A reflex no longer counts a channel it made once it is gone.
     for (uint64_t channel : removedChannels) {
         if (directory_.reflexOf(channel) == 0) continue;
         msgDb.removeReflexRow(services::MessageDatabase::ReflexRows::Made, channel);
@@ -686,16 +669,12 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
     bool reordered = false;
     if (!msgDb.applyLayout(layout, error, &moves, &reordered)) return false;
 
-    // Known where they now are before their permissions are settled: a
-    // channel following its new category would otherwise be judged by the
-    // old one's set until the batch ends, and its messages reach that
-    // audience meanwhile.
+    // Placed before permissions are settled: else a channel following its new category is judged by the
+    // old one's set until the batch ends, and its messages reach that audience meanwhile.
     if (!moves.empty()) directory_.refresh();
 
-    // A moved channel keeps what applied to it, as its own copy of where it
-    // was, or follows where it went: as it was asked. Each move has an entry
-    // of its own. A plain reorder is one entry, and only when nothing moved:
-    // the moves already say what happened.
+    // A moved channel keeps its old permissions as its own copy, or follows its new category, as asked.
+    // Each move gets its own audit entry; a plain reorder gets one only when nothing moved, as the moves already say it.
     for (const auto& move : moves) {
         placed.insert(move.channel, move.to);
 
@@ -733,17 +712,15 @@ void MessageController::broadcastPayload(const QJsonObject& payload, quint32 mag
 }
 
 void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted) {
-    // The whole channel, not the raw pointers inside it. The send happens after
-    // the lock is dropped, and a connection ending in between would otherwise
-    // free the SecureLayer and close the descriptor this is about to use.
+    // Shared ClientChannel handles, not raw pointers: the send runs after ServerState::mutex is dropped, and a
+    // connection ending in between would free its SecureLayer and close its descriptor.
     const auto targets = context.signedInSessions(model::everyone());
 
     // The same bytes for everyone: serialised once, sealed for each.
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
 
-    // Who may see it is decided after the lock is dropped. It is a permission
-    // check per recipient, and the accept thread and every connection ending
-    // need this mutex in the meantime.
+    // Who may see it is decided after ServerState::mutex is dropped: a check per recipient, while the accept
+    // thread and every ending connection need that mutex.
     for (const auto& t : targets) {
         if (wanted && !wanted(t.userId)) continue;
         const auto& channel = t.channel;
@@ -788,8 +765,7 @@ void MessageController::broadcastToEach(quint32 magic,
 void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId) {
     if (channelId == 0) { broadcastPayload(payload, magic); return; }
 
-    // Every recipient decided in one step, from the sets of channels each sees:
-    // the roster's worth of users times a message each is the hot path of the whole server.
+    // All recipients decided in one step from the sets each sees: users times messages is the server's hot path.
     broadcastToSome(payload, magic, [this, channelId](const std::vector<uint64_t>& users) { return directory_.whoSees(users, channelId); });
 }
 
@@ -852,7 +828,6 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
         directory_.dropThread(id);
     }
 
-    // What was said in it goes with it, files included.
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels({ id });
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
@@ -860,9 +835,8 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
 }
 
 void MessageController::broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor) {
-    // A new thread has one follower, its maker: that list is nothing to fear.
-    // A private one goes to those let in; whoever else sees the message it
-    // started from learns only that a thread is there.
+    // A new thread has one follower, its maker, so its list is safe to send. A private one goes to those let in;
+    // others who see its starter message learn only that a thread is there.
     if (op == QLatin1String("created")) {
         broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.id);
         if (thread.isPrivate && thread.starterMessageId != 0) {
@@ -875,10 +849,8 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
         return;
     }
 
-    // Anything else goes without the followers, which every poster and every
-    // follower is in: one person toggling would seal the whole list for the
-    // whole channel. The client keeps the list it has for "activity", and
-    // that op carries the name and the count as well.
+    // Anything else goes without the followers (every poster and follower): one toggle would send the whole
+    // list to the whole channel. The client keeps its list on "activity", which carries the name and count.
     QJsonObject slim = thread.toJson();
     slim.remove(QStringLiteral("followers"));
     const QJsonObject news{ {"op", QStringLiteral("activity")}, {"thread", slim} };
@@ -925,8 +897,7 @@ std::optional<model::Thread> MessageController::setThreadAudience(const model::T
     const model::Thread now = *after;
     broadcastToChannel(QJsonObject{ {"op", "created"}, {"thread", now.toJson()} }, MAGIC_THREAD_UPDATE, now.id);
 
-    // Whoever was let in and is not now loses it, as if it were gone; the
-    // message it started from still says a thread is there.
+    // Whoever was let in and is not now loses it as if gone; its starter message still shows a thread.
     if (was) {
         const uint64_t id = now.id, channel = now.channelId, category = directory_.categoryOf(now.channelId);
         const QJsonObject gone{ {"op", "removed"}, {"thread", now.hiddenJson()} };
@@ -955,10 +926,7 @@ bool MessageController::setThreadArchive(uint64_t id, bool on, bool byManager) {
 }
 
 namespace {
-    /**
-     * @return A message's words without its files, its link preview or what it replied to; @p files set to how
-     *         many pictures, videos, sounds and files it carried.
-     */
+    /** @return A message's words without files, link preview or reply; @p files: how many files of any kind it carried. */
     QString wordsWithoutFiles(const QString& plain, int* files) {
         namespace detail = synapsys::model::search::detail;
         const synapsys::model::forward::Parts parts = synapsys::model::forward::parts(plain);
@@ -982,8 +950,7 @@ namespace {
 
 MessageController::ThreadMoveResult MessageController::moveThreadToForum(const model::Thread& thread, uint64_t forumId,
                                                                          const QStringList& tags, uint64_t by, uint64_t* postId) {
-    // What it said, oldest first: the message it started from, then its own. Only what people wrote: no notices,
-    // no cards, nothing deleted.
+    // What it said, oldest first, starter message then its own: only what people wrote, no notices, cards or deleted.
     std::vector<Message> said;
     if (thread.starterMessageId != 0)
         for (Message& m : msgDb.fetchMessagesByIds({ static_cast<int64_t>(thread.starterMessageId) }))
@@ -1086,9 +1053,8 @@ void MessageController::postPinNotice(const QString& channelId, uint64_t pinner,
 QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete) {
     const uint64_t anonymous = static_cast<uint64_t>(model::User::kDeletedUserId);
 
-    // Their forum posts and media items go with the replies under them only
-    // when every reply is theirs too: others' words are not theirs to take.
-    // The rest stay, no longer anybody's, as a removed author's messages do.
+    // Their forum posts and media items go with the replies under them only when every reply is theirs:
+    // others' words are not theirs to take. The rest stay, nobody's, as a removed author's messages do.
     std::vector<uint64_t> keep;
     if (removeMessages)
         for (const auto& [id, channel] : msgDb.containersBy(userId))
@@ -1106,7 +1072,6 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
     msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
 
-    // Their forum posts go with their replies.
     for (const auto id : purge.removedIds) forgetForumMessage(static_cast<uint64_t>(id), 0);
     forgetMediaItems(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()), 0);
 
@@ -1158,8 +1123,7 @@ void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
     const auto targets = context.signedInSessions([channelId](const model::Client& c) { return c.viewing == channelId; });
     if (targets.empty()) return;
 
-    // What a session says it shows is its own word: whether it may see the
-    // channel is asked here, as for anything else sent there.
+    // What a session says it shows is its own word: whether it may see the channel is asked here.
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     for (const auto& t : targets) {
         if (!directory_.canView(t.userId, channelId) || !t.channel->layer) continue;
@@ -1172,9 +1136,8 @@ void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
 }
 
 void MessageController::broadcastBulkMove(const QJsonObject& payload) {
-    // Both ends of the move: whoever sees either channel has history to
-    // reload. Each is told only the ends they see: moving messages into a
-    // hidden channel does not name it to the readers of the other.
+    // Both ends: whoever sees either has history to reload. Each is told only the ends they see, so a move
+    // into a hidden channel does not name it to readers of the other.
     const uint64_t from = payload["sourceChannelId"].toString().toULongLong();
     const uint64_t to   = payload["targetChannelId"].toString().toULongLong();
 
@@ -1197,8 +1160,7 @@ void MessageController::broadcastBulkMove(const QJsonObject& payload) {
 // --- Rules ---
 
 void MessageController::broadcastRulesUpdate() {
-    // Everyone learns the versions; only those who see the rules channel
-    // learn which it is: to anyone else it is not even an id.
+    // Everyone learns the versions; only those who see the rules channel learn which it is, others not even an id.
     const auto state = directory_.rulesState();
     const QJsonObject versions{ {"version", state.version}, {"requiredVersion", state.required} };
 
@@ -1409,8 +1371,8 @@ MessageController::ForumMergeResult MessageController::mergeForumPost(const serv
         return ForumMergeResult::Failed;
     }
 
-    // Every reply, oldest first, a page at a time; past the ceiling it is not merged at all. Read again after each
-    // move: a reply that was on its way in when the post closed is moved with the rest, not deleted with the post.
+    // Every reply, oldest first, paged; past the cap nothing is merged. Read again after each move: a reply
+    // arriving as the post closed is moved with the rest, not deleted with the post.
     const QString sourceId = QString::number(source->id);
     std::vector<QString> movedIds;
     for (int round = 0; round < 3; ++round) {
@@ -1428,8 +1390,7 @@ MessageController::ForumMergeResult MessageController::mergeForumPost(const serv
             if (page.size() < 100) break;
         }
 
-        // Encoded again under the other thread's key, all of them before any moves: none is left behind.
-        // A notice stays and goes with its post, as a move leaves one.
+        // All resealed under the target thread's key before any move, so none is left behind. Notices stay and go with the post.
         QVector<QPair<QString, QString>> items;
         for (const Message& m : replies) {
             if (m.deleted() || !m.kind().isEmpty()) continue;
@@ -1511,10 +1472,7 @@ namespace {
             return depth;
         }
 
-        /**
-         * @return Every row a page placed under @p parent follows: its own rows and its ancestors', as {role, read, edit},
-         *         in an order that does not depend on where each sits. Bounded, so a loop cannot hang it.
-         */
+        /** @return Every {role, read, edit} row of @p parent and its ancestors, sorted so two places compare by rows alone; bounded against loops. */
         std::vector<std::array<quint64, 3>> rowsUnder(uint64_t parent) const {
             std::vector<std::array<quint64, 3>> rows;
             int steps = 0;
@@ -1541,10 +1499,7 @@ namespace {
             return out;
         }
 
-        /**
-         * @return How many levels @p id and what is inside it take: 1 for a page with nothing inside.
-         *         Stops counting past the deepest a tree may be, so a loop cannot hang it.
-         */
+        /** @return Levels @p id and its contents take, 1 for a leaf; stops past kMaxDepth, so a loop cannot hang it. */
         int heightOf(uint64_t id, int level = 1) const {
             if (level > model::docs::kMaxDepth) return level;
 
@@ -1756,11 +1711,10 @@ MessageController::DocsResult MessageController::moveDocPage(uint64_t pageId, ui
     }
     if (tree.depthOf(parentId) + tree.heightOf(pageId) > model::docs::kMaxDepth) return DocsResult::TooDeep;
 
-    // Out of where it was, into where it goes; both rows numbered again from 0.
     const uint64_t oldParent = tree.pages.contains(tree.pages.value(pageId).parentId) ? tree.pages.value(pageId).parentId : 0;
 
-    // Moving under other rows changes who reads the page, its versions and its files: setting rows is
-    // Manage Channels' to do, so this move is too. Worked out under the lock, from the tree as it is.
+    // Moving under other rows changes who reads the page, its versions and files, so like setting rows it needs
+    // Manage Channels. Worked out under the lock, from the tree as it is.
     const bool audienceChanges = tree.rowsUnder(oldParent) != tree.rowsUnder(parentId);
     if (audienceChanges && !mayChangeAudience) return DocsResult::NotOwned;
 
@@ -1806,8 +1760,7 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
     const DocTree tree(before);
     const std::vector<uint64_t> gone = tree.subtree(pageId);
 
-    // Whose work goes with it, worked out under the same lock as the delete:
-    // a page moved in meanwhile is counted.
+    // Whose work goes, worked out under the delete's lock so a page moved in meanwhile is counted.
     bool someoneElses = false;
     for (uint64_t id : gone) {
         const model::docs::PageInfo& page = tree.pages.value(id);
@@ -1817,8 +1770,7 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
         someoneElses = someoneElses || by != actor;
     }
 
-    // Pages they made can still hold others' writing: any kept version
-    // saved by someone else is their work, and it goes with the page.
+    // Their own pages can hold others' writing: a kept version saved by someone else counts as others' work.
     if (!someoneElses && msgDb.docsEditedByOthers(gone, onlyBy.value_or(actor))) {
         if (onlyBy) return DocsResult::NotOwned;
         someoneElses = true;
@@ -1982,8 +1934,7 @@ void MessageController::broadcastDocs(uint64_t channelId, const QString& change,
     const std::vector<model::docs::PageInfo> pages = !given.empty() ? given : msgDb.docPages(channelId, false);
 
     broadcastToEach(MAGIC_DOCS_UPDATE, [this, channelId, pageId, listed, &payload, &pages](const std::vector<uint64_t>& users) {
-        // What a member may read depends on the roles they hold and three permissions, nothing else of them: worked
-        // out once for each such set, with what it makes of this payload.
+        // What a member may read depends only on held roles and three permissions: worked out once per such set.
         QHash<QByteArray, QByteArray> answers;
         QHash<uint64_t, QByteArray> out;
 
@@ -2058,11 +2009,10 @@ QStringList MessageController::listLabels(uint64_t channelId) {
 std::vector<lists::ItemInfo> MessageController::listItems(uint64_t channelId, uint64_t viewer) {
     std::vector<services::MessageDatabase::ListItemRecord> records = msgDb.listItems(channelId);
 
-    // How many comments each has, in one look at their threads.
     std::vector<uint64_t> threads;
     for (const auto& r : records)
         if (r.info.threadId != 0) threads.push_back(r.info.threadId);
-    // A page of threads at a time: one lookup takes at most that many, and a list has more items.
+    // Comment counts from the threads, a page at a time: one lookup takes at most that many, and a list has more.
     QHash<uint64_t, int> comments;
     for (size_t from = 0; from < threads.size(); from += model::kThreadPageSize) {
         const auto first = threads.begin() + static_cast<std::ptrdiff_t>(from);
@@ -2103,7 +2053,6 @@ MessageController::ListResult MessageController::createListItem(uint64_t channel
     const std::vector<services::MessageDatabase::ListItemRecord> existing = msgDb.listItems(channelId, false);
     if (static_cast<int>(existing.size()) >= lists::kMaxItems) return ListResult::TooMany;
 
-    // At the end of its column.
     int position = 0;
     for (const auto& r : existing)
         if (r.info.column == item.column) position = std::max(position, r.info.position + 1);
@@ -2140,7 +2089,6 @@ MessageController::ListResult MessageController::editListItem(uint64_t id, const
     if (edit.assignee && *edit.assignee != 0 && !directory_.canView(*edit.assignee, channelId)) return ListResult::AssigneeInvalid;
     if (edit.checks && edit.checks->size() > lists::kMaxChecklist) return ListResult::IndexInvalid;
 
-    // Each change that means something to its readers, in its activity.
     QVector<lists::Activity> logged;
     if (edit.title || edit.content) logged << activity(by, QStringLiteral("edited"));
     if (edit.assignee && *edit.assignee != before->info.assignee)
@@ -2152,7 +2100,6 @@ MessageController::ListResult MessageController::editListItem(uint64_t id, const
 
     if (!msgDb.editListItem(id, edit, logged)) return ListResult::NotFound;
 
-    // Its comments are named for it.
     if (!threadName.isEmpty() && before->info.threadId != 0 && msgDb.renameThread(before->info.threadId, threadName))
         if (const auto t = msgDb.thread(before->info.threadId)) broadcastThread(*t, QStringLiteral("activity"));
 
@@ -2175,8 +2122,7 @@ MessageController::ListResult MessageController::moveListItem(uint64_t id, const
     const QStringList columns = listColumns(channelId);
     if (!columns.contains(column)) return ListResult::ColumnInvalid;
 
-    // Each column in order, without the item; then the item where it goes; both numbered again from 0.
-    // Only where each sits is needed, so the titles stay sealed.
+    // Each column in order without the item, then the item placed; renumbered from 0. Only places are read, titles stay sealed.
     QHash<QString, QVector<services::MessageDatabase::ListItemRecord>> byColumn;
     for (auto& r : msgDb.listItems(channelId, false))
         if (r.info.id != id) byColumn[r.info.column].append(std::move(r));
@@ -2207,8 +2153,7 @@ MessageController::ListResult MessageController::moveListItem(uint64_t id, const
     if (from != column) logged << activity(by, QStringLiteral("moved"), from, column);
     msgDb.setListPlaces(changed, id, logged);
 
-    // A repeating item done: its next copy, at the end of the first column, due again and nothing ticked.
-    // The repeat goes with it, so there is only ever one copy to come.
+    // A repeating item done: a fresh copy, due again, at the end of the first column; the repeat moves to it, so one copy waits.
     uint64_t next = 0;
     if (item->info.repeat != lists::NoRepeat && from != column && column == columns.last() && columns.first() != column) {
         int total = 0;
@@ -2270,8 +2215,7 @@ MessageController::ListResult MessageController::voteListItem(uint64_t id, uint6
     const uint64_t channelId = item->channelId;
     if (count) *count = *votes;
 
-    // The count, not who: whether each reader voted is theirs to know, and
-    // the voter learns theirs from the answer.
+    // The count, not who: each reader's vote is theirs to know; the voter learns theirs from the answer.
     broadcastList(channelId, QStringLiteral("vote"), QJsonObject{ {"itemId", QString::number(id)}, {"votes", *votes} });
     return ListResult::Done;
 }
@@ -2282,7 +2226,6 @@ MessageController::ListResult MessageController::deleteListItem(uint64_t id) {
 
     msgDb.removeListItems({ id });
 
-    // Its comments go with it.
     if (item->info.threadId != 0 && deleteThread(item->info.threadId))
         broadcastThreadDeleted(item->info.threadId, item->channelId);
 
@@ -2373,7 +2316,6 @@ bool MessageController::removeEvent(uint64_t id) {
     const auto was = msgDb.event(id);
     if (!msgDb.removeEvent(id)) return false;
 
-    // Its discussion goes with it.
     if (was && was->info.threadId != 0 && deleteThread(was->info.threadId))
         broadcastThreadDeleted(was->info.threadId, was->info.channelId);
     return true;

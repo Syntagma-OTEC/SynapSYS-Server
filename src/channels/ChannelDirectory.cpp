@@ -18,12 +18,12 @@ ChannelDirectory::ChannelDirectory(model::ServerState& ctx, services::MessageDat
     refresh();
     for (const auto& row : msgDb.reflexRows(services::MessageDatabase::ReflexRows::Made)) reflexMade_.insert(row.id, row.owner);
 
-    // Last; it waits for the first ask.
+    // Started last; it waits for the first ask.
     treePusher_ = std::thread([this] { runTreePushes(); });
 }
 
 ChannelDirectory::~ChannelDirectory() {
-    // First, while everything it touches is whole: it waits for a role change in flight to finish telling this.
+    // First, while all it touches is whole: it waits for a role change in flight to finish telling this.
     if (roles_) roles_->setHoldersChanged({});
 
     stopTreePushes();
@@ -39,16 +39,14 @@ void ChannelDirectory::stopTreePushes() {
 }
 
 void ChannelDirectory::refresh() {
-    // The tree is read again when next wanted, whatever is read here.
     {
         std::lock_guard<std::mutex> lock(treeMutex_);
         ++treeGeneration_;
         treeKnown_ = false;
     }
 
-    // Read and installed under one lock: two reloads on two workers would
-    // otherwise be able to install in the wrong order, and a channel moved
-    // out of a category would keep that category's audience.
+    // Read and installed under one lock: else two reloads on two workers could install out of order,
+    // and a channel moved out of a category would keep that category's audience.
     std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
     QHash<uint64_t, services::MessageDatabase::ChannelPlace> fresh = msgDb.channelPlaces();
 
@@ -64,8 +62,7 @@ void ChannelDirectory::setRoles(services::RoleService& roles) {
 }
 
 void ChannelDirectory::holdersChanged(uint64_t userId) {
-    // Called with RoleService's writers' lock held, after the change is in
-    // memory: whatever is worked out from here on sees it.
+    // Called under RoleService's writers' lock, after the change is in memory: what is worked out from here on sees it.
     std::lock_guard<std::mutex> lock(visibleMutex_);
     const uint64_t at = ++holdersAt_;
     holderChangedAt_.insert(userId, at);
@@ -94,7 +91,7 @@ void ChannelDirectory::setReflexChannel(uint64_t channelId, uint64_t reflex) {
         else reflexMade_.insert(channelId, reflex);
     }
 
-    // The tree says which channels a reflex made; it is read again when next wanted.
+    // The tree names the channels a reflex made.
     std::lock_guard<std::mutex> lock(treeMutex_);
     ++treeGeneration_;
     treeKnown_ = false;
@@ -128,9 +125,8 @@ std::vector<uint64_t> ChannelDirectory::topLevelChannels() {
 std::vector<uint64_t> ChannelDirectory::channelsIn(uint64_t categoryId) {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    // Threads carry their parent's category in the cache but are not in it
-    // themselves: judged as a channel, one would be judged by the
-    // category's set, not by its parent's.
+    // Threads carry their parent's category in the cache but are not in it: judged as
+    // a channel, one would be judged by the category's set, not its parent's.
     for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
         if (it->category == categoryId && it->parent == 0) channels.push_back(it.key());
     return channels;
@@ -172,15 +168,15 @@ bool ChannelDirectory::admits(uint64_t userId, const services::MessageDatabase::
     for (quint64 role : audience.roles)
         if (held.contains(role)) return true;
 
-    // Asked last: it is the dearest to work out, and the rarest reason.
+    // Asked last: the dearest to work out, and the rarest reason.
     return managesPrivateThreads(userId, parent, category);
 }
 
 bool ChannelDirectory::managesPrivateThreads(uint64_t userId, uint64_t parent, uint64_t category) {
     if (!roles_) return false;
 
-    // Remembered with what an account sees, under the same generations, in a key of its own: the top bit says
-    // it is this and not a channel's id. Read before anything is looked up, as whoSees() does.
+    // Kept in visible_ under the same generations; the top bit marks a manages answer, not a channel id.
+    // Generations read before any lookup, as whoSees() does.
     constexpr uint64_t kManagesKey = 1ULL << 63;
     const uint64_t key = parent | kManagesKey;
     const uint64_t rolesAt = roles_->rolesGeneration();
@@ -278,19 +274,17 @@ QString ChannelDirectory::treeKey(uint64_t userId) {
     for (quint64 role : held) parts << QString::number(role);
     parts << (mustAgreeToRules(userId) ? QStringLiteral("held") : QStringLiteral("free"));
 
-    // Someone a category or channel names as a member sees a tree of their
-    // own, shared with whoever is named the same way: by what it says, not
-    // by whom, so a private channel's ten members are one tree, not ten.
+    // Members named in overwrites share a tree with whoever is named the same way: keyed by what
+    // it says, not by whom, so a private channel's ten members are one tree, not ten.
     const QString named = roles_ ? roles_->memberOverwritesKey(userId) : QString();
     if (!named.isEmpty()) parts << QStringLiteral("member:") + named;
 
-    // And someone timed out, whose permissions everywhere are cut down to reading.
+    // A time-out cuts permissions everywhere down to reading.
     if (roles_ && roles_->isTimedOut(userId)) parts << QStringLiteral("out");
     return parts.join(u',');
 }
 
 std::vector<uint64_t> ChannelDirectory::threadsApart() {
-    // A forum's posts, a list's items and a media channel's keep their threads in their own place, not in the tree.
     std::vector<uint64_t> apart = channelsOfType(model::ChannelType::Forum);
     for (const model::ChannelType type : { model::ChannelType::List, model::ChannelType::Media }) {
         const std::vector<uint64_t> more = channelsOfType(type);
@@ -300,7 +294,7 @@ std::vector<uint64_t> ChannelDirectory::threadsApart() {
 }
 
 namespace {
-    /** @return The channels of @p tree where the account it was made for manages private threads. */
+    /** @brief Adds the channels of @p tree where the account it was made for manages private threads. */
     void addManagedChannels(const QJsonArray& tree, std::vector<uint64_t>& into) {
         for (const QJsonValue& cat : tree)
             for (const QJsonValue& ch : cat.toObject()["channels"].toArray()) {
@@ -315,14 +309,13 @@ QJsonArray ChannelDirectory::structureFor(uint64_t userId) {
     const QJsonArray whole = wholeTree();
     if (!roles_) return whole;
 
-    // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
-    // Read from the channels their tree holds only, so the cap counts what they may see.
+    // The threads their list shows, read only from channels their tree holds, so the cap counts what they may see.
     const QJsonArray tree = filteredTree(whole, userId);
     std::vector<uint64_t> shown;
     for (const QJsonValue& cat : tree)
         for (const QJsonValue& ch : cat.toObject()["channels"].toArray())
             shown.push_back(ch.toObject()["id"].toString().toULongLong());
-    // Private threads they are not let into are left out by the read, so another's cannot fill their cap.
+    // The read leaves out private threads they are not let into, so others' cannot fill their cap.
     services::MessageDatabase::ThreadViewers viewers;
     viewers.users = { userId };
     for (quint64 role : roles_->rolesOf(userId)) viewers.roles.push_back(role);
@@ -335,8 +328,7 @@ QJsonArray ChannelDirectory::structureFor(uint64_t userId) {
 }
 
 QJsonArray ChannelDirectory::filteredTree(const QJsonArray& whole, uint64_t userId) {
-    // The overwrite tables are for whoever may change them; to everyone
-    // else they are a map of who is kept out of what.
+    // Overwrite tables only for those who may change them; to anyone else they map who is kept out of what.
     const quint64 serverPerms = roles_->serverPermissions(userId);
     const bool manages = hasPermission(serverPerms, ManagePermissions) || hasPermission(serverPerms, ManageChannels);
 
@@ -349,7 +341,7 @@ QJsonArray ChannelDirectory::filteredTree(const QJsonArray& whole, uint64_t user
         for (const QJsonValue& chVal : cat["channels"].toArray()) {
             QJsonObject ch = chVal.toObject();
             const uint64_t chId = ch["id"].toString().toULongLong();
-            // Nothing to do with messages where there are none.
+            // No message permissions where there are no messages.
             const quint64 perms = gatedByRules(userId, model::permissionsIn(model::storedChannelType(ch["type"].toString()),
                                                                             roles_->channelPermissions(userId, chId, catId)));
             if (!hasPermission(perms, ViewChannel)) continue;
@@ -360,15 +352,13 @@ QJsonArray ChannelDirectory::filteredTree(const QJsonArray& whole, uint64_t user
                 if (const uint64_t reflex = reflexOf(chId); reflex != 0) ch["reflex"] = QString::number(reflex);
             }
 
-            // Slow mode and a lock, for everyone who sees the channel: their
-            // client says why it waits or why it cannot write.
+            // Slow mode and lock for all who see it: their client says why it waits or cannot write.
             const QJsonObject moderation = roles_->moderationJson(chId);
             for (auto it = moderation.constBegin(); it != moderation.constEnd(); ++it) ch.insert(it.key(), it.value());
             visible.append(ch);
         }
-        // An empty category is shown to whoever may fill it and could see
-        // what they put there. One whose channels are all hidden stays out,
-        // name and all.
+        // An empty category shows to whoever may fill it and could see what they put there.
+        // One whose channels are all hidden stays out, name and all.
         const bool empty = cat["channels"].toArray().isEmpty();
         if (visible.isEmpty()
             && !(empty && manages && hasPermission(roles_->channelPermissions(userId, 0, catId), ViewChannel))) continue;
@@ -413,7 +403,7 @@ std::shared_ptr<const std::vector<uint64_t>> ChannelDirectory::membersWho(Reach 
     if (!roles_) return std::make_shared<const std::vector<uint64_t>>();
     QHash<uint64_t, MembersAnswer>& answers = reach == Reach::Writes ? writerAnswers_ : readerAnswers_;
 
-    // Read first, as channelViewers() does: an answer worked out across a change is not kept.
+    // Generations read first, as channelViewers() does: an answer worked out across a change is not kept.
     const uint64_t rolesAt = roles_->rolesGeneration();
     const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
     uint64_t holdersAt = 0;
@@ -430,8 +420,7 @@ std::shared_ptr<const std::vector<uint64_t>> ChannelDirectory::membersWho(Reach 
             return it->ids;
     }
 
-    // Who sees it in one step, then who of them may write; a member's roles change
-    // starts it over, which is rare next to how often a poll is opened.
+    // Who sees it, then who of them may write. Any member's role change starts the kept answer over: rare next to how often a poll is opened.
     const std::vector<uint64_t> everyone = members();
     const QSet<uint64_t> seeing = whoSees(everyone, channelId);
     auto ids = std::make_shared<std::vector<uint64_t>>();
@@ -440,7 +429,7 @@ std::shared_ptr<const std::vector<uint64_t>> ChannelDirectory::membersWho(Reach 
         if (reach == Reach::Reads || canSendIn(id, channelId)) ids->push_back(id);
     std::sort(ids->begin(), ids->end());
 
-    // Kept only if nothing moved meanwhile, and starts over past a bound.
+    // Kept only if nothing moved meanwhile; cleared past a bound.
     static constexpr qsizetype kMaxKept = 1024;
     std::lock_guard<std::mutex> lock(membersAnswersMutex_);
     uint64_t holdersNow = 0;
@@ -499,8 +488,7 @@ QJsonObject ChannelDirectory::channelViewers(uint64_t channelId, uint64_t member
         }
     }
 
-    // Patched for each of them, which is what a role picked from a menu
-    // costs: one check, not one per member. Past a few, worked out again.
+    // Patched per changed member: a role picked from a menu costs one check, not one per member. Past a few, redone.
     static constexpr std::size_t kMostPatched = 256;
     ViewerAnswer answer;
     if (onRecord && changed.size() <= kMostPatched) {
@@ -522,8 +510,8 @@ QJsonObject ChannelDirectory::channelViewers(uint64_t channelId, uint64_t member
         for (uint64_t id : changed) {
             const bool sees = seesNow(id, from, category);
 
-            // {all} is a hidden list with nobody on it; a member who stops
-            // seeing it starts one. The lists stay right if not the shortest.
+            // {all} is an empty hidden list; a member who stops seeing it starts one.
+            // The lists stay right, if not the shortest.
             if (answer.listsViewers == sees) answer.listed.insert(id);
             else answer.listed.remove(id);
         }
@@ -548,9 +536,8 @@ QJsonObject ChannelDirectory::channelViewers(uint64_t channelId, uint64_t member
     answer.membersAt = membersAt;
     answer.holdersAt = holdersAt;
 
-    // Kept only if nothing moved meanwhile; the table is one entry per channel
-    // asked about, threads included, and starts over past a bound. A held
-    // role changed meanwhile is after holdersAt, and patched next time.
+    // Kept only if nothing moved meanwhile; one entry per channel asked about, threads included, cleared past a bound.
+    // A held role changed meanwhile is after holdersAt, and patched next time.
     static constexpr qsizetype kMaxKept = 4096;
     std::lock_guard<std::mutex> lock(viewerAnswersMutex_);
     if (roles_->rolesGeneration() == rolesAt && channelsGeneration_.load(std::memory_order_acquire) == channelsAt) {
@@ -564,9 +551,8 @@ QSet<uint64_t> ChannelDirectory::whoSees(const std::vector<uint64_t>& userIds, u
     QSet<uint64_t> yes;
     if (!roles_) return yes;
 
-    // A private thread by whoever sees its channel and is let in; asked of
-    // the few its channel's viewers are, and never remembered: who is in it
-    // changes on its own.
+    // A private thread: whoever sees its channel and is let in. Asked only of its channel's viewers and
+    // never remembered: who is in it changes on its own.
     uint64_t privateParent = 0, privateCategory = 0;
     if (const auto audience = audienceOf(channelId, &privateParent, &privateCategory)) {
         QSet<uint64_t> seeing = whoSees(userIds, privateParent);
@@ -575,8 +561,7 @@ QSet<uint64_t> ChannelDirectory::whoSees(const std::vector<uint64_t>& userIds, u
         return seeing;
     }
 
-    // Read before anything is looked up: a change made after this is never
-    // answered for by what is remembered with these.
+    // Read before any lookup: a later change is never answered for by what is remembered with these.
     const uint64_t rolesAt = roles_->rolesGeneration();
     const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
 
@@ -593,8 +578,8 @@ QSet<uint64_t> ChannelDirectory::whoSees(const std::vector<uint64_t>& userIds, u
         }
     }
 
-    // What is remembered and current answers; the rest is worked out outside
-    // the lock, each with where its held roles stood before it was.
+    // Remembered, current answers here; the rest is worked out outside the lock,
+    // each with where its held roles stood before.
     std::vector<uint64_t> unknown;
     QHash<uint64_t, uint64_t> holderAt;
     {
@@ -671,10 +656,8 @@ void ChannelDirectory::pushTreesNow() {
         return;
     }
 
-    // Each account's tree first, filtered once per set of held roles: the
-    // read below is only of channels one of them sees, and each account is
-    // given only threads its own tree shows, so channels hidden from it can
-    // never fill its cap.
+    // Each account's tree first, filtered once per treeKey(). The read below covers only channels one of them
+    // sees, and each account gets only threads its own tree shows, so channels hidden from it never fill its cap.
     struct View {
         QJsonArray tree;
         QSet<uint64_t> channels;     ///< Every channel the tree holds.
@@ -717,15 +700,13 @@ void ChannelDirectory::pushTreesNow() {
     const std::vector<model::Thread> threads = msgDb.threadsShownToAny(users, threadsApart(), onlyIn, viewers);
     const QDateTime now = QDateTime::currentDateTimeUtc();
 
-    // Split once: a thread active now is shown to everyone who sees its
-    // channel, any other only to those following it. Each account's list is
-    // the two merged in the read's order, as Thread::shownTo() per account
-    // and thread had it, without asking every account about every thread.
+    // Split once: an active thread goes to all who see its channel, any other only to its followers. Each list
+    // merges the two in the read's order, as Thread::shownTo() would, without asking every account about every thread.
     std::vector<int> active;
     QHash<uint64_t, std::vector<int>> followed;
 
-    // A private thread is asked of its own audience, not of every account: the holders of each role, among this
-    // round's accounts, and who manages private threads in each channel, are worked out once, not once for each thread.
+    // A private thread is asked of its own audience: role holders among this round's accounts and who manages
+    // private threads in each channel are worked out once, not per thread.
     QHash<quint64, QVector<uint64_t>> holdersOfRole;
     for (uint64_t user : users)
         for (quint64 role : roles_->rolesOf(user)) holdersOfRole[role].append(user);
@@ -746,8 +727,7 @@ void ChannelDirectory::pushTreesNow() {
         const model::Thread& thread = threads[static_cast<size_t>(i)];
         const bool lately = thread.lastActivity.isValid() && thread.lastActivity.secsTo(now) <= model::kThreadActiveSeconds;
 
-        // A private one is each account's own, as a followed one is: only
-        // those let in get it, and their lists are keyed by it.
+        // A private one is per account, as a followed one is: only those let in get it, keyed by it.
         if (thread.isPrivate) {
             QSet<uint64_t> admitted;
             const auto here = [&users](uint64_t user) { return std::binary_search(users.begin(), users.end(), user); };
@@ -783,9 +763,8 @@ void ChannelDirectory::pushTreesNow() {
         for (int i : active)
             if (view.channels.contains(threads[static_cast<size_t>(i)].channelId)) view.active.push_back(i);
 
-    // An account's first kMaxShownThreads of the merge, counting only what its
-    // tree shows. Two accounts with one tree that follow the same of those
-    // see the same list, so that is all its key needs.
+    // An account's first kMaxShownThreads of the merge, counting only what its tree shows. Accounts with
+    // one tree that follow the same of those see the same list, so that is all the key needs.
     const std::vector<int> nothingFollowed;
     const auto pick = [&](const View& view, const std::vector<int>& own, QString* key, std::vector<model::Thread>* mine) {
         size_t a = 0, f = 0;
@@ -801,8 +780,7 @@ void ChannelDirectory::pushTreesNow() {
         }
     };
 
-    // Serialised once per tree and list: members who see the same channels
-    // and threads get the same bytes.
+    // Serialised once per tree and list: members who see the same get the same bytes.
     QHash<QString, QByteArray> serialised;
 
     for (size_t i = 0; i < targets.size(); ++i) {
@@ -857,8 +835,8 @@ void ChannelDirectory::loadRules() {
         state.required = r->requiredVersion;
     }
 
-    // Rules whose channel went while the server was down are gone too; one
-    // only failing its seal is not gone, and its rules stay for the operator.
+    // Rules whose channel went while the server was down go too; a channel only failing
+    // its seal is not gone, and its rules stay for the operator.
     if (state.channel != 0 && msgDb.rulesChannel() != state.channel && !msgDb.holdsChannelDocument(state.channel)) {
         msgDb.removeRules();
         state = RulesState{};

@@ -1,5 +1,6 @@
 /**
  * @file MessageController.h
+ * @brief Stores, changes and broadcasts channel content, and applies channel tree batches.
  * @author SashexSRB
  */
 
@@ -47,22 +48,10 @@ namespace synapsys::controller {
         Unknown
     };
 
-    /**
-     * @brief Central component responsible for processing and broadcasting messages.
-     *
-     * Handles:
-     * -Client login and system messages
-     * -Chat message broadcasting
-     * -Channel/category management operations
-     * -Secure message sending
-     * -Chat history retrieval
-     */
+    /** @brief Processes and broadcasts messages and channel content, and applies channel tree batches. */
     class MessageController {
     public:
-        /**
-         * @brief Constructs the MessageController
-         * @param ctx Reference to the global server state.
-         */
+        /** @brief Constructs the MessageController. */
         MessageController(ServerState& ctx);
 
         MessageController(const MessageController&) = delete;
@@ -75,15 +64,12 @@ namespace synapsys::controller {
 
         /**
          * @brief Deletes messages, and their files, whose channel is gone.
-         *
-         * Run once at startup. Deleting a channel deletes its messages too,
-         * but not in one transaction with the channel, across two
-         * databases: a server stopped between the two leaves them, and this
-         * is where they go.
+         * Run once at startup: a channel and its messages are deleted across two databases, not in one
+         * transaction, so a server stopped between the two leaves them.
          */
         void purgeOrphanedMessages();
 
-        /** @brief The role service, once it exists (must outlive this), for this and the directory; nothing works without it. */
+        /** @brief Sets the role service (must outlive this) for this and the directory; nothing works without it. */
         void setRoles(services::RoleService& roles);
 
         /** @brief The Roles channels' pages, which go with their channels. Set once, at startup, before any request. */
@@ -95,21 +81,15 @@ namespace synapsys::controller {
 
         /**
          * @brief Stores and broadcasts a chat message.
-         * @param msg The message, author already set.
-         * @param attachmentIds The uploads it names, already checked to be the author's
-         *        own unsent ones. They are kept for as long as the message is.
-         * @param madeId Set to the new message's id; null when nobody asks.
-         * @param reflexShown A reflex's blobs it shows, which it keeps while it lasts and lets its readers fetch.
-         * @return false if the message was refused: malformed, or an attachment could not be claimed.
+         * @p msg has its author set. @p attachmentIds are already checked to be the author's own unsent uploads,
+         * kept as long as the message. @p madeId gets the new id, null when nobody asks. @p reflexShown are a
+         * reflex's blobs it keeps while it lasts and lets its readers fetch.
+         * @return false if malformed, a file could not be claimed, or the store refused it (read-only channel); its files go.
          */
         bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {}, uint64_t* madeId = nullptr,
                                  const QVector<QString>& reflexShown = {});
 
-        /**
-         * @brief Sends a post that waited, as its author: a new message, the files held for @p heldBy now its own,
-         *        told to everyone in the channel.
-         * @return false if it was refused, as handleClientMessage() refuses.
-         */
+        /** @brief Sends a post that waited, as its author, with the files held for @p heldBy; false where handleClientMessage() refuses. */
         bool publishPost(const Message& msg, uint64_t heldBy, uint64_t* madeId);
 
         /** @brief Cancels the copies of one post, and lets their files go. */
@@ -126,17 +106,13 @@ namespace synapsys::controller {
 
         /**
          * @brief Tells every client that parts of the stored data went read-only.
-         *
-         * A code the client says in its reader's words, the channels among
-         * them, and English text for clients from before.
+         * Sends a code the client words itself, the channels, and English text for older clients.
          */
         void broadcastIntegrityReadOnly(const QStringList& channelIds);
 
         /**
          * @brief Frees the files of docs pages that neither a page nor any version it keeps names any more.
-         *
-         * A page's files are bound to it, not to a version: before this they
-         * went only with the page. Run daily on the retention sweep's thread.
+         * A page's files are bound to the page, not a version. Run daily on the retention sweep's thread.
          * @return How many files were freed.
          */
         int sweepDocFiles();
@@ -148,16 +124,8 @@ namespace synapsys::controller {
 
         /**
          * @brief Applies a batch of channel operations.
-         *
-         * Used when clients submit multiple channel structure changes at once.
-         *
-         * @param ops JSON array containing operations.
-         * @param outTempToReal Mapping from temporary ID's to actual database IDs.
-         * @param outError Error message if the operation fails.
-         * @param applied Filled with an audit entry, actor not set, for each
-         *        operation that took effect: on failure, the ones before it.
-         * @retval true Success.
-         * @retval false Failure.
+         * @p outTempToReal maps temporary ids to real ones. @p applied gets an audit entry, actor not set, for
+         * each operation that took effect: on failure, the ones before it.
          */
         bool applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
                                std::vector<model::AuditEntry>* applied = nullptr);
@@ -167,10 +135,7 @@ namespace synapsys::controller {
             broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
         }
 
-        /**
-         * @brief Tells everyone logged in the server's profile, after its owner saved it.
-         * @param profile {name, motd, icon (base64 still), animated (hash hex)}.
-         */
+        /** @brief Tells everyone logged in the server's profile once saved: {name, motd, icon (base64 still), animated (hash hex)}. */
         void broadcastServerProfile(const QJsonObject& profile) {
             broadcastPayload(profile, MAGIC_SERVER_PROFILE_CHANGED);
         }
@@ -180,22 +145,10 @@ namespace synapsys::controller {
             broadcastPayload(QJsonObject{ {"expressions", expressions} }, MAGIC_EXPRESSIONS_CHANGED);
         }
 
-        /**
-         * @brief Sends a payload to every logged-in client that may view a channel.
-         * @param payload Body to send.
-         * @param magic Protocol identifier.
-         * @param channelId The channel it concerns; 0 sends to everyone.
-         */
+        /** @brief Sends a payload to every logged-in client that may view a channel; @p channelId 0 sends to everyone. */
         void broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId);
 
-        /**
-         * @brief Pins or unpins a message; see MessageDatabase::setPinned().
-         * @param messageId The message.
-         * @param pin true to pin, false to unpin.
-         * @param by Who pins it.
-         * @param channelId Set to the channel it is in.
-         * @return What happened.
-         */
+        /** @brief Pins or unpins a message; see MessageDatabase::setPinned(). @p channelId is set to the channel it is in. */
         services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
 
         // --- Threads ---
@@ -207,19 +160,13 @@ namespace synapsys::controller {
 
         /**
          * @brief Puts these roles and people in a private thread, in place of those it had; whoever was taken out
-         *        by name stops following it. Those let in now are told it whole; those no longer let in, that it
-         *        is gone for them.
+         *        by name stops following it. Those let in are told it whole, those let out that it is gone.
          * @return The thread after; none if it is gone or not private.
          */
         std::optional<model::Thread> setThreadAudience(const model::Thread& before, const QVector<quint64>& roles,
                                                        const QVector<quint64>& members);
 
-        /**
-         * @brief The threads that go when this message goes: a forum post's replies, a media item's comments.
-         * @param messageId The message.
-         * @param channelId The channel it is in.
-         * @return Those threads; none for any other message.
-         */
+        /** @brief The threads that go when this message goes: a forum post's replies, a media item's comments; none otherwise. */
         std::vector<model::Thread> threadsGoingWith(uint64_t messageId, uint64_t channelId);
 
         /** @brief Whether anyone but @p author wrote in these threads; see MessageDatabase::othersWroteIn(). */
@@ -240,10 +187,8 @@ namespace synapsys::controller {
 
         /**
          * @brief Copies a thread into a new post of forum @p forumId: its first message the post, named as the
-         *        thread is, the rest its replies, each by its author at its time, opened and sealed again under
-         *        the forum's key. Files stay in the thread; each copy says how many it left. The thread is locked
-         *        and points at the post.
-         * @param postId Set to the post's id.
+         *        thread is, the rest its replies by their authors at their times, sealed again under the forum's key.
+         *        Files stay in the thread, each copy saying how many it left; the thread is locked and points at the post.
          */
         ThreadMoveResult moveThreadToForum(const model::Thread& thread, uint64_t forumId, const QStringList& tags, uint64_t by,
                                            uint64_t* postId);
@@ -253,18 +198,14 @@ namespace synapsys::controller {
 
         /**
          * @brief Tells whoever sees its channel how a thread now stands.
-         * @param op "created", with its one follower; "updated" (a follow or unfollow) or "renamed"; or "activity"
-         *           for a change of its count, name or last message. Only "created" carries the followers, and
-         *           "updated" to @p actor: the list grows with the thread and every poster is in it, so everyone
-         *           else gets "activity" and the client keeps the list it has.
-         * @param actor Who followed or stopped, for "updated": told the followers as they now stand.
+         * @p op: "created" (one follower), "updated" (a follow or unfollow), "renamed", "changed" or "activity".
+         * A private one goes to those let in; others who see its starter get only a stub, on "created".
+         * Followers go only with "created" and, for "updated", to @p actor; every other op is sent as "activity"
+         * without them (every poster is in the list), and the client keeps the list it has.
          */
         void broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor = 0);
 
-        /**
-         * @brief Tells whoever saw its channel that a thread is gone.
-         * @param gone The thread as it was, when it is gone for good: a private one is told only to those it was for.
-         */
+        /** @brief Tells whoever sees its channel that a thread is gone; a private one (@p gone set) only to those it was for, unless its starter message showed everyone a stub. */
         void broadcastThreadDeleted(uint64_t id, uint64_t channelId, const model::Thread* gone = nullptr);
 
         // --- Forums (model/Forum.h) ---
@@ -276,11 +217,7 @@ namespace synapsys::controller {
             ThreadLimit,       ///< The forum has as many posts as it may.
         };
 
-        /**
-         * @brief Makes a forum post: its message, the thread its replies go in, and what the list knows of it.
-         * @param message Its message, kind "forum", without an id.
-         * @param id Set to its id.
-         */
+        /** @brief Makes a forum post: its message (kind "forum", no id yet), its replies' thread and its list entry. */
         ForumPostResult createForumPost(Message message, const QVector<QString>& attachmentIds, const QStringList& tags,
                                         const QString& threadName, uint64_t* id);
 
@@ -312,8 +249,7 @@ namespace synapsys::controller {
         /**
          * @brief Moves a post's replies, their votes and its followers into another post of its forum, then deletes it.
          *        The replies keep their authors and times, and are encoded again under the other thread's key.
-         * @param hardDelete The server's delete mode, for the post that goes.
-         * @param moved Set to how many replies moved.
+         *        @p hardDelete is the server's delete mode, for the post that goes.
          */
         ForumMergeResult mergeForumPost(const services::MessageDatabase::ForumPostRecord& from,
                                         const services::MessageDatabase::ForumPostRecord& into, bool hardDelete, int* moved);
@@ -338,10 +274,7 @@ namespace synapsys::controller {
             NotOwned           ///< Pages inside it are somebody else's.
         };
 
-        /**
-         * @return What @p userId may do with each of @p pages, a docs channel's: model::docs::rightsFor() with the roles
-         *         they hold and what the channel lets them.
-         */
+        /** @return What @p userId may do with each of @p pages: model::docs::rightsFor() with their roles and the channel's grants. */
         QHash<quint64, model::docs::Rights> docRights(uint64_t channelId, uint64_t userId, const std::vector<model::docs::PageInfo>& pages);
 
         /** @brief Sets a page's own access rows, and tells whoever sees the channel to read its tree again. */
@@ -356,17 +289,14 @@ namespace synapsys::controller {
             SizeLimit,     ///< The page's comments hold model::docs::kMaxCommentBytesPerPage already.
         };
 
-        /**
-         * @brief Keeps a comment on a page of @p channelId, within the page's limits, and tells its readers.
-         * @param comment Its page, its thread (0 for a new one), author, kind and sealed words; given its id here.
-         */
+        /** @brief Keeps a comment on a page of @p channelId, within the page's limits, and tells its readers; @p comment thread 0 starts one, gets its id. */
         CommentResult addDocComment(model::docs::Comment& comment, uint64_t channelId);
 
         /**
          * @brief Resolves a thread, or opens it again, and tells the page's readers.
-         * @param pruneAll True for an editor: the resolved threads kept are the page's newest. Otherwise only the
-         *        thread's own author's older ones go, so nobody's talk is cleared by somebody else's.
-         * @return Done; NotFound for no such thread; ThreadLimit for opening one when the page has as many open as it may.
+         * @p pruneAll (an editor): the resolved threads kept are the page's newest. Otherwise only the thread's own
+         * author's older ones go, so nobody's talk is cleared by somebody else's.
+         * @return NotFound for no such thread; ThreadLimit for opening one when the page has as many open as it may.
          */
         CommentResult resolveDocThread(const model::docs::Comment& thread, bool resolved, uint64_t by, uint64_t channelId,
                                        bool pruneAll);
@@ -377,33 +307,20 @@ namespace synapsys::controller {
         /** @brief Removes a reply, or a thread with its replies, and tells the page's readers. */
         void removeDocComment(const model::docs::Comment& comment, uint64_t channelId);
 
-        /**
-         * @return A docs channel's pages, each with who is editing it; without titles when @p withTitles is false,
-         *         which rights and tree work does not need.
-         */
+        /** @return A docs channel's pages with who is editing each; no titles when @p withTitles is false (rights and tree work). */
         std::vector<model::docs::PageInfo> docPages(uint64_t channelId, bool withTitles = true);
 
         /** @return The page with @p id, with who is editing it, its words too if @p withContent. */
         std::optional<services::MessageDatabase::DocPageRecord> docPage(uint64_t id, bool withContent);
 
-        /**
-         * @brief Makes a page, last under @p parentId, and tells whoever sees the channel.
-         * @param attachmentIds New files it names, its writer's unsent uploads.
-         * @param id Set to the new page's id.
-         */
+        /** @brief Makes a page, last under @p parentId, and tells whoever sees the channel; @p attachmentIds are its writer's unsent uploads. */
         DocsResult createDocPage(uint64_t channelId, uint64_t parentId, const QString& title, const QString& content,
                                  const QVector<QString>& attachmentIds, uint64_t by, uint64_t* id);
 
-        /**
-         * @brief Takes, renews or lets go of the hold on a page, for one connection of one account.
-         * @param lockedBy Set to who holds it, when that is somebody else.
-         */
+        /** @brief Takes, renews or lets go of the hold on a page, for one connection of one account; @p lockedBy set if somebody else holds it. */
         DocsResult lockDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool on, uint64_t* lockedBy);
 
-        /**
-         * @brief Lets go of every page a connection held, at once, before its socket can be reused.
-         * @return Those pages, each as {channel, page}, for announceDocUnlocks().
-         */
+        /** @brief Lets go of every page a connection held, before its socket can be reused. @return {channel, page} pairs for announceDocUnlocks(). */
         std::vector<std::pair<uint64_t, uint64_t>> releaseDocLocks(SocketType socket);
 
         /** @brief Tells whoever sees them that these pages, each {channel, page}, are free. */
@@ -416,23 +333,13 @@ namespace synapsys::controller {
         /** @brief Brings back an old version as a new one, unless somebody else is editing the page. */
         DocsResult restoreDocPage(uint64_t pageId, int version, int baseVersion, uint64_t by, SocketType socket, int* newVersion);
 
-        /**
-         * @brief Moves a page, with what is inside it, to @p index under @p parentId.
-         * @param mayChangeAudience Whether the mover may change who can read the page: a move that leaves the
-         *        rows it follows different is refused with NotOwned without it.
-         */
+        /** @brief Moves a page and what is inside it to @p index under @p parentId; NotOwned if it changes who reads it without @p mayChangeAudience. */
         DocsResult moveDocPage(uint64_t pageId, uint64_t parentId, int index, bool mayChangeAudience);
 
         /**
          * @brief Deletes a page, the pages inside it and their files, and tells whoever sees the channel.
-         * @param removed Set to how many pages went.
-         * @param onlyBy Deletes only if every page that would go was made by this
-         *        account, and is refused with NotOwned otherwise; nothing for no check.
-         * @param others Set to whether any page that went was made by someone
-         *        other than @p actor.
-         * @param actor Who is deleting, for @p others.
-         * @param mayTake Asked for every page that would go; if it says no for any, nothing is
-         *        deleted and NotOwned is the answer. Empty for no check.
+         * NotOwned, nothing deleted, unless every page that would go was made by @p onlyBy (if set), none has a
+         * version another saved, and @p mayTake (if set) says yes to each. @p others: whether any was not @p actor's work.
          */
         DocsResult deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy = std::nullopt,
                                  bool* others = nullptr, uint64_t actor = 0,
@@ -468,10 +375,7 @@ namespace synapsys::controller {
         ListResult createListItem(uint64_t channelId, const model::lists::ItemInfo& item, const QString& content, uint64_t by,
                                   uint64_t* id);
 
-        /**
-         * @brief Changes an item, noting each change in its activity, and tells whoever sees the list.
-         * @param threadName A new name for its comments' thread, if it has one; empty to leave it.
-         */
+        /** @brief Changes an item, noting each change in its activity, and tells whoever sees the list; empty @p threadName keeps its thread's name. */
         ListResult editListItem(uint64_t id, const services::MessageDatabase::ListEdit& edit, const QString& threadName, uint64_t by);
 
         /** @brief Moves an item to @p index in @p column, among what is there without it. */
@@ -491,17 +395,11 @@ namespace synapsys::controller {
 
         /**
          * @brief Thread @p threadId is going: the item it held the comments of keeps on without it.
-         *
-         * Called before the thread is deleted, so nobody asking for the comments
-         * meanwhile is handed a thread that is about to go; the next to ask makes
-         * a new one.
+         * Called before the thread is deleted, so nobody asking meanwhile gets a thread about to go; the next to ask makes one.
          */
         void detachListThread(uint64_t threadId);
 
-        /**
-         * @brief Keeps a list's columns and labels. Items in a column it no longer has go to the end of its first;
-         *        a label it no longer has comes off its items.
-         */
+        /** @brief Keeps a list's columns and labels; items in a dropped column go to the end of the first, a dropped label comes off its items. */
         void saveListSettings(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings, uint64_t by);
 
         /** @brief A sample item of a template being applied: what the board knows of it, and its sealed words. */
@@ -510,10 +408,7 @@ namespace synapsys::controller {
             QString content;
         };
 
-        /**
-         * @brief Applies a template to a list: its columns and labels, as saveListSettings(), then its sample items at
-         *        the ends of their columns. Nothing changes when the items would not fit in the list.
-         */
+        /** @brief Applies a template as saveListSettings(), then its sample items at their columns' ends; nothing changes if they would not fit. */
         ListResult applyListTemplate(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings,
                                      const std::vector<TemplateItem>& items, uint64_t by);
 
@@ -537,21 +432,14 @@ namespace synapsys::controller {
         /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
         void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
 
-        /**
-         * @brief Tells those who see a calendar about an event made or changed in it.
-         *
-         * The channel it happens in only to those who see that channel too:
-         * to the rest of the calendar's readers it is not even an id.
-         */
+        /** @brief Tells a calendar's readers of an event made or changed; its channel only to those who see that channel too, to the rest not even an id. */
         void broadcastEvent(const model::events::EventInfo& info);
 
         // --- Scheduling (model/Scheduling.h) ---
 
         /**
          * @brief Makes a new poll its channel's current one, under a new id, if what it replaces is what was expected.
-         * @param poll The poll, its id unset.
-         * @param mayReplace Whether the current poll, if there is one, may be replaced: asked with it in hand.
-         * @param replaced Set to the poll it replaced; nothing for none.
+         * @p mayReplace is asked with the current poll in hand; @p replaced gets the poll it replaced.
          * @return Its id; 0 when the current poll may not be replaced.
          */
         uint64_t startPoll(model::scheduling::PollInfo poll, const std::function<bool(const model::scheduling::PollInfo&)>& mayReplace,
@@ -563,16 +451,12 @@ namespace synapsys::controller {
         /** @brief Tells those who may answer in a scheduling channel and are not in @p answered that its poll waits for them (MAGIC_SCHED_REMINDED). */
         void remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered);
 
-        // --- Media (model/Media.h) ---
-
         // --- Cards: polls and forms ---
 
         /**
          * @brief Makes a card and sends its message to whoever sees the channel.
-         * @param message Of the card's kind, its author, channel and sealed words set.
-         * @param spec Its shape, already checked.
-         * @param closesAt When it closes; invalid for never.
-         * @return The message's id.
+         * @p message has the card's kind, author, channel and sealed words set; @p spec is already checked;
+         * an invalid @p closesAt never closes. @return The message's id.
          */
         uint64_t createCard(Message message, const QJsonObject& spec, const QDateTime& closesAt);
 
@@ -587,22 +471,14 @@ namespace synapsys::controller {
         /** @brief Sends the channel tree again to every session of one account, after what it may do changed. */
         void sendChannelStructureToUser(uint64_t userId);
 
-        /**
-         * @brief Writes the notice that a message was pinned into its channel, and sends it to everyone there.
-         * @param channelId The channel.
-         * @param pinner Who pinned it.
-         * @param pinnerName Their name, as the notice shows it live.
-         * @param messageId The message pinned.
-         */
+        /** @brief Writes the notice that @p pinner pinned a message into its channel and sends it there; @p pinnerName as the live notice shows it. */
         void postPinNotice(const QString& channelId, uint64_t pinner, const QString& pinnerName, const QString& messageId);
 
         /**
          * @brief Deletes a message, or marks it deleted, and with it the files it named.
-         * @param messageId The message to remove.
-         * @param authorUserId Who is removing it, for the audit trail.
-         * @param hardDelete true to remove the record, false to only flag it.
-         * @param knownChannel The channel it stands in, when the caller has just read it; looked up when empty.
-         * @return false if the message does not exist or the write failed.
+         * @p authorUserId must be the message's author: the store deletes only a message of theirs not deleted already.
+         * A soft delete (@p hardDelete false) keeps a tombstone: no words, pin, reactions, files or card. An empty
+         * @p knownChannel is looked up. @return false if no such message of that author, or the write failed.
          */
         bool deleteMessage(const QString& messageId,
                            uint64_t authorUserId,
@@ -611,50 +487,27 @@ namespace synapsys::controller {
 
         /**
          * @brief Deals with the messages and files of a deleted account.
-         *
-         * See MessageDatabase::purgeAuthor and AttachmentDatabase::purgeOwner
-         * for what goes and what stays under each option.
-         *
-         * @param userId The deleted account.
-         * @param removeMessages Whether its channel messages go.
-         * @param removeMetadata Whether nothing may be left that names it.
-         * @param hardDelete The server's delete mode.
+         * What goes under each option: MessageDatabase::purgeAuthor, AttachmentDatabase::purgeOwner.
          * @return The channels that lost messages, whose readers must reload.
          */
         QSet<QString> purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete);
 
-        /**
-         * @brief Tells every client a message was edited.
-         * @param payload Body to send, naming the message and its new text.
-         */
+        /** @brief Tells whoever sees the message's channel that it was edited; @p payload names it, its channel and new text. */
         void broadcastMessageEdit(const QJsonObject& payload);
 
-        /**
-         * @brief Tells every client a message was deleted.
-         * @param payload Body to send, naming the message.
-         */
+        /** @brief Tells whoever sees the channel that a message was deleted, and a thread its new count; @p payload names both. */
         void broadcastMessageDelete(const QJsonObject& payload);
 
         /**
          * @brief Relays a typing indicator to the sessions showing the channel.
-         *
-         * Only those whose last MAGIC_VIEWING named it, and of those only the
-         * ones that may see it: nobody shows typing anywhere else.
-         *
-         * @param payload Body to send, naming the channel and the typist.
+         * Only those whose last MAGIC_VIEWING named it and that may see it: nobody shows typing anywhere else.
          */
         void broadcastTypingStatus(const QJsonObject& payload);
 
-        /**
-         * @brief Tells every client a batch of messages was deleted.
-         * @param payload Body to send, naming the channel.
-         */
+        /** @brief Tells whoever sees the channel that a batch of its messages was deleted. */
         void broadcastBulkDelete(const QJsonObject& payload);
 
-        /**
-         * @brief Tells every client a batch of messages moved channel.
-         * @param payload Body to send, naming the target channel.
-         */
+        /** @brief Tells whoever sees either end that messages moved; each is told only the ends they see, so a hidden channel is never named. */
         void broadcastBulkMove(const QJsonObject& payload);
 
         /** @brief Sends one client the channel tree as they see it. */
@@ -680,11 +533,7 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees a list how one of its items stands now. */
         void broadcastListItem(uint64_t itemId);
 
-        /**
-         * @brief Tells whoever sees a docs channel what changed in it.
-         * @param pages The channel's pages as they were when the change is about pages that are gone by now; empty
-         *        to read them.
-         */
+        /** @brief Tells whoever sees a docs channel what changed; @p pages: its pages as they were, for pages gone by now; empty to read them. */
         void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload,
                            const std::vector<model::docs::PageInfo>& pages = {});
 
@@ -708,16 +557,12 @@ namespace synapsys::controller {
         /** @return Who holds @p pageId now; 0 for nobody. */
         uint64_t docLockHolder(uint64_t pageId) const;
 
-        /**
-         * @return Whether this connection of this account holds @p pageId; a hold that ran out
-         *         still counts while nobody else took it. @p renew starts it over if so.
-         */
+        /** @return Whether this connection of this account holds @p pageId (a lapsed hold counts while nobody took it); @p renew starts it over. */
         bool holdsDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool renew);
 
-        /** @brief Reference to the global server state. */
         ServerState& context;
 
-        /** @brief Owns the Mongo connection pool. Was a file-scope global, which ran a throwing constructor before main(). */
+        /** @brief Owns the Mongo connection pool; a member, not a global, so its throwing constructor never runs before main(). */
         services::MessageDatabase msgDb;
 
         /** @brief Attachment blobs. After msgDb, which owns the driver instance it relies on. */
@@ -751,37 +596,26 @@ namespace synapsys::controller {
 
         /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
         mutable std::mutex docLocksMutex_;
-        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last; one for each channel. */
+        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last; one per channel. */
         utils::KeyedMutex docsMutex_;
         /** @brief Whether each docs channel has pages with rows of their own; filled as asked, dropped when rows are set. */
         QHash<uint64_t, bool> docsNarrowed_;
         std::mutex docsNarrowedMutex_;
         /** @brief Counts every drop, so a read that began before one does not store what it found. */
         uint64_t docsNarrowedGeneration_ = 0;
-        /** @brief Held around merging one forum post into another, one for each forum, so two merges there never cross. */
+        /** @brief Held around merging one forum post into another, one per forum, so two merges there never cross. */
         utils::KeyedMutex forumMerges_;
         /** @brief Held around counting a page's comments and adding one, so no two go past a limit together. */
         std::mutex docCommentsMutex_;
 
-        /**
-         * @brief Sends a payload to the logged-in clients a predicate picks.
-         * @param payload Body to send.
-         * @param magic Protocol identifier.
-         * @param wanted Decides by user id; null sends to everyone.
-         */
+        /** @brief Sends a payload to the logged-in clients @p wanted picks by user id; null sends to everyone. */
         void broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted);
 
-        /**
-         * @brief As broadcastWhere(), deciding every recipient in one step.
-         * @param decide Given every recipient's account, says which are to have it.
-         */
+        /** @brief As broadcastWhere(), @p decide picking the recipients in one step from every recipient's account. */
         void broadcastToSome(const QJsonObject& payload, quint32 magic,
                              const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide);
 
-        /**
-         * @brief As broadcastToSome(), each recipient with a body of its own.
-         * @param decide Given every recipient's account, gives the sealed-to-be JSON of each that is to have one.
-         */
+        /** @brief As broadcastToSome(), each recipient with a body of its own: @p decide gives the JSON to seal for each. */
         void broadcastToEach(quint32 magic, const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide);
 
         /** @brief Where channels made or moved earlier in a batch are, before the cache knows: channel to category. */
@@ -792,31 +626,20 @@ namespace synapsys::controller {
 
         /**
          * @brief Applies one overwrite operation.
-         * @param op Operation JSON object: id or client_id, kind, roleId or userId, allow, deny.
-         * @param mappings Temporary-to-real ID mapping.
-         * @param placed Where channels made or moved earlier in the batch are.
-         * @param clear true to remove the overwrite rather than set it.
-         * @param error Output error message if the operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @return false on failure.
+         * @p op: id or client_id, kind, roleId or userId, allow, deny. @p placed: channels made or moved earlier in
+         * the batch. @p clear removes the overwrite. @p done gets an audit entry once it has taken effect.
          */
         bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed, bool clear,
                                QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Syncs a channel with its category, or gives it a copy of the category's set to hold as its own.
-         * @param op Operation JSON object: id or client_id of a channel.
-         * @param mappings Temporary-to-real ID mapping.
-         * @param placed Where channels made or moved earlier in the batch are.
-         * @param sync true to sync, false to detach.
-         * @param error Output error message if the operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @return false on failure.
+         * @p op names the channel by id or client_id; @p sync false detaches. @p done gets an audit entry once it has taken effect.
          */
         bool applySyncOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed, bool sync,
                          QString& error, std::vector<model::AuditEntry>& done);
 
-        /** @brief Converts a string operation type into a ChannelOpType enum. @return Corresponding ChannelOpType value. */
+        /** @brief Converts a string operation type into a ChannelOpType enum. */
         static ChannelOpType toChannelOpType(const QString& typeStr) {
             static const QHash<QString, ChannelOpType> mapping = {
                 { "create_category",        ChannelOpType::CreateCategory   },
@@ -837,75 +660,29 @@ namespace synapsys::controller {
 
         /**
          * @brief Sends a JSON payload to every logged-in client.
-         *
-         * Logged in, not merely connected: a connection is registered at the
-         * handshake, and a peer that never authenticates must not receive
-         * channel traffic or keys.
-         *
-         * @param payload JSON payload to broadcast.
-         * @param magic Protocol message identifier.
+         * Logged in, not merely connected: a connection registers at the handshake, and a peer that never
+         * authenticates must not receive channel traffic or keys.
          */
         void broadcastPayload(const QJsonObject& payload, quint32 magic);
 
-        /**
-         * @brief Handles creation of a category.
-         * @param op Operation JSON object.
-         * @param mappings Temporary-toreal ID mapping.
-         * @param error Output error message if operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @retval true Success.
-         * @retval false Failure.
-         */
+        /** @brief Handles creation of a category; @p done gets an audit entry once it has taken effect. */
         bool applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
-        /**
-         * @brief Handles creation of a channel.
-         * @param op Operation JSON object.
-         * @param mappings Temporary-to-real ID mapping.
-         * @param error Output error message if operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @retval true Success.
-         * @retval false Failure.
-         */
+        /** @brief Handles creation of a channel; @p done gets an audit entry once it has taken effect. */
         bool applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, BatchPlaces& placed, QString& error,
                                 std::vector<model::AuditEntry>& done);
 
-        /**
-         * @brief Handles updating a channel or category.
-         * @param op Operation JSON object.
-         * @param mappings Temporary-to-real ID mapping.
-         * @param error Output error message if operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @retval true Success.
-         * @retval false Failure.
-         */
+        /** @brief Handles updating a channel or category; @p done gets an audit entry once it has taken effect. */
         bool applyUpdateItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
-        /**
-         * @brief Handles deletion of a channel or category.
-         * @param op Operation JSON object.
-         * @param mappings Temporary-to-real ID mapping.
-         * @param error Output error message if operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @retval true Success.
-         * @retval false Failure.
-         */
+        /** @brief Handles deletion of a channel or category; @p done gets an audit entry once it has taken effect. */
         bool applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Puts categories and channels in the order a layout gives, moving channels between categories.
-         *
-         * Who may move what is decided before the batch runs; this checks the
-         * shape and that every id is real. See MessageDatabase::applyLayout().
-         * A channel moved to another category keeps what applied to it, as a
-         * set of its own, unless the operation's sync list names it: then it
-         * follows the category it went to.
-         *
-         * @param op Operation JSON object: layout, an array of {category, channels}, and sync, the channels to sync.
-         * @param mappings Temporary-to-real ID mapping, for items made earlier in the batch.
-         * @param placed Where channels are moved to is noted here.
-         * @param error Output error message if the operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
+         * Who may move what is decided before the batch runs; this checks the shape ({layout: [{category, channels}],
+         * sync}) and that every id is real. A moved channel keeps what applied to it as a set of its own, unless sync
+         * names it: then it follows its new category. @p placed notes the moves, @p done the audit entry.
          * @return false on failure, with nothing moved.
          */
         bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, BatchPlaces& placed, QString& error,

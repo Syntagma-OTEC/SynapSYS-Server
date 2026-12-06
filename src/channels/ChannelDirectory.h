@@ -42,7 +42,7 @@ namespace synapsys::controller {
         /** @brief Stops the tree thread after the round it is sending; asks after this are dropped. Safe to call twice. */
         void stopTreePushes();
 
-        /** @brief The role service, once it exists (must outlive this); channels waiting for their category's overwrites get them here. */
+        /** @brief The role service once it exists (must outlive this); channels waiting for their category's overwrites get them here. */
         void setRoles(services::RoleService& roles);
 
         /** @brief Reloads the channels from the database; the tree is read again when next wanted. */
@@ -70,11 +70,9 @@ namespace synapsys::controller {
             const uint64_t parent = parentOf(channelId);
             return parent != 0 ? parent : channelId;
         }
-        /** @return Whether a channel with this id exists. */
         bool channelExists(uint64_t channelId);
         /** @return channelExists(), or a channel or thread document there whose seal fails: not served, but not gone. */
         bool channelDocumentExists(uint64_t channelId);
-        /** @return Every channel there is. */
         std::vector<uint64_t> allChannels();
         /** @return Every channel that is not a thread: the places access is decided for. */
         std::vector<uint64_t> topLevelChannels();
@@ -93,7 +91,6 @@ namespace synapsys::controller {
         bool letsIn(uint64_t userId, const model::Thread& thread);
         /** @return Whether @p userId is in a private thread's @p audience of channel @p parent, or manages private threads there. */
         bool admits(uint64_t userId, const services::MessageDatabase::ThreadAudience& audience, uint64_t parent, uint64_t category);
-        /** @return Whether @p channelId is a private thread. */
         bool isPrivateThread(uint64_t channelId);
         /** @return Whether @p userId sees @p channelId and may write in it: View Channel and Send Messages there. */
         bool canSendIn(uint64_t userId, uint64_t channelId);
@@ -118,13 +115,12 @@ namespace synapsys::controller {
         quint64 gatedByRules(uint64_t userId, quint64 permissions);
         /** @brief Saves a new version; see MessageDatabase::saveRules(). */
         services::MessageDatabase::RulesRecord saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree);
-        /** @brief Notes that @p userId agreed to @p version. */
         void agreeToRules(uint64_t userId, int version);
         /** @return The version @p userId last agreed to; 0 for none. */
         int agreedVersion(uint64_t userId);
         /** @return How many have agreed to the version that last asked. */
         int agreedCount();
-        /** @brief Forgets an account's agreement: the account is gone. */
+        /** @brief Forgets the agreement of an account that is gone. */
         void forgetRuleAgreement(uint64_t userId);
         /** @return Whether the rules went with one of @p removed, their channel; they and every agreement are forgotten if so. */
         bool dropRulesIn(const std::vector<uint64_t>& removed);
@@ -192,7 +188,6 @@ namespace synapsys::controller {
         };
         QHash<uint64_t, ViewerAnswer> viewerAnswers_;
         std::mutex viewerAnswersMutex_;
-        /** @brief The JSON for an answer: {all: true}, {viewers: [...]} or {hidden: [...]}. */
         static QJsonObject viewersJson(const ViewerAnswer& answer);
 
         /** @brief A membersWho() answer and the generations it was worked out at. */
@@ -222,7 +217,7 @@ namespace synapsys::controller {
         QHash<uint64_t, uint64_t> holderChangedAt_;
         /** @brief The latest changes, as (holdersAt_, account), oldest first; at most kHolderLog. */
         std::deque<std::pair<uint64_t, uint64_t>> holderLog_;
-        /** @brief Changes remembered for patching viewer answers; an answer older than these starts over. */
+        /** @brief Changes kept for patching viewer answers; an answer older than these starts over. */
         static constexpr std::size_t kHolderLog = 4096;
 
         /** @brief The whole tree as last read, while treeKnown_; treeGeneration_ moves on with every change, so a racing read is not kept. */
