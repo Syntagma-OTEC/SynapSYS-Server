@@ -3,25 +3,9 @@
  * @brief Moving a hub to another host: limits, the item kinds, the former-hosts chain, and the
  *        pages of a move's copy, each read as strictly as a fresh write.
  *
- * A move runs between the hub's host (the old host) and one linked server
- * (the target). The old host announces it (hub/moveask), the target's operator
- * accepts (hub/moveanswer), the old host then answers every write MOVING and
- * the target pulls the hub section by section over the live lane
- * (moveExport, pages of at most kMaxLiveAnswerBytes) and its files with the
- * protocol 66 file op in move mode. Every page is checked here before a byte
- * of it is kept: ids, lengths, signatures' and keys' sizes, the counts the
- * old host froze at acceptance. When everything is in, the target asks for
- * the switch (hub/moveready); the old host signs hubMovedMessage() with its
- * identity key and queues hub/moved to the target and every taking-part
- * server, which check that signature with the old host's PEERS key.
- *
- * Former hosts: posts and cards keep the host key they were signed for. The
- * hub carries its former hosts as a chain, oldest first, each link signed by
- * that host over hubMovedMessage(its key, hub, the next host's key, time);
- * the last link names the current host. chainValid() is the check a client
- * makes too.
- *
- * Header-only: nothing here touches a store or a link (tests/tst_plexushubmove.cpp).
+ * Every page is checked before a byte is kept, against the counts the old host froze at acceptance. hub/moved is signed
+ * with the old host's identity key (hubMovedMessage()) and checked with its PEERS key. Posts and cards keep the host key
+ * they were signed for, so a hub carries its former hosts as a chain; chainValid() is the check a client makes too.
  */
 
 #pragma once
@@ -39,16 +23,16 @@
 
 namespace synapsys::services::plexushub::move {
 
-    // --- Limits -----------------------------------------------------------------------------------------------
+    // --- Limits ----------------------------------------------------------------------------------------------------
 
-    /** @brief No page and no chunk for this long while copying: the move fails (stalled) and the hub opens again (M4). */
+    /** @brief No page and no chunk for this long while copying: the move fails (stalled) and the hub opens again. */
     inline constexpr qint64 kStallMs = 15LL * 60 * 1000;
 
-    /** @brief How long the old host (and every server that heard of the move) keeps a moved hub's pointer (M5). */
+    /** @brief How long the old host (and every server that heard of the move) keeps a moved hub's pointer. */
     inline constexpr qint64 kPointerLifeMs = 30LL * 24 * 3600 * 1000;
 
     /** @brief Former hosts a chain may name: a hub moved more often than this cannot move again. */
-    inline constexpr int kMaxChain = 16;   // As the client believes (17G6D As built (client)).
+    inline constexpr int kMaxChain = 16;   // As the client believes.
 
     /** @brief Items one export page carries at most (its bytes are capped at kMaxLiveAnswerBytes too). */
     inline constexpr int kPageItems = 400;
@@ -70,7 +54,7 @@ namespace synapsys::services::plexushub::move {
     inline constexpr qint64 kMaxFiles = 10000000;
     inline constexpr qint64 kMaxChunks = 1LL << 40;
 
-    // --- Item kinds (between servers, on a link with hub/v1); lower case, as plexus::validKind() wants ----------
+    // --- Item kinds (between servers, on a link with hub/v1); lower case, as plexus::validKind() wants -------------
 
     namespace kind {
         inline const QString Ask    = QStringLiteral("hub/moveask");      ///< Old host -> target: the move, with its estimate.
@@ -95,10 +79,7 @@ namespace synapsys::services::plexushub::move {
 
     // --- The copy's sections ---------------------------------------------------------------------------------------
 
-    /**
-     * @return The sections of the copy, in the order the target asks for them. pins travel inside the posts (a pin is a
-     *         post's state) and are counted from them; reactions and pictures have sections of their own.
-     */
+    /** @return The copy's sections in the order the target asks; pins travel inside the posts (a post's state) and are counted from them. */
     inline const QStringList& sections() {
         static const QStringList all{ QStringLiteral("meta"), QStringLiteral("channels"), QStringLiteral("servers"), QStringLiteral("cards"),
                                       QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("bans"), QStringLiteral("posts"),
@@ -165,10 +146,7 @@ namespace synapsys::services::plexushub::move {
         }
     };
 
-    /**
-     * @brief How far the frozen counts may lie beyond the estimate the target's operator accepted: twice each, plus a
-     *        fixed slack, plus what the hub may have gained per hour between the ask and the acceptance (at most two days of it).
-     */
+    /** @brief How far frozen counts may pass the accepted estimate: twice each, plus slack, plus hourly growth from ask to acceptance (two days at most). */
     inline constexpr qint64 kEstimateSlack = 1000;
     inline constexpr qint64 kGrowthItemsPerHour = 20000;     ///< Posts, replies, reactions.
     inline constexpr qint64 kGrowthMembersPerHour = 2000;    ///< Cards, members, pictures.
@@ -183,7 +161,7 @@ namespace synapsys::services::plexushub::move {
             && holds(frozen.members, estimate.members, kGrowthMembersPerHour) && holds(frozen.avatars, estimate.avatars, kGrowthMembersPerHour);
     }
 
-    // --- The former hosts' chain ----------------------------------------------------------------------------------
+    // --- The former hosts' chain -----------------------------------------------------------------------------------
 
     /** @return The bytes a host signs when its hub moves on (the header's hubMovedMessage()). */
     inline QByteArray movedMessage(const QByteArray& oldKey, const QString& hub, const QByteArray& newKey, qint64 time) {
@@ -219,7 +197,6 @@ namespace synapsys::services::plexushub::move {
         }
     };
 
-    /** @return A chain as JSON (hosts:[...]). */
     inline QJsonArray chainJson(const std::vector<HostLink>& chain) {
         QJsonArray out;
         for (const HostLink& h : chain) out.append(h.json());
@@ -239,11 +216,7 @@ namespace synapsys::services::plexushub::move {
         return out;
     }
 
-    /**
-     * @brief Whether @p chain leads, link by link, to the host with @p currentKey: each link's fp is its key's, each names
-     *        the next link's host (the last: the current host), each signature verifies, and no time goes back.
-     *        An empty chain is valid (the hub never moved).
-     */
+    /** @brief Whether @p chain leads to the host with @p currentKey: each fp its key's, each naming the next host, each signed, no time back; empty is valid. */
     inline bool chainValid(const std::vector<HostLink>& chain, const QString& hub, const QByteArray& currentKey) {
         if (static_cast<int>(chain.size()) > kMaxChain || currentKey.size() != crypto_sign_PUBLICKEYBYTES) return false;
         qint64 last = 0;
@@ -364,10 +337,8 @@ namespace synapsys::services::plexushub::move {
 
     /**
      * @brief hub/moved {hub, newFp, newKey, time, sig, hosts, servers}: old host -> target and every taking-part server.
-     *
-     * sig: the old host's signature over movedMessage(old key, hub, newKey, time). hosts: the whole chain after this
-     * move, oldest first; its last link is this one ({fp: old host, key, next: newFp, time, sig}). servers: the servers
-     * that stay in the hub (the unlinked ones were removed with hub/removed reason moved).
+     * sig: the old host's over movedMessage(old key, hub, newKey, time); hosts: the whole chain after this move, oldest first,
+     * ending in this very link; servers: those that stay (the unlinked ones got hub/removed reason moved).
      */
     struct MovedItem {
         QString hub;
@@ -430,7 +401,7 @@ namespace synapsys::services::plexushub::move {
         }
     };
 
-    // --- The copy's items ----------------------------------------------------------------------------------------
+    // --- The copy's items ------------------------------------------------------------------------------------------
 
     /** @return A host fingerprint field: absent = @p fallback (the exporting host), else 64 hex; nothing for anything else. */
     inline std::optional<QString> hostIn(const QJsonObject& o, const QString& fallback) {
@@ -441,7 +412,6 @@ namespace synapsys::services::plexushub::move {
         return fp;
     }
 
-    /** @return Bytes of exactly @p size from base64, or nothing. */
     inline std::optional<QByteArray> exactIn(const QJsonValue& v, int size) { return plexus::exactBase64(v, size); }
 
     /** @brief meta: the hub record, its former hosts before this move, and the counts the old host froze. */
@@ -507,7 +477,7 @@ namespace synapsys::services::plexushub::move {
         return r;
     }
 
-    /** @brief cards: a card as kept (Card::json, host? included). @param exporter The exporting host: an absent host is it. */
+    /** @brief cards: a card as kept (Card::json, host? included); @p exporter: an absent host is it. */
     inline std::optional<Card> cardIn(const QJsonValue& v, const QString& exporter) {
         auto c = Card::parse(v);
         if (!c) return std::nullopt;
@@ -656,7 +626,7 @@ namespace synapsys::services::plexushub::move {
     /**
      * @brief A post as a fresh write is held to: ids, the author, the words (1..kMaxTextChars), each signature 64 bytes and
      *        each key 32, files as an act names them; a deleted or removed one keeps none of its words.
-     * @param exporter The exporting host: a signature without host was made for it.
+     * @p exporter: a signature without host was made for it.
      */
     inline std::optional<Post> postIn(const QJsonValue& v, const QString& hub, const QString& exporter) {
         if (!v.isObject()) return std::nullopt;
@@ -854,7 +824,7 @@ namespace synapsys::services::plexushub::move {
                                 {"userId", QString::number(userId)}, {"post", post}, {"ch", channel} };
         }
 
-        /** @param maxBytes The largest file the target takes for a move (none larger than the hub's whole cap). */
+        /** @brief @p maxBytes: the largest file the target takes for a move (never past the hub's whole cap). */
         static std::optional<FileItem> parse(const QJsonValue& v, qint64 maxBytes) {
             if (!v.isObject()) return std::nullopt;
             const QJsonObject o = v.toObject();

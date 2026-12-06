@@ -2,15 +2,7 @@
  * @file PlexusRules.h
  * @brief The rules of Plexus links that need no database and no socket.
  *
- * A Plexus link joins this server to another one its operator named: both
- * operators add each other by a name of their own (the alias), an address and
- * the other server's identity fingerprint, and the link comes up only once
- * both did. What a link carries is opaque queued items; see PlexusLinks.h.
- *
- * Here: what an alias, a fingerprint and an item kind may be, when the next
- * dial is due, which link version and features two servers agree on, which of
- * two connections to one peer stays, whether a received item is taken, and
- * the budgets an inbound link is held to. Kept apart so each is unit tested.
+ * A link comes up only once both operators added each other by alias, address and identity fingerprint.
  */
 
 #pragma once
@@ -43,7 +35,7 @@ namespace synapsys::services::plexus {
     /** @brief The most PLEXUS_QUEUE_MAX_ITEMS is taken to mean. */
     inline constexpr int kQueueMaxItemsCeiling = 1000000;
 
-    /** @brief Bytes of item bodies one link's queue may hold, in MB, when PLEXUS_QUEUE_MAX_MB does not say. */
+    /** @brief MB of item bodies one link's queue may hold when PLEXUS_QUEUE_MAX_MB does not say. */
     inline constexpr int kDefaultQueueMaxMb = 256;
 
     /** @brief The most PLEXUS_QUEUE_MAX_MB is taken to mean. */
@@ -76,12 +68,7 @@ namespace synapsys::services::plexus {
     /** @brief The most PLEXUS_LINK_MB_PER_MIN is taken to mean. */
     inline constexpr int kLinkMbPerMinCeiling = 4096;
 
-    /**
-     * @brief The largest item body, in bytes.
-     *
-     * An item travels as base64 in one frame, and a frame holds at most the
-     * 4 MiB every request is held to; this leaves room for the rest of it.
-     */
+    /** @brief The largest item body in bytes: it travels as base64 in one frame, which every request's 4 MiB cap bounds. */
     inline constexpr int kMaxItemBodyBytes = 2816 * 1024;
 
     /** @brief The longest alias. */
@@ -97,43 +84,33 @@ namespace synapsys::services::plexus {
     /** @brief The first feature: the link itself. */
     inline const QString kFeatureLink = QStringLiteral("link/v1");
 
-    /** @brief Cross-server DMs: the item kinds of services/PlexusDmRules.h. */
+    /** @brief Cross-server DMs: the item kinds of PlexusDmRules.h. */
     inline const QString kFeatureDm = QStringLiteral("dm/v1");
 
-    /** @brief Files, profiles, blocks and forgetting across links: the item kinds of services/PlexusPeopleRules.h. */
+    /** @brief Files, profiles, blocks and forgetting across links: the item kinds of PlexusPeopleRules.h. */
     inline const QString kFeatureDm2 = QStringLiteral("dm/v2");
 
-    /** @brief DM calls across links: the live lane and the item kind of services/PlexusCallRules.h. */
+    /** @brief DM calls across links: the live lane and the item kind of PlexusCallRules.h. */
     inline const QString kFeatureCall = QStringLiteral("call/v1");
 
-    /** @brief Plexus Hubs: the item kinds and live ops of services/PlexusHubRules.h. */
+    /** @brief Plexus Hubs: the item kinds and live ops of PlexusHubRules.h. */
     inline const QString kFeatureHub = QStringLiteral("hub/v1");
 
-    /**
-     * @brief Friends: the link's people understand friend requests. Nothing new crosses: a friend request and its
-     *        answer are sealed DM message kinds on dm/v1; a client offers Add friend only for servers that announce this.
-     */
+    /** @brief Friends: requests and answers are sealed DM kinds on dm/v1; a client offers Add friend only to servers announcing this. */
     inline const QString kFeatureFriend = QStringLiteral("friend/v1");
 
-    /** @brief Profiles carry banner, bio and custom status too (for people who share them; PlexusPeopleRules.h), as version 2 hub cards do. */
+    /** @brief Profiles carry banner, bio and custom status too, for people who share them, as version 2 hub cards do. */
     inline const QString kFeatureProfile = QStringLiteral("profile/v1");
 
     /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's. */
     inline constexpr int kHubLiveFramesPerSecond = 100;
     inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
 
-    /**
-     * @brief Frames a second and bytes a minute of hub files on the live lane, each way: the hub frames whose op is
-     *        file or fileAnswer, counted apart from the rest of the hub lane, so a file never starves history and events.
-     */
+    /** @brief The same for hub file frames (op file or fileAnswer), counted apart so a file never starves history and events. */
     inline constexpr int kHubFileFramesPerSecond = 50;
     inline constexpr qint64 kHubFileBytesPerMinute = 64 * 1024 * 1024;
 
-    /**
-     * @brief Whether a live frame's body is one of hub files (op file or fileAnswer) or of a hub's move (moveExport,
-     *        moveExportAnswer, whose pages and files share the files' budget, apart from the rest of the hub lane), told by a
-     *        cheap scan before it is parsed.
-     */
+    /** @brief Whether a live frame is a hub file or move frame (moves share the files' budget), by a cheap scan before parsing. */
     inline bool hubFileFrame(const QByteArray& body) {
         return body.contains("\"op\":\"file\"") || body.contains("\"op\":\"fileAnswer\"") || body.contains("\"op\":\"moveExport\"")
             || body.contains("\"op\":\"moveExportAnswer\"");
@@ -145,10 +122,7 @@ namespace synapsys::services::plexus {
             || op == QLatin1String("moveExportAnswer");
     }
 
-    /**
-     * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
-     *         calls; hub/v1, friend/v1 and profile/v1 always.
-     */
+    /** @return Every feature this server announces in its hello, in order; call/v1 only with a way to take part in calls. */
     inline QStringList ownFeatures(bool calls = false) {
         QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
         if (calls) out << kFeatureCall;
@@ -189,10 +163,7 @@ namespace synapsys::services::plexus {
     inline constexpr int kNonceBytes = 32;
     inline constexpr int kEpochBytes = 16;
 
-    /**
-     * @brief Whether @p alias is one: 1 to 32 of a-z, 0-9 and '-', a letter first.
-     * @param alias Already trimmed and lowered by the caller.
-     */
+    /** @brief Whether @p alias is one: 1 to 32 of a-z, 0-9 and '-', a letter first. @p alias: already trimmed and lowered. */
     inline bool validAlias(const QString& alias) {
         if (alias.isEmpty() || alias.size() > kMaxAliasLength) return false;
         if (alias.at(0) < QLatin1Char('a') || alias.at(0) > QLatin1Char('z')) return false;
@@ -208,11 +179,7 @@ namespace synapsys::services::plexus {
     /** @return @p text trimmed and in lower case, the form an alias is checked and kept in. */
     inline QString normalizedAlias(const QString& text) { return text.trimmed().toLower(); }
 
-    /**
-     * @brief Reads a fingerprint as a person copied it: any case, with spaces or colons or neither.
-     * @param text What was typed; at most a few hundred characters are looked at.
-     * @return The 32 raw bytes, or nothing unless it is exactly 64 hex digits.
-     */
+    /** @brief Reads a fingerprint as typed (any case, spaces or colons): 32 raw bytes, or nothing unless exactly 64 hex digits. */
     inline std::optional<QByteArray> parseFingerprint(const QString& text) {
         if (text.size() > 200) return std::nullopt;
 
@@ -275,14 +242,8 @@ namespace synapsys::services::plexus {
     /**
      * @brief How long to wait before the next dial after @p failures failed ones in a row.
      *
-     * 5 s after the first, doubling to 5 min, each spread by ±20 % so servers
-     * that lost each other at once do not all dial again at once.
-     *
-     * @param failures Failed dials since the last success; at least 1.
-     * @param unit A random number in [0, 1), which picks the point in the spread.
-     * @param baseMs The first wait, kBackoffBaseMs but for tests.
-     * @param capMs The longest, kBackoffCapMs but for tests.
-     * @return Milliseconds.
+     * 5 s doubling to 5 min, each spread by ±20 % so servers that lost each other at once do not all dial again at once.
+     * @p unit: a random number in [0, 1) picking the point in the spread. @p baseMs and @p capMs differ only in tests.
      */
     inline qint64 backoffMs(int failures, double unit, qint64 baseMs = kBackoffBaseMs, qint64 capMs = kBackoffCapMs) {
         qint64 wait = baseMs;
@@ -293,10 +254,7 @@ namespace synapsys::services::plexus {
         return static_cast<qint64>(static_cast<double>(wait) * spread);
     }
 
-    /**
-     * @brief The link version two servers agree on: the highest both speak.
-     * @return It, or nothing when the ranges do not meet (or one is not a range).
-     */
+    /** @brief The link version two servers agree on: the highest both speak, or nothing when the ranges do not meet. */
     inline std::optional<int> agreeVersion(int ownMin, int ownMax, int peerMin, int peerMax) {
         if (peerMin < 1 || peerMin > peerMax || ownMin > ownMax) return std::nullopt;
 
@@ -315,14 +273,7 @@ namespace synapsys::services::plexus {
         return out;
     }
 
-    /**
-     * @brief Which of two connections to one peer stays, when both are up.
-     *
-     * The one dialed by the server whose fingerprint is lower, bytewise over
-     * the raw 32 bytes: both sides work it out alike and close the other.
-     *
-     * @return true when the one this server dialed stays.
-     */
+    /** @brief Whether this server's dial stays when two connections to one peer are up: the lower raw fingerprint's, so both sides agree. */
     inline bool keepDialedByMe(const QByteArray& ownFingerprint, const QByteArray& peerFingerprint) {
         const int n = std::min(ownFingerprint.size(), peerFingerprint.size());
         const int c = std::memcmp(ownFingerprint.constData(), peerFingerprint.constData(), static_cast<size_t>(n));
@@ -339,9 +290,8 @@ namespace synapsys::services::plexus {
     /**
      * @brief Whether the item numbered @p seq is taken, after @p last was.
      *
-     * Items are taken in order, each once. @p jump is the sender saying the
-     * items before this one are gone from its queue (expired, or the first
-     * item it sends on a connection): a later number is then taken too.
+     * Items are taken in order, each once. @p jump: the sender says the items before this one are gone from its queue
+     * (expired, or its first on a connection), so a later number is taken too.
      */
     inline Receive decideReceive(quint64 last, quint64 seq, bool jump) {
         if (seq == 0) return Receive::Gap;
@@ -350,12 +300,7 @@ namespace synapsys::services::plexus {
         return Receive::Gap;
     }
 
-    /**
-     * @brief Whether a queue holding @p count items of @p bytes has room for one more of @p adding bytes.
-     *
-     * A full queue refuses the item, and the caller is told; nothing already
-     * queued is pushed out for it.
-     */
+    /** @brief Whether a queue of @p count items and @p bytes has room for @p adding more; full refuses, nothing queued is pushed out. */
     inline bool queueHasRoom(qint64 count, qint64 bytes, qint64 adding, qint64 maxItems, qint64 maxBytes) {
         return count < maxItems && bytes + adding <= maxBytes;
     }
@@ -363,20 +308,10 @@ namespace synapsys::services::plexus {
     /** @brief Whether an item that expires at @p expiresAtMs has, at @p nowMs. */
     inline bool isExpired(qint64 expiresAtMs, qint64 nowMs) { return expiresAtMs <= nowMs; }
 
-    /**
-     * @brief The highest number the expiry sweep leaves alone: what is out on the connection may still be taken.
-     * @param up Whether the link has a connection up.
-     * @param lastSent The last item sent on it.
-     */
+    /** @brief The highest number the expiry sweep leaves alone: what is out on the connection may still be taken. */
     inline quint64 sweepFloor(bool up, quint64 lastSent) { return up ? lastSent : 0; }
 
-    /**
-     * @brief Whether the item numbered @p seq goes out marked as a jump.
-     *
-     * The first item on a connection, and any that does not follow the one
-     * sent before it (those between expired): the receiver then takes it
-     * though it is not the next it expects.
-     */
+    /** @brief Whether item @p seq goes out as a jump: the first on a connection, or one not following the last sent (those between expired). */
     inline bool sendsAsJump(bool firstOnConnection, quint64 lastSent, quint64 seq) {
         return firstOnConnection || (lastSent != 0 && seq != lastSent + 1);
     }
@@ -390,10 +325,7 @@ namespace synapsys::services::plexus {
             : capacity_(std::max(1.0, capacity)), perMs_(std::max(0.0, perPeriod) / std::max<qint64>(1, periodMs)),
               tokens_(capacity_) {}
 
-        /**
-         * @brief Spends @p cost if there is that much, after refilling for the time since the last call.
-         * @return false when the budget is short; nothing is spent then.
-         */
+        /** @brief Spends @p cost after refilling; false, spending nothing, when the budget is short. */
         bool take(double cost, qint64 nowMs) {
             refill(nowMs);
             if (tokens_ < cost) return false;
@@ -416,9 +348,8 @@ namespace synapsys::services::plexus {
         /**
          * @brief Gives the budget another size and rate, keeping what is left of it (never more than the new size).
          *
-         * A link's pace on a new connection: made anew it would start
-         * full, and a sender that reconnects every few seconds would burst
-         * past what the other side's limiter still has room for.
+         * For a link's pace on a new connection: made anew it would start full, and a sender reconnecting every few
+         * seconds would burst past what the other side's limiter has room for.
          */
         void reshape(double capacity, double perPeriod, qint64 periodMs, qint64 nowMs) {
             refill(nowMs);
@@ -442,19 +373,14 @@ namespace synapsys::services::plexus {
     /**
      * @brief What one link may send this server: items a second with a burst, item bytes a minute, and control frames.
      *
-     * Only items (LINK_FRAME) count against the item budgets, which the hello
-     * announces and the other side paces to. Acknowledgements, PINGs and
-     * PONGs follow from what this side sends and are counted apart, at
-     * kControlPerItem times the item rate, so they cannot flood either.
+     * Only items (LINK_FRAME) count against the item budgets the hello announces. Acks, PINGs and PONGs are counted
+     * apart at kControlPerItem times the item rate, so they cannot flood either.
      */
     class InboundLimiter {
     public:
         InboundLimiter() = default;
 
-        /**
-         * @param itemsPerSecond PLEXUS_LINK_RATE; the burst is kBurstSeconds of it.
-         * @param bytesPerMinute PLEXUS_LINK_MB_PER_MIN in bytes.
-         */
+        /** @brief @p itemsPerSecond: PLEXUS_LINK_RATE, burst kBurstSeconds of it. @p bytesPerMinute: PLEXUS_LINK_MB_PER_MIN in bytes. */
         InboundLimiter(int itemsPerSecond, qint64 bytesPerMinute)
             : items_(static_cast<double>(itemsPerSecond) * kBurstSeconds, itemsPerSecond, 1000),
               bytes_(static_cast<double>(bytesPerMinute), static_cast<double>(bytesPerMinute), 60000),
@@ -480,8 +406,7 @@ namespace synapsys::services::plexus {
 
     /**
      * @brief The pace a sender keeps on a link: kPaceShare of the lower of its own and the other side's limit.
-     * @param own This server's own limit (PLEXUS_LINK_RATE, or bytes a minute).
-     * @param announced What the other side's hello said it takes; 0 when it said nothing.
+     * @p announced: what the other side's hello said it takes; 0 when it said nothing.
      */
     inline double paceOf(double own, double announced) {
         const double lower = announced > 0 ? std::min(own, announced) : own;

@@ -2,21 +2,9 @@
  * @file PlexusHubCallRules.h
  * @brief The rules of calls in hub voice and streaming channels that need no database and no socket.
  *
- * A hub call lives on the host's LiveKit in the room h<hub>_<channel>. Its
- * participants are the hub's joined members, each at most once: the host's
- * own as u<id>.<device>, those of other servers as r<serverTag>-<id>.<slot>
- * (the DM store key their client knows them by, and a slot per session),
- * reaching LiveKit only through their home server's tunnel and relay
- * (services/PlexusCalls.h). The host makes a random key per call and seals
- * it to each participant's card key (crypto_box_seal to the X25519 form of
- * the card's Ed25519 signPub), so a home server carries it unread; a new key
- * goes out whenever someone leaves.
- *
- * Here: the limits, the room's name, the participant as the wire has it, the
- * sealing, what a participant may send to LiveKit in each state, a member's
- * own changes (HUB_CALL_SET) and who may moderate whom. Every field from a
- * client or another server is read as if hostile. Kept apart so each is unit
- * tested (tests/tst_plexushubcall.cpp).
+ * Room h<hub>_<channel> on the host's LiveKit; joined members once each, the host's as u<id>.<device>, others as
+ * r<serverTag>-<id>.<slot> only through their home server's relay. The call key is sealed to each card's signPub, so home
+ * servers carry it unread; a new one goes out whenever someone leaves. Every field from a client or server is read as hostile.
  */
 
 #pragma once
@@ -39,7 +27,7 @@
 
 namespace synapsys::services::plexushubcall {
 
-    // --- Limits (V5) ----------------------------------------------------------------------------------
+    // --- Limits ----------------------------------------------------------------------------------------------------
 
     /** @brief Participants one hub call may have when MAX_HUB_CALL_MEMBERS does not say, and the most it is taken to mean. */
     inline constexpr int kDefaultMaxCallMembers = 25;
@@ -89,7 +77,7 @@ namespace synapsys::services::plexushubcall {
     /** @brief The most participants a list from another server may name. */
     inline constexpr int kMaxListed = kMaxCallMembersCeiling;
 
-    // --- Names ----------------------------------------------------------------------------------------
+    // --- Names -----------------------------------------------------------------------------------------------------
 
     /** @return LiveKit's room for the call of a hub's channel. */
     inline QString roomFor(const QString& hub, const QString& channel) { return QStringLiteral("h%1_%2").arg(hub, channel); }
@@ -104,7 +92,7 @@ namespace synapsys::services::plexushubcall {
     inline bool validEndReason(const QString& reason) {
         static const QStringList known{ QStringLiteral("disconnected"), QStringLiteral("left"), QStringLiteral("banned"), QStringLiteral("host"),
                                         QStringLiteral("link"), QStringLiteral("time"), QStringLiteral("channel"),
-                                        QStringLiteral("moved") };   // moved: the hub went to another host (protocol 68).
+                                        QStringLiteral("moved") };   // moved: the hub went to another host.
         return known.contains(reason);
     }
 
@@ -114,22 +102,19 @@ namespace synapsys::services::plexushubcall {
             || action == QLatin1String("stopstream");
     }
 
-    /**
-     * @return The host's refusal as a home server passes it on: one the header names for hub calls, or CALL_UNAVAILABLE for
-     *         anything else, so a host cannot put words of its own in a member's client.
-     */
+    /** @return The host's refusal as passed on: one the header names for hub calls, else CALL_UNAVAILABLE, so no host puts its own words in a client. */
     inline QString passedError(const QString& error) {
         static const QStringList known{
             QStringLiteral("NOT_FOUND"), QStringLiteral("NOT_MEMBER"), QStringLiteral("BANNED"), QStringLiteral("CHANNEL_NOT_FOUND"),
             QStringLiteral("CALL_FULL"), QStringLiteral("CALLS_FULL"), QStringLiteral("STREAMS_FULL"), QStringLiteral("ROOM_SHARE_TAKEN"),
             QStringLiteral("NOT_ALLOWED"), QStringLiteral("NOT_SUPPORTED"), QStringLiteral("RATE_LIMITED"), QStringLiteral("INVALID_FORMAT"),
             QStringLiteral("NO_TICKET"), QStringLiteral("NOT_IN_CALL"), QStringLiteral("VOICE_UNAVAILABLE"), QStringLiteral("TOO_LONG"),
-            QStringLiteral("MOVING"),   // Protocol 68: the hub is being moved; no new tickets until it is through.
+            QStringLiteral("MOVING"),   // The hub is being moved: no new tickets until it is through.
         };
         return known.contains(error) ? error : QStringLiteral("CALL_UNAVAILABLE");
     }
 
-    // --- The key (V3) ---------------------------------------------------------------------------------
+    // --- The key ---------------------------------------------------------------------------------------------------
 
     /** @return A fresh call key: kKeyBytes random bytes. */
     inline QByteArray freshKey() {
@@ -138,10 +123,7 @@ namespace synapsys::services::plexushubcall {
         return key;
     }
 
-    /**
-     * @brief Seals @p key to a card's signing key: crypto_box_seal to the X25519 form of the Ed25519 @p signPub.
-     * @return The sealed bytes (crypto_box_SEALBYTES more than the key); empty for a key that has no X25519 form.
-     */
+    /** @brief Seals @p key with crypto_box_seal to the X25519 form of the card's Ed25519 @p signPub; empty when it has none. */
     inline QByteArray sealKey(const QByteArray& signPub, const QByteArray& key) {
         if (signPub.size() != crypto_sign_PUBLICKEYBYTES || key.isEmpty()) return {};
         unsigned char curve[crypto_box_PUBLICKEYBYTES];
@@ -153,10 +135,7 @@ namespace synapsys::services::plexushubcall {
         return sealed;
     }
 
-    /**
-     * @brief Opens what sealKey() sealed, with the account's Ed25519 key pair (as a member's client does).
-     * @return The key; empty when it does not open.
-     */
+    /** @brief Opens what sealKey() sealed with the account's Ed25519 key pair, as a member's client does; empty when it does not open. */
     inline QByteArray openKey(const QByteArray& signPub, const QByteArray& signSecret, const QByteArray& sealed) {
         if (signPub.size() != crypto_sign_PUBLICKEYBYTES || signSecret.size() != crypto_sign_SECRETKEYBYTES
             || sealed.size() <= static_cast<int>(crypto_box_SEALBYTES))
@@ -173,10 +152,7 @@ namespace synapsys::services::plexushubcall {
         return opened == 0 ? key : QByteArray();
     }
 
-    /**
-     * @return The bytes the host's identity key signs for one sealed key (header hubCallKeyMessage()): the host, the call,
-     *         the session it is for, its index and BLAKE2b-256 of the sealed key as sent.
-     */
+    /** @return What the host's identity key signs per sealed key (hubCallKeyMessage()): host, call, session, index, BLAKE2b-256 of it as sent. */
     inline QByteArray keyMessage(const QByteArray& hostKey, const QString& hub, const QString& channel, const QString& callId, int keyIndex,
                                  const QByteArray& sealed) {
         return network::hubCallKeyMessage(hostKey, hub.toLatin1(), channel.toLatin1(), callId.toLatin1(), static_cast<quint32>(keyIndex),
@@ -189,7 +165,7 @@ namespace synapsys::services::plexushubcall {
         return plexus::verifySignature(hostKey, keySig, keyMessage(hostKey, hub, channel, callId, keyIndex, sealed));
     }
 
-    // --- Participants ----------------------------------------------------------------------------------
+    // --- Participants ----------------------------------------------------------------------------------------------
 
     /** @brief One participant of a hub call as the wire has it (fields only when not their default). */
     struct Participant {
@@ -205,7 +181,6 @@ namespace synapsys::services::plexushubcall {
         qint64 liveSince = 0;       ///< When their stream began (ms), while they show one.
         bool watching = false;      ///< A voice channel: watching the screen shared there.
 
-        /** @return Whether they show a screen or a camera. */
         bool live() const { return screen || camera; }
 
         QJsonObject json() const {
@@ -278,11 +253,7 @@ namespace synapsys::services::plexushubcall {
         return out;
     }
 
-    /**
-     * @return What a participant may send to LiveKit (LiveKit::Source bits): the microphone while in the talk (always in a voice
-     *         channel; a streaming channel's watcher only listens) and not muted by a moderator; a screen or camera the host
-     *         granted; never a camera in a voice channel.
-     */
+    /** @return LiveKit::Source bits allowed: the microphone unless server-muted (a streaming watcher only listens), a granted screen or camera, no camera in voice. */
     inline quint8 sourcesFor(const QString& channelType, const Participant& p) {
         quint8 out = 0;
         const bool voiceChannel = channelType == QLatin1String("voice");
@@ -292,12 +263,12 @@ namespace synapsys::services::plexushubcall {
         return out;
     }
 
-    /** @brief Whether a hub member of rank @p actor may mute, disconnect or stop the stream of one of rank @p target (V4). */
+    /** @brief Whether a hub member of rank @p actor may mute, disconnect or stop the stream of one of rank @p target. */
     inline bool mayModerate(plexushub::Rank actor, plexushub::Rank target) {
         return actor >= plexushub::Rank::Moderator && static_cast<int>(target) < static_cast<int>(actor);
     }
 
-    // --- One's own changes (HUB_CALL_SET) ---------------------------------------------------------------
+    // --- One's own changes (HUB_CALL_SET) --------------------------------------------------------------------------
 
     /** @brief The fields of HUB_CALL_SET (and the live callSet) that were given. */
     struct SetRequest {
@@ -309,7 +280,6 @@ namespace synapsys::services::plexushubcall {
         std::optional<QString> title;
         std::optional<bool> watching;
 
-        /** @return Whether it changes nothing at all. */
         bool empty() const { return !muted && !deafened && !voice && !screen && !camera && !title && !watching; }
 
         /** @return The fields as the live callSet carries them. */
@@ -325,10 +295,7 @@ namespace synapsys::services::plexushubcall {
             return o;
         }
 
-        /**
-         * @brief Reads the fields of @p o: each a boolean (title a string) when given; at least one.
-         * @param error Set to INVALID_FORMAT or TOO_LONG (a title past kMaxTitleChars).
-         */
+        /** @brief Reads @p o: each field a boolean (title a string) when given, at least one; @p error: INVALID_FORMAT or TOO_LONG (title). */
         static std::optional<SetRequest> parse(const QJsonObject& o, QString* error) {
             *error = QStringLiteral("INVALID_FORMAT");
             SetRequest r;

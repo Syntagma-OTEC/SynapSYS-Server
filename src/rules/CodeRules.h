@@ -3,18 +3,9 @@
  * @brief The rules of recovery on any device that need no database: wrap shapes, verifier sets, admit tokens.
  * @author SashexSRB
  *
- * Header-only and free of server state, so each rule is tested on its own
- * (tests/tst_coderules.cpp). The handlers read what they need from the
- * database and the connection, then ask these.
- *
- * A backup code opens the account's code key (CK) on any device: for each
- * code the client seals CK under a key only that code gives, and the server
- * keeps those wraps beside the code's verifier. CK in turn opens the keyring
- * wrap, every sync key the account has had. The server cannot open either
- * without a code: the verifier it holds is made under another salt and
- * domain than the wrap's key. A code that opens its wrap also hands out an
- * admit token, which lets the device it was typed on add itself to the
- * account's device list once.
+ * Each code's wrap seals the code key (CK), which opens the keyring wrap (every sync key the account has had).
+ * The server opens neither: its verifier uses another salt and domain than the wrap's key. A code that opens its
+ * wrap also hands out an admit token, which lets that device add itself to the device list once.
  */
 
 #pragma once
@@ -66,12 +57,7 @@ namespace synapsys::controller::codes {
 
     /**
      * @brief Reads a whole set of wraps: exactly kSlots of them, no salt twice.
-     *
-     * The same salt in two slots is no wrap the client makes (each is random),
-     * and would let one code's key open another's slot.
-     *
-     * @param v The array.
-     * @param out Filled with one wrap per slot, in order.
+     * A repeated salt is no wrap the client makes (each is random) and would let one code's key open another's slot.
      * @return Empty when it reads; INVALID_FORMAT otherwise.
      */
     inline QString parseWraps(const QJsonValue& v, QVector<Wrap>* out) {
@@ -110,12 +96,7 @@ namespace synapsys::controller::codes {
 
     /**
      * @brief The optional wraps and keyring of a BACKUP_REGENERATE or RECOVERY_PROVISION.
-     *
-     * Both or neither: wraps the keyring does not come with open nothing,
-     * and a keyring without wraps is no set's.
-     *
-     * @param obj The request.
-     * @param present Set to whether they were sent.
+     * Both or neither: wraps without their keyring open nothing, and a keyring without wraps is no set's.
      * @return Empty when they read or are both absent; INVALID_FORMAT otherwise.
      */
     inline QString parseOptionalWraps(const QJsonObject& obj, bool* present, QVector<Wrap>* wraps, Keyring* keyring) {
@@ -130,10 +111,7 @@ namespace synapsys::controller::codes {
         return parseKeyring(obj.value("keyring"), keyring);
     }
 
-    /**
-     * @brief Reads the set id a CODE_WRAPS_SET names: base64 of the 32 bytes setIdOf() makes over the device's own codes.
-     * @return Empty when it reads; INVALID_FORMAT otherwise, absent included.
-     */
+    /** @brief Reads a CODE_WRAPS_SET's set id: base64 of setIdOf()'s 32 bytes. @return Empty, or INVALID_FORMAT (absent too). */
     inline QString parseSetId(const QJsonObject& obj, QByteArray* out) {
         out->clear();
         const QString s = obj.value("setId").toString();
@@ -146,11 +124,7 @@ namespace synapsys::controller::codes {
 
     /**
      * @brief Why a connection in @p state may not open a code with BACKUP_CODE_OPEN, if it may not.
-     *
-     * A linked device holds the code key already: a code it opens is only
-     * spent, and an admit token is no use to it. Asked before anything is
-     * counted or spent.
-     *
+     * A linked device holds CK already: its code would only be spent, its admit token of no use. Asked before anything is counted or spent.
      * @return nullptr when it may; NOT_ALLOWED.
      */
     inline const char* openRefusal(DeviceState state) {
@@ -164,13 +138,7 @@ namespace synapsys::controller::codes {
         return obj.contains("admit") && !obj.value("admit").isNull();
     }
 
-    /**
-     * @brief Reads the admit token a publish carries, if it carries one.
-     * @param obj The request.
-     * @param present Set to whether "admit" was sent.
-     * @param token Filled with its bytes.
-     * @return Empty when absent or well-formed; INVALID_FORMAT otherwise.
-     */
+    /** @brief Reads the admit token a publish carries, if it carries one. @return Empty when absent or well-formed; INVALID_FORMAT otherwise. */
     inline QString parseAdmit(const QJsonObject& obj, bool* present, QByteArray* token) {
         *present = admitPresent(obj);
         token->clear();
@@ -184,21 +152,9 @@ namespace synapsys::controller::codes {
 
     /**
      * @brief Whether a publish with an admit token may add its own device to the list on file.
-     *
-     * Only a device the list does not hold (Unlinked), only to a list that
-     * exists, only the next version, and only the stored list with the caller
-     * added, nothing else. When the list on file is full, it may make room:
-     * exactly one device of it leaves, said in "removed" (the client picks the
-     * one longest inactive). The token and the identity key's signature are
-     * checked apart from this.
-     *
-     * @param publish The request, read.
-     * @param stored What is on file.
-     * @param caller The publishing connection's state.
-     * @param self The publishing connection's device.
-     * @param maxDevices MAX_DEVICES.
-     * @param removed Filled with the device that leaves to make room, if one does.
-     * @return Empty when it may; STALE_VERSION or NOT_ALLOWED.
+     * Only an Unlinked device, to a list that exists, at the next version, as the stored list plus the caller. A full
+     * list may make room: exactly one of its devices leaves, named in "removed" (the client picks the longest inactive).
+     * The token and the identity key's signature are checked apart. @return Empty, STALE_VERSION or NOT_ALLOWED.
      */
     inline QString checkAdmittedPublish(const devices::ListPublish& publish, const devices::StoredList& stored,
                                         DeviceState caller, const QString& self, int maxDevices, QStringList* removed) {

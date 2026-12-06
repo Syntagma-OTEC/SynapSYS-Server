@@ -2,33 +2,8 @@
  * @file PlexusDmRules.h
  * @brief Cross-server DMs: the item kinds on a link, read strictly, and the decisions that need no database.
  *
- * Header-only and free of server state, so each rule is tested on its own
- * (tests/tst_plexusdm.cpp). PlexusDm reads what it needs from the database
- * and the link, then asks these.
- *
- * A remote person is (their server's identity key, their userId). On a link
- * every item body is a JSON object with an `id` of 16 random bytes and the
- * user ids it is from and for; the other server is never trusted: every
- * field is read as if hostile, and anything that does not read as the kind
- * says is dropped whole. Only the peer's device ciphertexts ever cross:
- * copies for the sender's own devices are made at home.
- *
- * Kinds (feature "dm/v1"):
- * - dm/keys/v1 {id, fromUserId, want: bundle|identity|list, by: name|userId, name | userId, knownSize, witnessSize}
- * - dm/keys-ans/v1 {id (the question's), toUserId, status: found|notFound|rateLimited, answer?, consistency?, witnessConsistency?}
- * - dm/req/v1 {id, fromUserId, fromName, fromDeviceId, toUserId, toDeviceId, device, ephemeralPublicKey, spkKeyId, opkKeyId?,
- *   ephemeral, replaces, first?: {sendId, timestamp, body, keys, listVersion}}
- * - dm/accept/v1 {id, fromUserId, fromName, fromDeviceId, toUserId, toDeviceId}
- * - dm/reject/v1 {id, fromUserId, fromDeviceId, toUserId, toDeviceId, reason: KEYS}
- * - dm/end/v1 {id, fromUserId, fromDeviceId, toUserId}
- * - dm/msg/v1 {id, sendId, fromUserId, fromDeviceId, toUserId, timestamp, body, keys, listVersion, edit?, files? (
- *   [{fileId, size, count}], the files pushed before it)}
- * - dm/done/v1 {id, receipts: [{sendId, fromUserId, toUserId}]}
- * - dm/refused/v1 {id, sendId, fromUserId, toUserId, error, listVersion?}
- * - dm/devchg/v1 {id, fromUserId, toUserIds: [...], version}
- * - keylog/head/v1 {id, sth}
- * - keylog/cons-q/v1 {id, from, to}
- * - keylog/cons/v1 {id (the question's), from, to, proof} or {id, from, to, error}
+ * A remote person is (server identity key, userId). Every field from the other server is read as hostile, and an
+ * item that does not read as its kind says is dropped whole. Only the peer's device ciphertexts cross a link.
  */
 
 #pragma once
@@ -64,8 +39,6 @@
 namespace synapsys::services::plexusdm {
 
     // --- Names ------------------------------------------------------------------------------------------
-
-    // The feature a link carries these under is plexus::kFeatureDm ("dm/v1", PlexusRules.h).
 
     namespace kind {
         inline const QString Keys      = QStringLiteral("dm/keys/v1");
@@ -142,13 +115,8 @@ namespace synapsys::services::plexusdm {
     /**
      * @brief Which requests between one pair spend the request budgets: the first of a round, one per device of the person.
      *
-     * A person's client asks each device of the other person once, within
-     * moments; that round counts once. Within kRequestBurstMs a request to a
-     * device the round has not named yet (at most kDeviceCeiling) is free;
-     * any other, a device asked again or a round already full, spends as a
-     * first one and starts a new round with its device (before, every
-     * request after the first was free for ten minutes, so one remote person
-     * could flood a member with requests from made-up devices).
+     * Within kRequestBurstMs a request to a device the round has not named (at most kDeviceCeiling) is free; a device
+     * asked again or a full round spends and starts a new round, so no one floods a member from made-up devices.
      */
     class RequestBursts {
     public:
@@ -168,7 +136,6 @@ namespace synapsys::services::plexusdm {
             return true;
         }
 
-        /** @return How many pairs are remembered. */
         int size() const { return static_cast<int>(bursts_.size()); }
 
     private:
@@ -205,9 +172,8 @@ namespace synapsys::services::plexusdm {
     /**
      * @brief The rate limits, as refilling budgets per hour (RateLimiter::refilling()).
      *
-     * At the recipient's server per remote account and per link; at the
-     * home server per local sender. Past one, an item is dropped (never a
-     * strike on the link) and a lookup answers rateLimited.
+     * At the recipient's server per remote account and per link; at home per local sender. Past one, an item is
+     * dropped (never a link strike) and a lookup answers rateLimited.
      */
     inline constexpr int kLookupsPerRemoteAccount = 20;
     inline constexpr int kRequestsPerRemoteAccount = 10;
@@ -306,15 +272,12 @@ namespace synapsys::services::plexusdm {
     /** @brief A name looked up on another server: a username as this server would accept one. */
     inline bool isLookupName(const QString& name) { return utils::isValidUsername(name); }
 
-    /** @return @p raw as base64 text. */
     inline QString b64(const QByteArray& raw) { return QString::fromLatin1(raw.toBase64()); }
 
-    /** @return A fresh random id. */
     inline QByteArray newId() { return plexus::randomBytes(kIdBytes); }
 
     using synapsys::json::objectIn;
 
-    /** @return @p o as an item body. */
     inline QByteArray bodyOf(const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
 
     // --- Key log heads and proofs -----------------------------------------------------------------------
@@ -380,7 +343,6 @@ namespace synapsys::services::plexusdm {
         return out;
     }
 
-    /** @return @p proof as base64 hashes. */
     inline QJsonArray proofJson(const QList<QByteArray>& proof) {
         QJsonArray out;
         for (const QByteArray& h : proof) out.append(b64(h));
@@ -466,9 +428,7 @@ namespace synapsys::services::plexusdm {
 
     /**
      * @brief Reads body and keys.
-     * @param obj The frame or the item part that carries them.
-     * @param withOwn The client's frame: ownListVersion is required and own keys may come; on a link neither.
-     * @param out Filled when it reads.
+     * @p withOwn: the client's frame, where ownListVersion is required and own keys may come; on a link neither.
      * @return Empty when it reads; MESSAGE_TOO_LONG or INVALID_FORMAT.
      */
     inline QString parseEnvelope(const QJsonObject& obj, bool withOwn, Envelope* out) {
@@ -746,10 +706,7 @@ namespace synapsys::services::plexusdm {
             return bodyOf(o);
         }
 
-        /**
-         * @brief Reads the parts every request has, from a link item or (without ids of its own) a client's frame.
-         * @return false for anything malformed.
-         */
+        /** @brief Reads the parts every request has, from a link item or (without ids of its own) a client's frame; false if malformed. */
         static bool readCommon(const QJsonObject& o, RequestItem* r) {
             r->toDeviceId = o.value(QLatin1String("toDeviceId")).toString();
             r->ephemeralPublicKey = o.value(QLatin1String("ephemeralPublicKey")).toString();
@@ -1061,7 +1018,7 @@ namespace synapsys::services::plexusdm {
 
     /** @brief keylog/cons-q/v1 and keylog/cons/v1: a consistency proof asked for, and given. */
     struct ConsItem {
-        QByteArray id;
+        QByteArray id;   ///< In an answer, the question's.
         uint64_t from = 0;
         uint64_t to = 0;
         std::optional<QList<QByteArray>> proof;  ///< The answer's; nothing in a question or a refusal.
@@ -1098,13 +1055,7 @@ namespace synapsys::services::plexusdm {
 
     // --- Frames to a member's device --------------------------------------------------------------------
 
-    /**
-     * @brief A message from a person on a linked server, as their device gets it (live or from the mailbox).
-     *
-     * MAGIC_DM_MESSAGE_RECEIVE with the remote form: fromServer (64 hex) and
-     * the alias this server's operator gave that server, beside the fields a
-     * local one has, and the send it was.
-     */
+    /** @brief A linked person's message as a device gets it: MAGIC_DM_MESSAGE_RECEIVE plus fromServer (64 hex), the operator's alias and sendId. */
     inline QJsonObject remoteReceiveFrame(const QString& server, const QString& alias, uint64_t fromUserId, const QString& fromDeviceId,
                                           qint64 timestampMs, const QJsonObject& body, const QJsonObject& key, const QString& sendId) {
         return QJsonObject{ {"fromServer", server}, {"alias", alias}, {"fromUserId", QString::number(fromUserId)},
@@ -1137,10 +1088,8 @@ namespace synapsys::services::plexusdm {
     /**
      * @brief Whether a key question about one of this server's members is answered, or answered as not found.
      *
-     * Not found is one answer, byte for byte, for a name nobody has, a
-     * banned account, a member who takes no requests from other servers,
-     * and (by id) a person with whom the asker has no pair at all: a
-     * stranger can neither tell who exists nor walk the ids.
+     * Not found is one answer, byte for byte, for a name nobody has, a banned account, a member taking no remote
+     * requests, and (by id) a person with no pair with the asker: a stranger can neither tell who exists nor walk the ids.
      */
     inline bool keysAnswered(bool byName, bool memberExists, bool requestsOn, const PairRow& row) {
         if (!memberExists) return false;

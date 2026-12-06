@@ -2,18 +2,9 @@
  * @file PlexusCallRules.h
  * @brief DM calls across links: what needs no socket, database or LiveKit.
  *
- * A call lives on one server's LiveKit, the host's. The member whose server
- * does not host reaches it only through their own server: the signalling as
- * tunnel connections over the link's live lane (PLEXUS_LINK_LIVE), the media
- * only through their own server's TURN relay, which forwards to linked
- * servers' media addresses and nowhere else. Here: the relay's credentials,
- * the names LiveKit knows a call and its people by, the request head the
- * host lets through to its LiveKit (and what it takes out of it), the media
- * addresses a server announces and the ones taken from another, and the
- * limits. Header-only, so each is unit tested (tests/tst_plexuscall.cpp).
- *
- * The other server is never trusted: every field it sends is read as if
- * hostile, and what does not read as its kind says is dropped whole.
+ * A call lives on the host's LiveKit. The other member reaches it only through their own server: signalling as tunnel
+ * connections over the link's live lane, media only through their own TURN relay, which forwards to linked servers'
+ * media addresses and nowhere else. Every field from the other server is read as hostile; what does not read is dropped.
  */
 
 #pragma once
@@ -43,8 +34,6 @@
 namespace synapsys::services::plexuscall {
 
     // --- Names ------------------------------------------------------------------------------------------
-
-    // The feature a link carries these under is plexus::kFeatureCall ("call/v1", PlexusRules.h).
 
     /** @brief The queued item a server announces its media with: {host, relay, ips}. */
     inline const QString kMediaKind = QStringLiteral("call/media/v1");
@@ -102,19 +91,12 @@ namespace synapsys::services::plexuscall {
     /** @brief Media addresses a server announces and takes from another, per family. */
     inline constexpr int kMaxMediaPerFamily = 4;
 
-    /**
-     * @brief Changes of a linked server's media taken at once and an hour: past them the latest change waits
-     *        for the budget, then is taken and audited; more than kMediaChurnPerMinute in a minute is a strike.
-     */
+    /** @brief Media changes of a peer taken at once and an hour (past them the latest waits, then is taken and audited); over kMediaChurnPerMinute a minute is a strike. */
     inline constexpr double kMediaChangeBurst = 6;
     inline constexpr double kMediaChangesPerHour = 12;
     inline constexpr int kMediaChurnPerMinute = 10;
 
-    /**
-     * @brief Bytes a second one call's tunnel carries from the member's device towards the host, all its connections
-     *        together, and the burst: signalling only, so one call never takes the link's whole live lane, and
-     *        PLEXUS_CALLS_PER_LINK's default of them fit the pace a server keeps on it.
-     */
+    /** @brief Bytes a second (and burst) one call's tunnel carries towards the host, all its connections together: signalling only, so the default PLEXUS_CALLS_PER_LINK calls fit the link's pace. */
     inline constexpr double kCallUpBytesPerSecond = 12 * 1024;
     inline constexpr double kCallUpBurstBytes = 128 * 1024;
 
@@ -132,18 +114,11 @@ namespace synapsys::services::plexuscall {
     inline constexpr double kTunnelOpens = 8;
     inline constexpr qint64 kTunnelOpensWindowMs = 10000;
 
-    /**
-     * @brief How long the host still looks into the room of a call it ended, and how many such rooms it keeps:
-     *        a token LiveKit refreshed through the tunnel lasts minutes, and joins an ended call's room again.
-     */
+    /** @brief How long and how many ended calls' rooms the host still watches: a token LiveKit refreshed through the tunnel lasts minutes and could rejoin. */
     inline constexpr qint64 kRecentRoomMs = 15 * 60 * 1000;
     inline constexpr int kMaxRecentRooms = 64;
 
-    /**
-     * @brief How often the host lists LiveKit's rooms (and once at its start) for remote participants no call holds,
-     *        as after a restart, which forgets every call; the same under PLEXUS_TEST_HOOKS; and the most link rooms
-     *        one pass looks into.
-     */
+    /** @brief How often the host lists LiveKit's rooms (and at start) for remote participants no call holds, as after a restart; test pace; most rooms a pass reads. */
     inline constexpr qint64 kRoomListMs = 60000;
     inline constexpr qint64 kTestRoomListMs = 2000;
     inline constexpr int kMaxListedRooms = 256;
@@ -191,10 +166,7 @@ namespace synapsys::services::plexuscall {
         return QString::fromLatin1(QMessageAuthenticationCode::hash(username.toUtf8(), secret, QCryptographicHash::Sha1).toBase64());
     }
 
-    /**
-     * @brief Reads TURN_URLS: up to kMaxTurnUrls turn: or turns: addresses with a port, commas between.
-     * @return Them, or nothing when any is not one (calls then have no relay).
-     */
+    /** @brief Reads TURN_URLS: up to kMaxTurnUrls turn: or turns: addresses with a port, commas between; nothing when any is not one (no relay). */
     inline std::optional<QStringList> parseTurnUrls(const QString& text) {
         static const QRegularExpression shape(
             QStringLiteral("^turns?:(\\[[0-9a-fA-F:.]{2,45}\\]|[A-Za-z0-9.-]{1,253}):[0-9]{1,5}(\\?transport=(udp|tcp))?$"));
@@ -213,10 +185,7 @@ namespace synapsys::services::plexuscall {
 
     // --- Names LiveKit knows ----------------------------------------------------------------------------
 
-    /**
-     * @return The tag of a server's identity key, as a client names that server's people by:
-     *         BLAKE2b-128 over "synapsys-vault-server-v1\0" and the key, 32 lower-case hex digits (client LocalVault::serverTag()).
-     */
+    /** @return A server identity key's tag, as clients name its people by: hex BLAKE2b-128 of "synapsys-vault-server-v1\0" and the key (client LocalVault::serverTag()). */
     inline QString serverTag(const QByteArray& identityKey) {
         if (identityKey.size() != crypto_sign_PUBLICKEYBYTES) return {};
         static const QByteArray tag("synapsys-vault-server-v1", 25);   // with its terminating zero
@@ -235,10 +204,7 @@ namespace synapsys::services::plexuscall {
         return QStringLiteral("x%1_%2_%3").arg(linkId).arg(member).arg(remote);
     }
 
-    /**
-     * @return Whether @p room is named as roomFor() names one: x<link>_<member>_<remote>, each a number without
-     *         leading zeros. The host's sweep of LiveKit's rooms looks into these and no other.
-     */
+    /** @brief Whether @p room is named as roomFor() names one (numbers without leading zeros): the host's sweep looks into these rooms only. */
     inline bool isLinkRoom(const QString& room) {
         static const QRegularExpression shape(QStringLiteral("^x(?:0|[1-9][0-9]{0,19})_(?:0|[1-9][0-9]{0,19})_(?:0|[1-9][0-9]{0,19})$"));
         return room.size() <= 64 && shape.match(room).hasMatch();
@@ -298,14 +264,9 @@ namespace synapsys::services::plexuscall {
     /**
      * @brief Reads a tunnel connection's request head.
      *
-     * The path may carry one segment before /rtc (the client's own route
-     * token), which goes. Host, Authorization and the connection's own
-     * headers are set by the host, so whatever came is dropped, as is every
-     * header and query parameter that is not needed. GET /rtc needs a
-     * WebSocket key and version 13, each once.
-     *
-     * @param bytes The head through its blank line, and maybe bytes after it; at most kMaxHeadBytes before the blank line.
-     * @return It, or nothing when it is not a GET head that reads.
+     * One segment before /rtc (the client's route token) goes. Host, Authorization and connection headers are the host's
+     * own, so what came is dropped, as is any header or parameter not needed. GET /rtc needs a WebSocket key and
+     * version 13, once each. Nothing unless a GET head reads within kMaxHeadBytes.
      */
     inline std::optional<Head> parseHead(const QByteArray& bytes) {
         const int end = bytes.indexOf("\r\n\r\n");
@@ -327,7 +288,6 @@ namespace synapsys::services::plexuscall {
         for (int i = 0; i < lines.size() - 1; ++i)
             if (!lines.at(i).endsWith('\r')) return std::nullopt;
 
-        // The request line: GET <path>[?<query>] HTTP/1.x
         const QStringList request = text.first().split(QLatin1Char(' '));
         if (request.size() != 3 || request.at(0) != QLatin1String("GET")) return std::nullopt;
         if (request.at(2) != QLatin1String("HTTP/1.1") && request.at(2) != QLatin1String("HTTP/1.0")) return std::nullopt;
@@ -389,10 +349,7 @@ namespace synapsys::services::plexuscall {
         return head;
     }
 
-    /**
-     * @return The head written for the host's LiveKit: its path, @p host, a token minted now, the connection's own headers
-     *         (an upgrade with the client's checked key for /rtc, "Connection: close" for /rtc/validate), and only what was kept.
-     */
+    /** @return The head for the host's LiveKit: its path, @p host, a fresh token, own connection headers (upgrade with the checked key, or close), and only what was kept. */
     inline QByteArray rewriteHead(const Head& head, const QString& host, const QString& token) {
         QString target = head.path == Path::Validate ? QStringLiteral("/rtc/validate") : QStringLiteral("/rtc");
         if (!head.query.isEmpty()) target += QLatin1Char('?') + head.query.join(QLatin1Char('&'));
@@ -441,10 +398,8 @@ namespace synapsys::services::plexuscall {
     /**
      * @brief Whether @p a is a public unicast address: one a relay on the internet may send to.
      *
-     * Never loopback, private, shared (100.64/10), link-local, multicast,
-     * documentation, benchmarking or reserved ranges; for IPv6 only global
-     * unicast (2000::/3) without documentation (2001:db8::/32, 3fff::/20), Teredo or 6to4, and never an
-     * IPv4-mapped one.
+     * Never loopback, private, shared (100.64/10), link-local, multicast, documentation, benchmarking or reserved; for
+     * IPv6 only global unicast without documentation, Teredo or 6to4, and never an IPv4-mapped one.
      */
     inline bool isPublicUnicast(const QHostAddress& a) {
         if (a.isNull()) return false;
@@ -469,10 +424,7 @@ namespace synapsys::services::plexuscall {
         return false;
     }
 
-    /**
-     * @return @p allowlist without this server's own addresses (@p own, any text QHostAddress reads):
-     *         the relay must never be pointed back at this machine, whatever a linked server announces.
-     */
+    /** @return @p allowlist without this server's own addresses (@p own): the relay is never pointed back at this machine, whatever a peer announces. */
     inline QStringList withoutOwn(const QStringList& allowlist, const QStringList& own) {
         QList<QHostAddress> mine;
         for (const QString& text : own) {
@@ -498,10 +450,7 @@ namespace synapsys::services::plexuscall {
         bool operator!=(const Media& o) const { return !(*this == o); }
     };
 
-    /**
-     * @brief Keeps of @p candidates the public unicast addresses, in canonical form, at most kMaxMediaPerFamily per family.
-     * @param candidates As written (an operator's list) or as received; anything that is not exactly an address is left out.
-     */
+    /** @brief Keeps of @p candidates the public unicast addresses written exactly, in canonical form, at most kMaxMediaPerFamily per family. */
     inline QStringList publicAddresses(const QStringList& candidates) {
         QStringList out;
         int v4 = 0, v6 = 0;
@@ -551,8 +500,7 @@ namespace synapsys::services::plexuscall {
 
     /**
      * @return The addresses of @p announced the relay may send to: those among @p seen, the addresses the
-     *         link's own proved connections came from or went to; all of them when @p anyAddress (PLEXUS_MEDIA_ANY_ADDRESS).
-     *         The rest (refused()) are shown to the operator and audited, never allowed.
+     *         link's own proved connections came from or went to; all when @p anyAddress. The rest are audited, never allowed.
      */
     inline QStringList tiedAddresses(const QStringList& announced, const QStringList& seen, bool anyAddress) {
         if (anyAddress) return announced;
@@ -576,10 +524,7 @@ namespace synapsys::services::plexuscall {
         return QJsonObject{ {"host", m.host}, {"relay", m.relay}, {"ips", QJsonArray::fromStringList(m.ips)} };
     }
 
-    /**
-     * @brief Reads a call/media/v1 body from another server.
-     * @return It, its addresses cut to the public ones; nothing when it is not one (host and relay true or false, ips a list of strings).
-     */
+    /** @brief Reads a call/media/v1 body from another server, its addresses cut to the public ones; nothing unless host and relay are bools and ips strings. */
     inline std::optional<Media> parseMedia(const QJsonObject& o) {
         const QJsonValue host = o.value(QStringLiteral("host"));
         const QJsonValue relay = o.value(QStringLiteral("relay"));

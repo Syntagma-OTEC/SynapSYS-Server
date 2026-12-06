@@ -3,15 +3,8 @@
  * @brief A set of backup codes as the server keeps it, and the admit tokens a code hands out.
  * @author SashexSRB
  *
- * Header-only and free of server state: the database (UserDatabase) and the
- * rules of the frames (rules/CodeRules.h) both use it, and
- * tests/tst_coderules.cpp tests it.
- *
- * users.backup_codes holds one entry per code, in the order its verifiers
- * were sent: "b2:" and the hash of the verifier (UserDatabase::
- * backupCodeDigest()). A code spent on its own, by opening its wrap, keeps
- * its slot with a mark in front, so the slots and the set's id stay as they
- * were; a password reset clears the whole set.
+ * users.backup_codes holds one "b2:" + verifier hash (UserDatabase::backupCodeDigest()) per code, in the order sent.
+ * A code spent by opening its wrap keeps its slot with a mark, so slots and set id stay; a password reset clears all.
  */
 
 #pragma once
@@ -46,10 +39,7 @@ namespace synapsys::auth::codeset {
     /** @brief The smallest keyring wrap: nonce, "{}" sealed, tag. */
     inline constexpr int kMinKeyringBlobBytes = kNonceBytes + 2 + kTagBytes;
 
-    /**
-     * @brief The largest keyring wrap: the client's ring holds at most 256 old
-     *        sync keys, some 75 bytes each in its JSON, beside the current pair.
-     */
+    /** @brief The largest keyring wrap: the client's ring holds at most 256 old sync keys of some 75 JSON bytes, beside the current pair. */
     inline constexpr int kMaxKeyringBlobBytes = 48 * 1024;
 
     /** @brief An admit token: random bytes the server keeps only the hash of. */
@@ -65,17 +55,8 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief Whether a keyring wrap at @p version may replace the one on file.
-     *
-     * KEYRING_SET only moves forward (@p allowEqual false); a new set of
-     * wraps (BACKUP_REGENERATE, CODE_WRAPS_SET) comes with its own keyring,
-     * which may be the same version re-wrapped under a new code key (true),
-     * but never an older one: that would pair the wraps with a ring
-     * missing the newest sync key.
-     *
-     * @param storedFound Whether one is on file.
-     * @param storedVersion Its version.
-     * @param version The one sent.
-     * @param allowEqual Whether the same version may replace it.
+     * KEYRING_SET only moves forward (@p allowEqual false). A new set of wraps may bring the same version re-wrapped under
+     * a new code key (true), never an older one: that would pair the wraps with a ring missing the newest sync key.
      */
     inline bool keyringMayReplace(bool storedFound, quint32 storedVersion, quint32 version, bool allowEqual) {
         if (version == 0) return false;
@@ -85,15 +66,8 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief Whether a keyring wrap at @p version is no newer than the account's keys can be.
-     *
-     * The keys' version is the device list version that brought them in, and
-     * a removal wraps its new keys one step ahead of the list it then
-     * publishes; anything past that is no ring a device made, and would
-     * shut every honest wrap out of KEYRING_SET for good.
-     *
-     * @param version The one sent.
-     * @param listFound Whether the account has a device list on file.
-     * @param listVersion Its version.
+     * The keys' version is the list version that brought them in; a removal wraps its keys one step ahead of the list it
+     * publishes. Anything past that is no ring a device made and would shut every honest wrap out of KEYRING_SET for good.
      */
     inline bool keyringWithinCap(quint32 version, bool listFound, quint32 listVersion) {
         const quint64 cap = static_cast<quint64>(listFound ? listVersion : 0) + 1;
@@ -113,14 +87,8 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief The id of a verifier set: which set the wraps on file belong to.
-     *
-     * BLAKE2b-256 (no key) over "SynapSYS/codes/set/v1", a zero byte, and
-     * each entry as it was issued (a spent one without its mark), each
-     * followed by a newline. A new set has a new id, so wraps of the one
-     * before never pass for its own; spending a code does not change it.
-     *
-     * @param entries users.backup_codes, in order.
-     * @return 32 bytes; empty for an empty set, which has no wraps.
+     * BLAKE2b-256 (no key) over "SynapSYS/codes/set/v1", a zero byte, then each entry as issued (spent ones unmarked) and a
+     * newline. A new set has a new id, so old wraps never pass for its own; spending a code keeps it. @return Empty for no set.
      */
     inline QByteArray setIdOf(const QStringList& entries) {
         if (entries.isEmpty()) return QByteArray();
@@ -150,10 +118,7 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief Whether @p setId, as a device sent it, names the set @p entries.
-     *
-     * A device gives wraps to the set it made the codes of; if another set
-     * took its place meanwhile, those wraps would sit beside codes they do
-     * not belong to. No set matches nothing.
+     * Wraps belong to the set their device made; if another set took its place meanwhile they would not fit. No set matches nothing.
      */
     inline bool isSetOf(const QStringList& entries, const QByteArray& setId) {
         return sameBytes(setIdOf(entries), setId);
@@ -161,12 +126,7 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief The slot whose unspent entry is @p digest.
-     *
-     * Every entry is compared, in constant time, the match or not, so the
-     * time taken says nothing of where in the set, or whether, it was.
-     *
-     * @param entries users.backup_codes, in order.
-     * @param digest UserDatabase::backupCodeDigest() of the verifier sent.
+     * Every entry is compared in constant time, match or not, so the time says nothing of whether or where it matched.
      * @return The slot, or -1.
      */
     inline int slotOf(const QStringList& entries, const QString& digest) {
@@ -199,21 +159,11 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief Why a connection may not write the account's codes, if it may not.
-     *
-     * Once an account has a device list, only a device it holds now writes
-     * them: a device removed from it still knows the password, and codes it
-     * made itself would open a wrap of its own and let it back in with the
-     * admit token. The one exception is the provision right after a
-     * credential reset (a recovery, flow A), which leaves the account with no
-     * recovery key: the recovering device sets that up at its first sign-in,
-     * before it is linked. The wrap writers ask a linked device always.
-     * Asked again in the write's transaction, on the locked account row.
-     *
-     * @param writer The frame.
-     * @param hasList Whether the account has a device list on file.
-     * @param linked Whether the connection is Linked and in the current list.
-     * @param hasRecoveryKey Whether the account has a recovery key (true when unread).
-     * @return Empty when it may; DEVICE_NOT_LINKED otherwise.
+     * With a device list, only a listed device writes them: a removed one still knows the password, and its own codes would
+     * open their wraps and admit it again. Except the provision after a credential reset (recovery flow A): no recovery key
+     * yet, set up before the device is linked. CODE_WRAPS_SET and KEYRING_SET always need a linked device. Asked again in
+     * the write's transaction, on the locked row. @p linked: Linked and in the current list. @p hasRecoveryKey: true when
+     * not read. @return Empty, or DEVICE_NOT_LINKED.
      */
     inline QString writerRefusal(Writer writer, bool hasList, bool linked, bool hasRecoveryKey) {
         if (linked) return QString();
@@ -234,14 +184,8 @@ namespace synapsys::auth::codeset {
 
     /**
      * @brief Whether a list that removes @p removed takes the current set of codes with it.
-     *
-     * The device that wrote the set (@p writer, users.codes_writer) made
-     * its codes, so it may hold them. A removal that takes it off the list
-     * takes its codes too: they would open their wraps and admit it again.
-     * The keyring wrap stays; the remaining devices make new codes.
-     *
-     * @param writer The device that wrote the set; empty when unknown (registration, or no device named).
-     * @param removed The devices the list leaves out.
+     * The set's writer (users.codes_writer) may hold its codes, which would open their wraps and admit it again. The keyring
+     * wrap stays; the remaining devices make new codes. @p writer: empty when unknown (registration, or no device named).
      */
     inline bool removalClearsCodes(const QString& writer, const QStringList& removed) {
         return !writer.isEmpty() && removed.contains(writer);

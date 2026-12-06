@@ -3,15 +3,8 @@
  * @brief The rules of linked devices that need no database: shapes, the list's rules, and which frames a connection may send.
  * @author SashexSRB
  *
- * Header-only and free of server state, so each rule is tested on its own
- * (tests/tst_devicerules.cpp). The handlers read what they need from the
- * database and the connection, then ask these.
- *
- * One account runs on up to MAX_DEVICES devices that share its identity key.
- * Which devices those are is a list the identity key signs: the server keeps
- * it, checks the signature, and cannot add a device to it. Each device also
- * has a key of its own, and its id is that key's hash: a connection names its
- * device by proving it holds the key (MAGIC_DEVICE_HELLO).
+ * An account's devices (up to MAX_DEVICES) are a list its identity key signs: the server keeps and checks it but cannot
+ * add a device. A device id is the hash of the device's own key, proven by MAGIC_DEVICE_HELLO.
  */
 
 #pragma once
@@ -62,12 +55,7 @@ namespace synapsys::controller::devices {
 
     using synapsys::json::unsignedIn;
 
-    /**
-     * @brief Device ids from a JSON array: every one well-formed, none twice.
-     * @param v The array.
-     * @param out Filled with the ids, sorted.
-     * @return false for anything else, an empty array included.
-     */
+    /** @brief Device ids from a JSON array (at most 64): every one well-formed, none twice; @p out sorted. @return false otherwise, empty included. */
     inline bool deviceIdsIn(const QJsonValue& v, QStringList* out) {
         out->clear();
         if (!v.isArray()) return false;
@@ -88,13 +76,8 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief The id of the device whose own Ed25519 key is @p devicePublicKey.
-     *
-     * Lower-case hex of BLAKE2b (crypto_generichash, no key) with a 16-byte
-     * output, over "SynapSYS/dm/device-id/v1" followed by the 32-byte key.
-     * The client makes its id the same way, so an id names one key only.
-     *
-     * @param devicePublicKey The device's Ed25519 public key, 32 bytes.
-     * @return The id, or empty for a key of another length.
+     * Lower-case hex of a 16-byte unkeyed BLAKE2b over "SynapSYS/dm/device-id/v1" and the 32-byte key, as the client makes
+     * it, so an id names one key only. @return Empty for a key of another length.
      */
     inline QString deviceIdOf(const QByteArray& devicePublicKey) {
         if (devicePublicKey.size() != crypto_sign_PUBLICKEYBYTES) return QString();
@@ -116,12 +99,7 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Reads a hello: {deviceId, devicePub, signature}.
-     *
-     * An id that is not the hash of the key sent is refused like any other
-     * malformed hello; the signature is checked by helloSignatureValid().
-     *
-     * @param obj The request.
-     * @param out Filled when it reads.
+     * An id that is not the hash of the key sent is INVALID_FORMAT too; helloSignatureValid() checks the signature.
      * @return Empty when it reads; INVALID_FORMAT otherwise.
      */
     inline QString parseHello(const QJsonObject& obj, Hello* out) {
@@ -138,13 +116,7 @@ namespace synapsys::controller::devices {
         return QString();
     }
 
-    /**
-     * @brief Whether the device's own key signed this connection's nonce for this account and server.
-     * @param hello The hello, read.
-     * @param serverIdentityKey This server's Ed25519 identity key.
-     * @param userId The account's decimal id.
-     * @param nonce The nonce this connection was handed and has not spent; empty for none, which nothing matches.
-     */
+    /** @brief Whether the device's own key signed this connection's nonce for this account and server. @p nonce: unspent; empty matches nothing. @p userId: the account's decimal id. */
     inline bool helloSignatureValid(const Hello& hello, const QByteArray& serverIdentityKey, const QByteArray& userId,
                                     const QByteArray& nonce) {
         if (nonce.isEmpty() || hello.devicePublicKey.size() != crypto_sign_PUBLICKEYBYTES
@@ -202,17 +174,8 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Whether a publish may replace what is on file, leaving the signature aside.
-     *
-     * The next version only; a device in "first" may publish version 1 of
-     * exactly itself, and a linked one must be in the list on file now (it
-     * may have been removed since it said hello) and stay in the new one, as
-     * no device removes itself. What leaves has to be said, and said exactly.
-     *
-     * @param publish The request, read.
-     * @param stored What is on file.
-     * @param caller The publishing connection's state.
-     * @param self The publishing connection's device.
-     * @param removed Filled with the devices that leave, sorted.
+     * The next version only. A First device may publish version 1 of exactly itself; a Linked one must be on file now (it may
+     * have been removed since its hello) and stay, as no device removes itself. What leaves must be said, exactly.
      * @return Empty when it may; STALE_VERSION, NOT_ALLOWED or INVALID_FORMAT.
      */
     inline QString checkListPublish(const ListPublish& publish, const StoredList& stored, DeviceState caller,
@@ -242,10 +205,7 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Whether a hello answer in @p state tells when each of the account's devices was last active.
-     *
-     * Only ever the caller's own account. A linked device shows it beside
-     * each device; one recovering with a backup code into a full list picks
-     * by it which device makes room. A first device has no list.
+     * Only for the caller's own account: a linked device shows it, one recovering into a full list picks by it who makes room.
      */
     inline bool helloCarriesLastActive(DeviceState state) {
         return state == DeviceState::Linked || state == DeviceState::Unlinked;
@@ -259,15 +219,7 @@ namespace synapsys::controller::devices {
         return out;
     }
 
-    /**
-     * @brief Whether the account's identity key signed this list for this server.
-     * @param signPublicKeyB64 users.dm_sign_public_key, base64.
-     * @param serverIdentityKey This server's Ed25519 identity key.
-     * @param userId The account's decimal id.
-     * @param version The list's version.
-     * @param devices The list, sorted.
-     * @param signature The signature sent.
-     */
+    /** @brief Whether the account's identity key (users.dm_sign_public_key, base64) signed this sorted list for this server. @p userId: the account's decimal id. */
     inline bool listSignatureValid(const QString& signPublicKeyB64, const QByteArray& serverIdentityKey, const QByteArray& userId,
                                    quint32 version, const QStringList& devices, const QByteArray& signature) {
         const QByteArray signPublicKey = QByteArray::fromBase64(signPublicKeyB64.toLatin1());
@@ -289,17 +241,10 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Why a connection in @p state may not send @p magic, if it may not.
-     *
-     * Only for direct-message requests; anything else is not this rule's.
-     * Naming the device, the mailbox switch and the key log's heads and
-     * proofs (public, and needed to check the device's own list) are always
-     * allowed. A device
-     * the account has no list for may set itself up; one the list does not
-     * hold may only link, look at its own account's list, start over, or
-     * publish a list with a backup code's admit token (the handler refuses
-     * it without one); linking is from such a device to a linked one, and
-     * joining the other way.
-     *
+     * Direct-message requests only. The hello, the mailbox switch and the key log's heads and proofs (public, needed to check
+     * the device's own list) always pass. A First device may set itself up; an Unlinked one may only link, read its own list,
+     * start over, or publish with an admit token (the handler refuses it without one). Only an Unlinked device waits to be
+     * linked (LINK_WAIT); only a Linked one joins it (LINK_JOIN).
      * @return nullptr when allowed; DEVICE_REQUIRED or DEVICE_NOT_LINKED.
      */
     inline const char* gateRefusal(quint32 magic, DeviceState state) {
@@ -344,7 +289,7 @@ namespace synapsys::controller::devices {
         }
     };
 
-    /** @brief A direct message as the v54 send and edit carry it. */
+    /** @brief A direct message as a send or an edit carries it. */
     struct Envelope {
         QString bodyCiphertext;  ///< The body, sealed under a random key, base64.
         QString bodyNonce;       ///< Its nonce, base64.
@@ -367,10 +312,7 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Reads the body, keys and list versions of a send or an edit.
-     * @param obj The request.
-     * @param maxDevices MAX_DEVICES: at most 1 + 2 x that many keys.
-     * @param out Filled when it reads.
-     * @return Empty when it reads; MESSAGE_TOO_LONG for a body past kMaxBodyBytes; INVALID_FORMAT otherwise.
+     * @p maxDevices: at most 1 + 2 x that many keys. @return Empty; MESSAGE_TOO_LONG past kMaxBodyBytes; INVALID_FORMAT otherwise.
      */
     inline QString parseEnvelope(const QJsonObject& obj, int maxDevices, Envelope* out) {
         const QJsonObject body = obj.value("body").toObject();
@@ -426,16 +368,8 @@ namespace synapsys::controller::devices {
 
     /**
      * @brief Whether a message's keys reach exactly the devices that can read it, at the lists it was made for.
-     *
-     * The recipient's: every listed device with a signed prekey on file. The
-     * sender's own: the same, but the sending device. A device listed with no
-     * prekey yet gets nothing, here as in the bundle the sender was given.
-     *
-     * @param envelope The message.
-     * @param theirs The recipient's reachable devices, sorted.
-     * @param theirVersion The recipient's list version; 0 for none.
-     * @param ours The sender's other reachable devices, sorted.
-     * @param ourVersion The sender's list version.
+     * Reachable means listed with a signed prekey on file (the sender's own minus the sending device); one with no prekey yet
+     * gets nothing, as in the sender's bundle. @p theirs, @p ours: sorted. @p theirVersion: 0 for none.
      */
     inline bool keysMatch(const Envelope& envelope, const QStringList& theirs, quint32 theirVersion,
                           const QStringList& ours, quint32 ourVersion) {

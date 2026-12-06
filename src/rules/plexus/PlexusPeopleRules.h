@@ -3,25 +3,9 @@
  * @brief Files, profiles, blocks and forgetting across links: the item kinds of "dm/v2", read strictly, and
  *        the decisions that need no database.
  *
- * Header-only and free of server state, so each rule is tested on its own
- * (tests/tst_plexusdm.cpp). PlexusDm reads what it needs and asks these.
- *
- * As with "dm/v1" (PlexusDmRules.h), the other server is never trusted:
- * every field is read as if hostile, and an item that does not read as its
- * kind says is dropped whole.
- *
- * Kinds (feature "dm/v2"; a peer with only "dm/v1" gets none of them):
- * - dm/file/v1, binary: "SPF1" | u16 big-endian header length | header JSON {id, fileId, fromUserId, toUserId, index,
- *   count, size} | the chunk's bytes (kLinkChunkBytes, the last one shorter). One file is pushed as count chunks
- *   before the dm/msg/v1 that names it (its `files`), in one batch of the queue.
- * - dm/profile/v1 {id, fromUserId, toUserIds: [...], username, displayName, avatar?}: a member's profile, for the
- *   people over there it talks with; the avatar is base64 of a PNG or GIF the receiving server rebuilds.
- * - srv/profile/v1 {id, name, icon?}: the server's own name and still icon, for the badges members see.
- * - dm/forget/v1 {id, userId}: an account there is gone (deleted, or erased by Apoptosis): forget it.
- *
- * A pushed file is parked on the receiving server under an id both sides
- * and the recipient's client derive (parkedFileId()), so the sender's
- * server never names an id on the other one.
+ * The other server is never trusted, as in PlexusDmRules.h; a peer with only "dm/v1" gets none of these kinds.
+ * A file is pushed as chunks before the dm/msg/v1 that names it, in one queue batch, and parked under an id both
+ * sides derive (parkedFileId()), so the sender's server never names an id on the other one.
  */
 
 #pragma once
@@ -46,8 +30,6 @@
 namespace synapsys::services::plexusdm {
 
     // --- Names ------------------------------------------------------------------------------------------
-
-    // The feature a link carries these under is plexus::kFeatureDm2 ("dm/v2", PlexusRules.h).
 
     namespace kind {
         inline const QString File          = QStringLiteral("dm/file/v1");
@@ -126,10 +108,7 @@ namespace synapsys::services::plexusdm {
 
     /**
      * @brief The largest file a member may send to a person on a linked server, in MB.
-     *
-     * The lower of this server's MAX_ATTACHMENT_MB, the peer's (its hello),
-     * and a quarter of this server's queue (PLEXUS_QUEUE_MAX_MB / 4); 0
-     * when any of them is 0.
+     * The lower of own MAX_ATTACHMENT_MB, the peer's (its hello) and a quarter of PLEXUS_QUEUE_MAX_MB; 0 when any is 0.
      */
     inline int remoteFileLimitMb(int ownMb, int peerMb, qint64 queueMaxBytes) {
         const qint64 quarter = queueMaxBytes / 4 / (1024 * 1024);
@@ -158,9 +137,7 @@ namespace synapsys::services::plexusdm {
      * @brief The id a pushed file is parked under on the recipient's server, as the recipient's client also derives it.
      *
      * hex(BLAKE2b-128("SynapSYS/plexus/file/v1" || senderServerFingerprint (32 raw bytes) || fileId (16 raw bytes))).
-     * Test vector: fingerprint 00 01 .. 1f, fileId f0 f1 .. ff -> fcf4e679abb16afc03d0ac570f003cf8.
-     *
-     * @return 32 lower-case hex digits; empty for inputs of the wrong length.
+     * Test vector: fingerprint 00 01 .. 1f, fileId f0 f1 .. ff -> fcf4e679abb16afc03d0ac570f003cf8. Empty for wrong lengths.
      */
     inline QString parkedFileId(const QByteArray& senderServerFingerprint, const QByteArray& fileId) {
         if (senderServerFingerprint.size() != 32 || fileId.size() != 16) return {};
@@ -207,10 +184,7 @@ namespace synapsys::services::plexusdm {
             return out;
         }
 
-        /**
-         * @brief Reads one, strictly: the magic, a header that reads whole, sizes that agree with each other.
-         * @param maxBlobBytes The largest blob this server takes from a link; larger is no chunk.
-         */
+        /** @brief Reads one strictly: the magic, a header that reads whole, sizes that agree. @p maxBlobBytes: largest blob taken from a link. */
         static std::optional<FileChunk> parse(const QByteArray& body, qint64 maxBlobBytes) {
             if (body.size() < 6 || body.left(4) != QByteArray(kFileMagic, 4)) return std::nullopt;
             const quint16 length = qFromBigEndian<quint16>(reinterpret_cast<const uchar*>(body.constData() + 4));
@@ -245,11 +219,7 @@ namespace synapsys::services::plexusdm {
 
     // --- dm/profile/v1 and srv/profile/v1 ---------------------------------------------------------------
 
-    /**
-     * @brief A display name from another server, cleaned as this server keeps its own: one line, nothing invisible,
-     *        at most 32 characters, and never one that reads as everyone, here, or mixes look-alike scripts.
-     * @return The cleaned name; empty when it is none or would not be taken here.
-     */
+    /** @brief A remote display name cleaned as local ones: one line, nothing invisible, 1..32 characters, not everyone, here or a look-alike script mix; else empty. */
     inline QString cleanRemoteDisplayName(const QString& raw) {
         QString out;
         out.reserve(std::min<qsizetype>(raw.size(), 256));
@@ -272,10 +242,7 @@ namespace synapsys::services::plexusdm {
         return out;
     }
 
-    /**
-     * @brief A server's name from another server: one line, nothing invisible, 2..40 characters, and never one that
-     *        mixes look-alike scripts; empty otherwise.
-     */
+    /** @brief A server's name from another server: one line, nothing invisible, 2..40 characters, no look-alike script mix; else empty. */
     inline QString cleanServerName(const QString& raw) {
         QString out;
         for (const char32_t c : raw.left(256).toUcs4()) {
@@ -292,11 +259,7 @@ namespace synapsys::services::plexusdm {
         return out;
     }
 
-    /**
-     * @return Whether a linked server's name for itself, @p name (cleaned), reads as one of @p others: this server's own
-     *         name, another linked server's name for itself, or an alias the operator gave a link. Such a name
-     *         is not kept: members would see that server's badges under a name that is not its own.
-     */
+    /** @brief Whether a peer's cleaned @p name reads as one of @p others (own name, other peers' names, aliases): not kept, or badges show under a false name. */
     inline bool imitatesServerName(const QString& name, const QStringList& others) {
         const QString key = utils::lookAlikeKey(name);
         if (key.isEmpty()) return false;
@@ -437,10 +400,7 @@ namespace synapsys::services::plexusdm {
     /** @brief Whether one more block fits: local and remote blocks share one cap (BlockSet::kMaxPerUser). */
     inline bool blockFits(int localBlocks, int remoteBlocks, int cap) { return localBlocks + remoteBlocks < cap; }
 
-    /**
-     * @brief Whether a pushed file may be parked: a conversation the member accepted, no block either way, and a member
-     *        who collects it (online, or keeps a mailbox).
-     */
+    /** @brief Whether a pushed file may be parked: an accepted conversation, no block either way, and a member who collects it (online or mailbox). */
     inline bool fileParked(const PairRow& row, bool blockedByMember, bool blockedByOperator, bool online, bool mailboxOn) {
         return row.exists && row.accepted && !blockedByMember && !blockedByOperator && (online || mailboxOn);
     }

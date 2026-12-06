@@ -3,15 +3,8 @@
  * @brief The rules of the sync log that need no database: entry shapes and sizes, caps, tags, compaction and pins.
  * @author SashexSRB
  *
- * Header-only and free of server state, so each rule is tested on its own
- * (tests/tst_syncrules.cpp). The handler reads what it needs from the
- * database and the connection, then asks these.
- *
- * The sync log is an account's own record of what its devices keep: sealed
- * entries the server stores and hands back in order, without being able to
- * open them. Each entry is sealed under a key only the account's devices
- * hold, padded to one of a few sizes, so the server learns how many there
- * are and roughly how large, and nothing of what they say.
+ * The server stores an account's sealed entries and hands them back in order but cannot open them: each is sealed under a
+ * key only the account's devices hold and padded to a bucket, so the server learns their count and rough size, nothing more.
  */
 
 #pragma once
@@ -38,7 +31,6 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief The sizes a sealed entry's plaintext is padded to: 256 B up to 1 MiB, each four times the last.
-     *
      * Up to 1 MiB, so an append of them in base64 stays inside the 4 MiB any request may declare.
      */
     inline constexpr std::array<qint64, 7> kBuckets{ 256, 1024, 4096, 16384, 65536, 262144, 1048576 };
@@ -69,9 +61,7 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Most sealed bytes one read hands back, decoded; a single larger entry still goes alone.
-     *
-     * With the one larger entry that may still go, a page is under 4 MiB in
-     * base64: well under the 8 MiB a connection may have waiting.
+     * Even with that entry a page is under 4 MiB in base64, well under the 8 MiB a connection may have waiting.
      */
     inline constexpr qint64 kReadPageBytes = 2ll * 1024 * 1024;
 
@@ -102,11 +92,7 @@ namespace synapsys::controller::sync {
     /** @brief Whether @p s is an id of 32 lower-case hex digits: an attachment's, a compaction's, a catch-up pair's. */
     inline bool isHexId(const QString& s) { return devices::isDeviceId(s); }
 
-    /**
-     * @brief A sequence number the client sent, as a number or a string of digits.
-     * @param v The value.
-     * @return It, or nothing if it is neither, negative, fractional or past kMaxSeq.
-     */
+    /** @brief A sequence number the client sent, as a number or a string of digits; nothing if negative, fractional or past kMaxSeq. */
     inline std::optional<qint64> seqIn(const QJsonValue& v) {
         if (v.isDouble()) {
             const double d = v.toDouble();
@@ -139,12 +125,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Reads one entry: {skv, tag, once, kind, blob, pins?, compactionId?}.
-     *
-     * The blob must be a bucket plus the seal; pins only on a message or a
-     * snapshot page, and a compaction id only on a page, which is never once.
-     *
-     * @param v The entry.
-     * @return It; error set if it does not read.
+     * The blob must be a bucket plus the seal; pins only on a message or snapshot page; a compaction id only on a page,
+     * which is never once. @return It; error set if it does not read.
      */
     inline EntryIn parseEntry(const QJsonValue& v) {
         EntryIn e;
@@ -199,9 +181,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Reads an append's entries; a frame that does not read at all is refused whole.
-     * @param obj The request: {entries: [...]}.
-     * @param out One per entry, each with its own error if it does not read.
-     * @return Empty when the frame reads; INVALID_FORMAT for no array, none, too many, too many bytes or pins.
+     * @p out: one per entry of {entries: [...]}, each with its own error. @return Empty, or INVALID_FORMAT for no array, none,
+     * too many, too many bytes or pins.
      */
     inline QString parseAppend(const QJsonObject& obj, QVector<EntryIn>* out) {
         out->clear();
@@ -226,14 +207,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Which once entries of an append are refused as EXISTS.
-     *
-     * A once entry whose tag is on file in a once entry, or came earlier in
-     * this same append in one, is refused. Entries that are not once never
-     * are, and never stop another: an item may be written again and again.
-     *
-     * @param entries The append's entries; those with an error count for nothing.
-     * @param onFile The tags of once entries already on file, among those the append names.
-     * @return One flag per entry: true for EXISTS.
+     * A once entry is refused if a once entry with its tag is on file (@p onFile) or came earlier in this append. Others are
+     * never refused and never stop one: an item may be written again and again. Entries with an error count for nothing.
      */
     inline QVector<bool> onceConflicts(const QVector<EntryIn>& entries, const QSet<QByteArray>& onFile) {
         QVector<bool> out(entries.size(), false);
@@ -274,16 +249,9 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Whether an entry fits under the cap, and how many of the oldest pins go to make it fit.
-     *
-     * What counts is the entries on file and the attachments pinned, by
-     * size. Past the cap the oldest pins go first, but only when that is
-     * enough: an entry refused anyway takes nothing with it. Entries are
-     * never deleted to make room; the account's devices compact instead.
-     *
-     * @param used Bytes counted now.
-     * @param cap The cap.
-     * @param incoming The entry's sealed size and the sizes of the attachments it newly pins.
-     * @param oldestPins The account's pins, oldest first; those this entry pins are not among them.
+     * Entries on file and pinned attachments count by size. Past the cap the oldest pins go, only when that is enough: a
+     * refused entry takes nothing with it. Entries are never deleted for room; the devices compact instead.
+     * @p incoming: the sealed size plus the attachments it newly pins. @p oldestPins: oldest first, without this entry's own pins.
      */
     inline Room makeRoom(qint64 used, qint64 cap, qint64 incoming, const QVector<PinRef>& oldestPins) {
         Room room;
@@ -310,28 +278,14 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Whether a compaction's page fits: pages count apart from the cap while it runs, up to the cap again.
-     *
-     * A log that is full is the reason to compact, so its pages cannot wait
-     * for room under the cap; they may take as much again, and only for as
-     * long as the compaction runs. Its commit deletes what they replace.
-     *
-     * @param pendingBytes The compaction's pages so far.
-     * @param cap The cap.
-     * @param incoming This page's sealed size.
+     * A full log is the reason to compact, so its pages cannot wait for room; they may take as much again while the
+     * compaction runs, and its commit deletes what they replace.
      */
     inline bool pageFits(qint64 pendingBytes, qint64 cap, qint64 incoming) {
         return pendingBytes >= 0 && incoming >= 0 && pendingBytes + incoming <= cap;
     }
 
-    /**
-     * @brief How many of the next entries one read hands back.
-     *
-     * Up to kReadPageBytes of sealed bytes and @p maxEntries entries; the
-     * first always, however large, so no entry is ever out of reach.
-     *
-     * @param sizes The next entries' sizes, in order.
-     * @param maxEntries The most asked for.
-     */
+    /** @brief How many of the next entries one read hands back: up to kReadPageBytes and @p maxEntries, the first always, so none is out of reach. */
     inline int entriesForPage(const QVector<qint64>& sizes, int maxEntries) {
         qint64 total = 0;
         int n = 0;
@@ -353,17 +307,9 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Plans a read: which entries go, and how far the reader may move on.
-     *
-     * The entries are fetched by exactly these numbers, so nothing written
-     * between the two queries joins the page. upto is the last of them even
-     * when some do not carry their seal and are left out, so a page of only
-     * such entries still moves the reader past them; with none, it stays at
-     * @p afterSeq.
-     *
-     * @param seqs The next entries' sequence numbers, in order; one more than asked shows whether there are more.
-     * @param sizes Their sizes, one per number.
-     * @param maxEntries The most asked for.
-     * @param afterSeq Where the read starts.
+     * Fetched by exactly these numbers, so nothing written between the two queries joins the page. upto is the last of them
+     * even if some lack their seal and are left out, so the reader moves past them; with none it stays at @p afterSeq.
+     * @p seqs: one more than asked shows whether there are more.
      */
     inline PagePlan planPage(const QVector<qint64>& seqs, const QVector<qint64>& sizes, int maxEntries, qint64 afterSeq) {
         PagePlan plan;
@@ -406,22 +352,14 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Whether @p device may start a compaction now.
-     *
-     * One per account: another device's running lease is BUSY. The same
-     * device starting again gives up its own running one, whose pages go.
-     *
-     * @return Empty when it may; BUSY otherwise.
+     * One per account: another device's running lease is BUSY; the same device starting again drops its own, pages too.
      */
     inline QString mayBegin(const Lease& lease, const QString& device, qint64 nowMs) {
         if (lease.held(nowMs) && lease.device != device) return QStringLiteral("BUSY");
         return QString();
     }
 
-    /**
-     * @brief Whether a snapshot page may be appended by @p device: only the lease holder, only while it runs.
-     * @param compactionId The id the page names, or empty if it names none.
-     * @return Empty when it may; NO_COMPACTION otherwise.
-     */
+    /** @brief Whether a snapshot page may be appended by @p device: only the lease holder, only while it runs. @p compactionId: empty if none named. */
     inline QString mayAppendPage(const Lease& lease, const QString& device, qint64 nowMs, const QString& compactionId) {
         if (!lease.held(nowMs) || lease.device != device) return QStringLiteral("NO_COMPACTION");
         if (!compactionId.isEmpty() && compactionId != lease.id) return QStringLiteral("NO_COMPACTION");
@@ -436,10 +374,7 @@ namespace synapsys::controller::sync {
         QStringList unpin;        ///< Attachments the fold dropped, each once.
     };
 
-    /**
-     * @brief Reads a commit: {compactionId, uptoSeq, pageSeqs: [...], unpin?: [...]}.
-     * @return Empty when it reads; INVALID_FORMAT otherwise.
-     */
+    /** @brief Reads a commit: {compactionId, uptoSeq, pageSeqs: [...], unpin?: [...]}. @return Empty, or INVALID_FORMAT. */
     inline QString parseCommit(const QJsonObject& obj, Commit* out) {
         out->compactionId = obj.value("compactionId").toString();
         if (!isHexId(out->compactionId)) return QStringLiteral("INVALID_FORMAT");
@@ -478,15 +413,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Whether a commit may replace the entries up to uptoSeq by its pages.
-     *
-     * Only the device holding the lease, under the lease's id, while it
-     * runs. Every page must be one this compaction uploaded and has not
-     * committed; every page lies past uptoSeq, so the pages outlive what
-     * they replace; and uptoSeq is a number the log has handed out.
-     *
-     * @param commit The commit, read.
-     * @param pending The seqs of the pages this compaction uploaded, sorted.
-     * @param nextSeq The account's next sequence number.
+     * Only the lease holder, under the lease's id, while it runs. Every page is uncommitted from this compaction (@p pending,
+     * sorted) and lies past uptoSeq, so pages outlive what they replace; uptoSeq is one the log handed out.
      * @return Empty when it may; NO_COMPACTION or INVALID_FORMAT.
      */
     inline QString checkCommit(const Lease& lease, const QString& device, qint64 nowMs, const Commit& commit,
@@ -502,15 +430,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief How far a commit moves its pages: from where they were uploaded to fresh numbers past the log's end.
-     *
-     * Readers skip uncommitted pages, so their cursors may already be past
-     * the numbers the pages were uploaded under; committed under fresh ones,
-     * every reader still reaches them. Each page moves by the same amount,
-     * which keeps their order and puts the first at @p nextSeq.
-     *
-     * @param pageSeqs The pages, sorted.
-     * @param nextSeq The account's next sequence number.
-     * @return What is added to each page's number; 0 for none.
+     * Readers skip uncommitted pages, so cursors may be past their upload numbers; fresh ones reach every reader. All move by
+     * the same amount, keeping order, the first at @p nextSeq. @return What is added to each page's number; 0 for none.
      */
     inline qint64 pageShift(const QVector<qint64>& pageSeqs, qint64 nextSeq) {
         if (pageSeqs.isEmpty() || pageSeqs.front() >= nextSeq) return 0;
@@ -529,9 +450,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Whether an account may pin an attachment: a direct-message file it sent or received.
-     *
-     * A channel file, another conversation's file, or one gone already is
-     * not pinned; the entry is stored without it, and the answer names it.
+     * A channel file, another conversation's, or one already gone is not pinned; the entry is stored without it, and the
+     * answer names it.
      */
     inline bool mayPin(const AttachmentFacts& a, uint64_t userId) {
         return userId != 0 && a.found && a.dm && (a.owner == userId || a.recipient == userId);
@@ -539,13 +459,7 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief The oldest pins an append may let go of to make room: none this same append keeps or adds.
-     *
-     * A pin an earlier entry of the frame was told it keeps, or has just
-     * taken, stays; otherwise the answer would name a pin as kept that the
-     * same frame let go of.
-     *
-     * @param oldest The account's pins, oldest first.
-     * @param keep The pins this append reported kept or added so far.
+     * Otherwise the answer would name a pin as kept that the same frame let go of.
      */
     template <typename Pins>
     inline QVector<PinRef> trimCandidates(const Pins& oldest, const QSet<QString>& keep) {
@@ -557,13 +471,8 @@ namespace synapsys::controller::sync {
 
     /**
      * @brief Of the files MongoDB keeps for an account, those its log holds no pin for: they are let go of.
-     *
-     * Asked with the SQL pins read after the write, so a file the log holds
-     * is never let go of, whoever took it: the append's release and the
-     * periodic sweep both ask this.
-     *
-     * @param ids Files kept for the account in MongoDB, or about to be let go of.
-     * @param held Those of them the account's sync_log_pins holds.
+     * Asked with the SQL pins (sync_log_pins) read after the write, so a held file is never let go of, whoever took it.
+     * The append's release and the periodic sweep both ask this.
      */
     inline QStringList pinsNotHeld(const QStringList& ids, const QSet<QString>& held) {
         QStringList out;
@@ -646,7 +555,7 @@ namespace synapsys::controller::sync {
         return s;
     }
 
-    /** @brief Whether one device may offer catch-up to another of the same account. @return Empty when it may; NOT_ALLOWED otherwise. */
+    /** @brief Whether one listed device may offer catch-up to another of the same account. @return Empty, or NOT_ALLOWED. */
     inline QString mayOffer(const QStringList& list, const QString& self, const QString& to) {
         if (self == to || !list.contains(self) || !list.contains(to)) return QStringLiteral("NOT_ALLOWED");
         return QString();

@@ -40,7 +40,7 @@ namespace synapsys::json {
         return id && *id <= static_cast<uint64_t>(std::numeric_limits<qint64>::max()) ? *id : 0;
     }
 
-    /** @brief The ids idFrom() reads from a JSON array of at most @p max, each once; nothing if one is not an id. */
+    /** @brief The ids idFrom() reads from an array of at most @p max, duplicates kept once; nothing if one is not an id. */
     inline std::optional<QVector<quint64>> idListIn(const QJsonValue& v, int max) {
         if (!v.isArray() || v.toArray().size() > max) return std::nullopt;
         QVector<quint64> ids;
@@ -67,7 +67,7 @@ namespace synapsys::json {
         return static_cast<int>(*n);
     }
 
-    /** @brief The string half of unsignedIn(): 1 to 10 decimal digits, up to @p max. */
+    /** @brief The string half of unsignedIn(): 1 to 10 digits, up to @p max. */
     inline std::optional<quint32> digitsIn(const QJsonValue& v, quint32 max) {
         if (!v.isString()) return std::nullopt;
         const QString s = v.toString();

@@ -2,27 +2,7 @@
  * @file PlexusHubRules.h
  * @brief The rules of Plexus Hubs that need no database and no socket.
  *
- * A hub is one shared space of channels that members of linked servers use
- * together, each from their home server. The server that creates it (the
- * host) keeps its only copy; the servers taking part keep which hubs they take
- * part in and which of their own members joined (services/PlexusHubs.h).
- *
- * Here: the limits, what a name, a text and an emoji may be, the item kinds
- * between servers and their bodies, the member card and the signatures every
- * act carries (shared/SecureProtocol.h hubMemberMessage(), hubPostMessage()),
- * and the post as clients see it. Every item from another server is read as
- * if hostile: a field missing, of the wrong type or out of bounds drops it.
- * Kept apart so each is unit tested (tests/tst_plexushub.cpp, with the shared
- * vectors of workbench/17G5-VECTORS.md and workbench/17G6A-VECTORS.md).
- *
- * Protocol 65 adds hub ranks (owner, admin, moderator, member), the
- * acts that use them (remove, pin, unpin, role, kick, ban, unban, channel),
- * replies in threads, and hub/out; rights() says who may do what.
- *
- * Protocol 66 adds files on posts, replies and edits (FileRef, the
- * files section of the payload, workbench/17G6B-VECTORS.md), the binary
- * hub/file item a home server queues right before the act that names its
- * file, and the search query (SearchQuery).
+ * Every item from another server is read as if hostile: a field missing, of the wrong type or out of bounds drops it.
  */
 
 #pragma once
@@ -53,7 +33,7 @@
 
 namespace synapsys::services::plexushub {
 
-    // --- Limits (D9) ----------------------------------------------------------------------------------
+    // --- Limits ----------------------------------------------------------------------------------------------------
 
     /** @brief Hubs one server may host when MAX_HUBS_PER_SERVER does not say, and the most it is taken to mean. */
     inline constexpr int kDefaultMaxHosted = 8;
@@ -94,21 +74,14 @@ namespace synapsys::services::plexushub {
     inline constexpr int kOpWindowSeconds = 10;
     inline constexpr int kJoinsPerServerPerMinute = 30;
 
-    /**
-     * @brief Host: acts of one member refused BAD_SIGNATURE that verify under a key the host does not hold for them yet
-     *        (their new card on the way) pass without a strike this many times in the window; past that the link is struck.
-     */
+    /** @brief Host: a member's BAD_SIGNATURE acts valid under a key not held yet (new card coming) go unstruck this often a window, then the link is struck. */
     inline constexpr int kNewKeyRefusalsPerMember = 5;
     inline constexpr int kNewKeyRefusalWindowSeconds = 600;
 
-    /**
-     * @brief Host: cards one member keeps (older ones go once nothing kept is signed by them), and member documents one
-     *        server may have in one hub, left ones too, as a multiple of MAX_HUB_MEMBERS; left members who left no trace are
-     *        pruned (kPruneLeftAtOnce a join) before a join past that is refused HUB_FULL.
-     */
+    /** @brief Host: cards one member keeps; older ones go once nothing kept is signed by them. */
     inline constexpr int kMaxCardsPerMember = 8;
-    inline constexpr int kMemberDocsPerMaxMembers = 2;
-    inline constexpr int kPruneLeftAtOnce = 16;
+    inline constexpr int kMemberDocsPerMaxMembers = 2;   ///< Member docs one server may have in a hub, left ones too, per MAX_HUB_MEMBERS.
+    inline constexpr int kPruneLeftAtOnce = 16;          ///< Left members with no trace pruned per join, at most, before a join past the cap is refused HUB_FULL.
 
     /** @return The member documents one server may keep in a hub of @p maxMembers, left ones too. */
     inline int memberDocsCap(int maxMembers) { return std::max(1, maxMembers) * kMemberDocsPerMaxMembers; }
@@ -149,11 +122,11 @@ namespace synapsys::services::plexushub {
     /** @brief How often a hosted hub's changed counts go to its servers at most (hub/info). */
     inline constexpr qint64 kInfoMinGapMs = 2000;
 
-    /** @brief Pinned posts one channel may have (E7), and the most admins and moderators one hub may have (E1). */
+    /** @brief Pinned posts one channel may have, and the most admins and moderators one hub may have. */
     inline constexpr int kMaxPins = 50;
     inline constexpr int kMaxRoleHolders = 50;
 
-    /** @brief Bans one hub may hold (E8), and the most a roles answer lists (newest first, under the frame cap). */
+    /** @brief Bans one hub may hold, and the most a roles answer lists (newest first, under the frame cap). */
     inline constexpr int kMaxBans = 10000;
     inline constexpr int kMaxBansShown = 400;
 
@@ -172,7 +145,7 @@ namespace synapsys::services::plexushub {
     /** @brief Posts a ban with removePosts tells live, one remove event each; more are seen on the next fetch. */
     inline constexpr int kMaxRemoveEvents = 100;
 
-    // --- Files and search (protocol 66, F4-F6) ----------------------------------------------------------
+    // --- Files and search ------------------------------------------------------------------------------------------
 
     /** @brief Files one post, reply or edit may name. */
     inline constexpr int kMaxFilesPerPost = 10;
@@ -184,10 +157,7 @@ namespace synapsys::services::plexushub {
     /** @brief How long an upload for a hub waits for the act that names it (as an unsent channel upload). */
     inline constexpr qint64 kUnsentFileLifetimeSecs = 60 * 60;
 
-    /**
-     * @brief How long a file parked on the host waits for its act: it comes right after its chunks, so the hour of an unsent upload
-     *.
-     */
+    /** @brief How long a file parked on the host waits for its act, which comes right after its chunks: an unsent upload's hour. */
     inline constexpr qint64 kParkedFileLifetimeSecs = kUnsentFileLifetimeSecs;
 
     /** @brief How long a chunk a move copies in may wait for its file to be whole and bound (a move's copy takes hours). */
@@ -269,7 +239,7 @@ namespace synapsys::services::plexushub {
     /** @brief The name of the channel every new hub starts with. */
     inline const QString kLobby = QStringLiteral("lobby");
 
-    // --- Item kinds (between servers, on a link with hub/v1) ------------------------------------------
+    // --- Item kinds (between servers, on a link with hub/v1) -------------------------------------------------------
 
     namespace kind {
         inline const QString Invite   = QStringLiteral("hub/invite");
@@ -281,16 +251,16 @@ namespace synapsys::services::plexushub {
         inline const QString Joined   = QStringLiteral("hub/joined");
         inline const QString Leave    = QStringLiteral("hub/leave");
         inline const QString Op       = QStringLiteral("hub/op");
-        // The header writes hub/opState; item kinds are lower case (plexus::validKind()), so it is this.
+        // Item kinds are lower case (plexus::validKind()), so not the header's hub/opState.
         inline const QString OpState  = QStringLiteral("hub/opstate");
-        inline const QString Out      = QStringLiteral("hub/out");   ///< Protocol 65: a member removed or banned, host -> home.
-        inline const QString File     = QStringLiteral("hub/file");  ///< Protocol 66: one chunk of a file, home -> host, binary.
+        inline const QString Out      = QStringLiteral("hub/out");   ///< A member removed or banned, host -> home.
+        inline const QString File     = QStringLiteral("hub/file");  ///< One chunk of a file, home -> host, binary.
 
         /** @return Every kind of hub/v1. */
         inline QStringList all() { return { Invite, Answer, Withdraw, Removed, Info, Join, Joined, Leave, Op, OpState, Out, File }; }
     }
 
-    // --- Fields ---------------------------------------------------------------------------------------
+    // --- Fields ----------------------------------------------------------------------------------------------------
 
     /** @brief Whether @p s is 32 lower-case hex digits: a hub, channel, post or op id. */
     inline bool isId(const QString& s) { return synapsys::json::hexIn(s, 32); }
@@ -317,11 +287,7 @@ namespace synapsys::services::plexushub {
         return out;
     }
 
-    /**
-     * @brief A name or description as a hub keeps it: one line, nothing invisible, trimmed; empty when none or too long.
-     * @param maxChars kMaxNameChars, kMaxDescriptionChars or kMaxChannelNameChars.
-     * @param multiLine Line breaks kept (a description), else read as spaces.
-     */
+    /** @brief A name or description as a hub keeps it: one line (@p multiLine keeps breaks), nothing invisible, trimmed; empty when none or too long. */
     inline QString cleanText(const QString& raw, int maxChars, bool multiLine = false) {
         if (raw.size() > maxChars * 4) return {};
         QString out;
@@ -360,28 +326,28 @@ namespace synapsys::services::plexushub {
         return true;
     }
 
-    /** @brief A channel's type: text or announcement; voice or streaming (protocol 67), which hold a call beside their chat. */
+    /** @brief A channel's type: text or announcement; voice or streaming, which hold a call beside their chat. */
     inline bool validChannelType(const QString& type) {
         return type == QLatin1String("text") || type == QLatin1String("announcement") || type == QLatin1String("voice")
             || type == QLatin1String("streaming");
     }
 
-    /** @brief Whether a channel of @p type holds a call (protocol 67): voice and streaming. */
+    /** @brief Whether a channel of @p type holds a call: voice and streaming. */
     inline bool holdsCall(const QString& type) {
         return type == QLatin1String("voice") || type == QLatin1String("streaming");
     }
 
-    /** @brief A streaming channel's screens and cameras at once: 4 unless the host's operator sets 1 to 16 (protocol 67). */
+    /** @brief A streaming channel's screens and cameras at once: 4 unless the host's operator sets 1 to 16. */
     inline constexpr int kDefaultMaxStreams = 4;
     inline constexpr int kMaxStreamsCeiling = 16;
 
-    /** @brief The acts on the hub itself (protocol 65): channel = the hub, postId = opId. */
+    /** @brief The acts on the hub itself: channel = the hub, postId = opId. */
     inline bool memberActOp(const QString& op) {
         return op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban")
             || op == QLatin1String("channel") || op == QLatin1String("move") || op == QLatin1String("movecancel");
     }
 
-    /** @brief The owner's acts that move the hub to another host or call that off (protocol 68). */
+    /** @brief The owner's acts that move the hub to another host or call that off. */
     inline bool moveOp(const QString& op) { return op == QLatin1String("move") || op == QLatin1String("movecancel"); }
 
     /** @brief The acts a member may take in a hub. */
@@ -391,7 +357,7 @@ namespace synapsys::services::plexushub {
             || op == QLatin1String("remove") || op == QLatin1String("pin") || op == QLatin1String("unpin") || memberActOp(op);
     }
 
-    // --- Ranks (protocol 65, E1/E2) ---------------------------------------------------------------------
+    // --- Ranks -----------------------------------------------------------------------------------------------------
 
     /** @brief A member's rank in a hub; one acts only on members of a strictly lower rank. */
     enum class Rank { Member = 0, Moderator = 1, Admin = 2, Owner = 3 };
@@ -419,13 +385,7 @@ namespace synapsys::services::plexushub {
         return role == QLatin1String("admin") || role == QLatin1String("moderator") || role == QLatin1String("member");
     }
 
-    /**
-     * @brief Whether a member of rank @p actor may take @p op on a target of rank @p target (E2).
-     *
-     * remove: the target is the post's author; kick, ban, unban, role: the member; role also needs @p newRole below the
-     * actor (admins make moderators, the owner admins). pin, unpin: moderators and up; channel: admins and up.
-     * @return Empty when allowed; else NOT_ALLOWED.
-     */
+    /** @brief Empty when rank @p actor may take @p op on rank @p target (remove: the post's author; role: @p newRole below the actor too); else NOT_ALLOWED. */
     inline QString rights(const QString& op, Rank actor, Rank target, const QString& newRole = QString()) {
         const auto below = [&](Rank r) { return static_cast<int>(r) < static_cast<int>(actor); };
         bool ok = false;
@@ -437,11 +397,7 @@ namespace synapsys::services::plexushub {
         return ok ? QString() : QStringLiteral("NOT_ALLOWED");
     }
 
-    /**
-     * @brief Whether a ban may be lifted: the host's operator always; a ban the operator set by the operator alone; one
-     *        the owner set by the owner; any other by the owner or the one who set it. rights() is checked as well.
-     * @return Empty when allowed; else NOT_ALLOWED.
-     */
+    /** @brief Empty when a ban may be lifted, else NOT_ALLOWED: the operator always; an operator's ban only by the operator, the owner's only by the owner, any other by the owner or its setter. rights() is checked as well. */
     inline QString unbanRights(bool actorIsOperator, bool actorIsOwner, bool actorSetIt, bool setByOperator, bool setByOwner) {
         bool ok = false;
         if (actorIsOperator) ok = true;
@@ -451,11 +407,7 @@ namespace synapsys::services::plexushub {
         return ok ? QString() : QStringLiteral("NOT_ALLOWED");
     }
 
-    /**
-     * @brief Whether a member act may remove a channel: the owner always; an admin only one that holds no post still
-     *        there (removing it would take the owner's and other admins' posts, which no admin may remove one by one).
-     * @return Empty when allowed; else NOT_ALLOWED.
-     */
+    /** @brief Empty when a member act may remove a channel, else NOT_ALLOWED: an admin only one with no post left, as it would take posts no admin may remove. */
     inline QString channelRemoveRights(Rank actor, bool holdsPosts) {
         const bool ok = actor >= Rank::Owner || (actor >= Rank::Admin && !holdsPosts);
         return ok ? QString() : QStringLiteral("NOT_ALLOWED");
@@ -484,13 +436,11 @@ namespace synapsys::services::plexushub {
 
     using synapsys::json::objectIn;
 
-    /** @return @p o as an item body. */
     inline QByteArray bodyOf(const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
 
-    /** @return @p raw as base64 text. */
     inline QString b64(const QByteArray& raw) { return QString::fromLatin1(raw.toBase64()); }
 
-    // --- Channels -------------------------------------------------------------------------------------
+    // --- Channels --------------------------------------------------------------------------------------------------
 
     /** @brief One channel of a hub, as clients and servers see it. */
     struct Channel {
@@ -499,7 +449,7 @@ namespace synapsys::services::plexushub {
         QString type = QStringLiteral("text");
         int position = 0;
         qint64 last = 0;   ///< The newest seq, 0 for none.
-        int maxStreams = kDefaultMaxStreams;   ///< Streaming channels only (protocol 67): screens and cameras at once, 1-16.
+        int maxStreams = kDefaultMaxStreams;   ///< Streaming channels only: screens and cameras at once, 1-16.
 
         QJsonObject json() const {
             QJsonObject o{ {"id", id}, {"name", name}, {"type", type}, {"position", position}, {"last", static_cast<double>(last)} };
@@ -520,7 +470,7 @@ namespace synapsys::services::plexushub {
             c.position = *position;
             c.last = *last;
 
-            // A streaming channel's streams at once (protocol 67): absent reads as the default, anything else out of range drops it.
+            // Absent reads as the default; out of range drops the channel.
             if (c.type == QLatin1String("streaming") && o.contains(QLatin1String("maxStreams"))) {
                 const auto streams = countIn(o.value(QLatin1String("maxStreams")), kMaxStreamsCeiling);
                 if (!streams || *streams < 1) return std::nullopt;
@@ -544,15 +494,13 @@ namespace synapsys::services::plexushub {
         return out;
     }
 
-    // --- Member cards ---------------------------------------------------------------------------------
+    // --- Member cards ----------------------------------------------------------------------------------------------
 
     /**
      * @brief A member's card: their home server's word that this account joined this hub with this signing key.
-     *
-     * Signed (hubMemberMessage()): host key, hub, home server key, userId, username, displayName, avatarHash, signPub,
-     * issuedAt (version 2: bannerHash, bio, customStatus too), so a host cannot show one member's posts under another's
-     * name or picture. Each is cleaned as the home server keeps it (else refused); the host serves the pictures only
-     * when they rebuild to the signed hashes.
+     * Signs host key, hub, home server key, userId, username, displayName, avatarHash, signPub, issuedAt (version 2: bannerHash,
+     * bio, customStatus), so no host shows one's posts under another's name or picture. Each field must already be as home
+     * cleans it, else the card is refused; pictures serve only if they rebuild to the hashes.
      */
     struct Card {
         QString fp;            ///< The home server, 64 lower-case hex digits.
@@ -563,7 +511,7 @@ namespace synapsys::services::plexushub {
         QByteArray signPub;    ///< 32 bytes.
         qint64 issuedAt = 0;
         QByteArray cardSig;    ///< 64 bytes.
-        QString host;          ///< Protocol 68: the fingerprint of the former host whose key the card was signed for; empty = the current host.
+        QString host;          ///< The former host whose key the card was signed for; empty = the current host.
         QByteArray serverKey;  ///< the home server's key (its fingerprint's), kept so the card verifies once that server left.
         QString bannerHash, bio, customStatus;  ///< Version 2, for one who shares them: cleaned as the home server keeps its own.
 
@@ -641,13 +589,12 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    // --- Files (protocol 66) ------------------------------------------------------------------------------
+    // --- Files -----------------------------------------------------------------------------------------------------
 
     /**
      * @brief One file of a post, reply or edit: the id the host keeps it under and the hash of the blob as uploaded.
-     *
-     * id: the attachmentId on the author's own host, else parkedFileId(home fp, attachmentId). hash:
-     * BLAKE2b-256 of the encrypted blob, lower hex; signed with the act, checked by the host and by every viewer.
+     * id: the attachmentId on the author's own host, else parkedFileId(home fp, attachmentId). hash: BLAKE2b-256 of the
+     * encrypted blob, lower hex; signed with the act, checked by the host and by every viewer.
      */
     struct FileRef {
         QString id;            ///< 32 lower-case hex digits.
@@ -695,10 +642,8 @@ namespace synapsys::services::plexushub {
 
     /**
      * @brief hub/file: one chunk of a file, home -> host, right before the act that names the file (binary).
-     *
-     * "SPH1" | u16 big-endian header length (1..kMaxFileHeaderBytes) | header JSON with exactly {hub, fileId (32 hex:
-     * the home attachmentId), userId, index, count, size} | data: count = ceil(size / 2 MiB) chunks, each exactly
-     * min(2 MiB, size - index * 2 MiB).
+     * "SPH1" | u16 big-endian header length (1..kMaxFileHeaderBytes) | header JSON of exactly {hub, fileId (home attachmentId),
+     * userId, index, count, size} | data: count = ceil(size / 2 MiB) chunks, each exactly min(2 MiB, size - index * 2 MiB).
      */
     struct FileChunk {
         QString hub;
@@ -737,10 +682,7 @@ namespace synapsys::services::plexushub {
             return true;
         }
 
-        /**
-         * @brief Reads one, strictly: the magic, a header of exactly its six keys, sizes that agree with each other.
-         * @param maxBlobBytes The largest blob this server takes; larger is no chunk (@p tooLarge set when that is all).
-         */
+        /** @brief Reads one strictly: magic, exactly six header keys, sizes that agree; @p maxBlobBytes: larger is none, @p tooLarge set if that is all. */
         static std::optional<FileChunk> parse(const QByteArray& body, qint64 maxBlobBytes, bool* tooLarge = nullptr) {
             if (tooLarge) *tooLarge = false;
             if (body.size() < 6 || !body.startsWith("SPH1")) return std::nullopt;
@@ -774,12 +716,9 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    // --- Acts ---------------------------------------------------------------------------------------------
+    // --- Acts ------------------------------------------------------------------------------------------------------
 
-    /**
-     * @brief One act of a member: post, edit, delete, react, unreact; and (protocol 65) reply, remove, pin, unpin, and the
-     *        acts on the hub itself: role, kick, ban, unban, channel (channel = the hub, postId = opId).
-     */
+    /** @brief One act of a member, on a post or on the hub itself (memberActOp(): channel = the hub, postId = opId). */
     struct Act {
         QString opId;
         QString op;
@@ -791,7 +730,7 @@ namespace synapsys::services::plexushub {
         QByteArray sig;        ///< 64 bytes.
 
         QString thread;        ///< reply: the root post.
-        QString targetFp;      ///< role, kick, ban, unban: the member (fp, targetUserId); move (protocol 68): the new host.
+        QString targetFp;      ///< role, kick, ban, unban: the member (fp, targetUserId); move: the new host.
         uint64_t targetUserId = 0;
         QString role;          ///< role: admin, moderator or member.
         bool removePosts = false;   ///< ban.
@@ -801,18 +740,16 @@ namespace synapsys::services::plexushub {
         QString type;          ///< channel: add (empty = text), rename (empty = unchanged).
         int position = -1;     ///< channel: move (and add, optional); -1 for none.
 
-        std::vector<FileRef> files;   ///< post, reply, edit (protocol 66): the files it names (an edit: those it keeps).
+        std::vector<FileRef> files;   ///< post, reply, edit: the files it names (an edit: those it keeps).
 
-        /** @brief Whether this op may name files: post, reply and edit. */
         bool takesFiles() const { return op == QLatin1String("post") || op == QLatin1String("reply") || op == QLatin1String("edit"); }
 
-        /** @brief Whether this acts on the hub itself rather than on a post. */
         bool onHub() const { return memberActOp(op); }
 
         /** @return "<fp>:<userId>", the target as the payloads name it. */
         QByteArray targetText() const { return (targetFp + QLatin1Char(':') + QString::number(targetUserId)).toUtf8(); }
 
-        /** @brief The UTF-8 bytes whose hash the signature binds (header, protocol 65 block). */
+        /** @brief The UTF-8 bytes whose hash the signature binds, per op as the header lays them out. */
         QByteArray payload() const {
             if (op == QLatin1String("post") || op == QLatin1String("edit")) return text.toUtf8() + filesSection(files);
             if (op == QLatin1String("reply")) return thread.toLatin1() + text.toUtf8() + filesSection(files);
@@ -842,9 +779,8 @@ namespace synapsys::services::plexushub {
 
         /**
          * @brief Reads an act from a client frame or an item: the shape only (ids, op, sizes); rights and signature are the host's.
-         *
-         * Fields an op does not use are not read (so they never reach the payload); a used one of the wrong type refuses it.
-         * @param error Set to INVALID_FORMAT or TOO_LONG when it is refused.
+         * Fields an op does not use are not read, so never reach the payload; a used one of the wrong type refuses it (@p error:
+         * INVALID_FORMAT or TOO_LONG).
          */
         static std::optional<Act> parse(const QJsonObject& o, QString* error) {
             *error = QStringLiteral("INVALID_FORMAT");
@@ -873,7 +809,7 @@ namespace synapsys::services::plexushub {
                 return validText(a.text);
             };
 
-            // The files a post, reply or edit names (protocol 66): part of what is signed.
+            // The files a post, reply or edit names: part of what is signed.
             if (a.takesFiles()) {
                 const auto files = filesIn(o.value(QLatin1String("files")));
                 if (!files) return std::nullopt;
@@ -913,7 +849,7 @@ namespace synapsys::services::plexushub {
                     a.removePosts = removePosts.toBool();
                 }
             } else if (a.op == QLatin1String("move")) {
-                // The new host (protocol 68): one of the hub's servers, by its fingerprint.
+                // The new host: one of the hub's servers, by its fingerprint.
                 a.targetFp = o.value(QLatin1String("target")).toString();
                 if (!isFp(a.targetFp)) return std::nullopt;
             } else if (a.op == QLatin1String("channel")) {
@@ -982,7 +918,7 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    // --- Items ----------------------------------------------------------------------------------------
+    // --- Items -----------------------------------------------------------------------------------------------------
 
     /** @brief hub/invite {hub, name, description, servers}: host -> server. */
     struct InviteItem {
@@ -1045,7 +981,7 @@ namespace synapsys::services::plexushub {
             const auto o = objectIn(body);
             if (!o) return std::nullopt;
             RemovedItem r{ o->value(QLatin1String("hub")).toString(), o->value(QLatin1String("reason")).toString() };
-            // moved (protocol 68): the hub went to a host this server has no link to.
+            // moved: the hub went to a host this server has no link to.
             if (!isId(r.hub) || (r.reason != QLatin1String("removed") && r.reason != QLatin1String("closed") && r.reason != QLatin1String("moved")))
                 return std::nullopt;
             return r;
@@ -1054,9 +990,8 @@ namespace synapsys::services::plexushub {
 
     /**
      * @brief hub/info {hub, name, description, servers, members, channels, moving?}: host -> server, on any change.
-     *
-     * moving (protocol 68): {to, name?, state: asked|copying|switching, done, total} while a move of the hub runs, so a
-     * taking-part server answers its members' writes MOVING itself and lists the move; name is the target's own.
+     * moving: {to, name?, state: asked|copying|switching, done, total} while a move runs, so a taking-part server answers
+     * its members' writes MOVING itself and lists the move; name is the target's own.
      */
     struct InfoItem {
         QString hub, name, description;
@@ -1166,11 +1101,8 @@ namespace synapsys::services::plexushub {
 
     /**
      * @brief hub/leave {hub, userId, reason?, removePosts?, removeReactions?}: home -> host.
-     *
-     * reason: left (the member's own choice, the default), deleted (the account
-     * is gone at home), banned. On deleted, removePosts and removeReactions say
-     * what the home server did with the account's own channel messages and
-     * reactions, so the host does the same with its posts (D8).
+     * reason: left (default), deleted (the account is gone at home) or banned. On deleted, removePosts and removeReactions
+     * say what home did with the account's messages and reactions, so the host does the same with its posts.
      */
     struct LeaveItem {
         QString hub;
@@ -1208,10 +1140,8 @@ namespace synapsys::services::plexushub {
 
     /**
      * @brief hub/op {hub, opId, userId, op, channel, postId, time, text?, emoji?, sig, signPub?}: home -> host.
-     *
-     * signPub: the member's signing key the home server checked the act against (the one its latest card names).
-     * An act that verifies under it but not under the card the host holds is refused without a strike: the new card
-     * is on its way. One that verifies under neither is forged.
+     * signPub: the key home checked the act against (its latest card's). An act verifying under it but not under the card the
+     * host holds is refused without a strike (the new card is on its way); one verifying under neither is forged.
      */
     struct OpItem {
         QString hub;
@@ -1227,7 +1157,7 @@ namespace synapsys::services::plexushub {
             return bodyOf(o);
         }
 
-        /** @param error Set to INVALID_FORMAT or TOO_LONG when the act is refused but hub and userId are readable. */
+        /** @brief @p error: INVALID_FORMAT or TOO_LONG when the act is refused but hub and userId read. */
         static std::optional<OpItem> parse(const QByteArray& body, QString* error = nullptr) {
             QString why;
             const auto o = objectIn(body);
@@ -1269,8 +1199,8 @@ namespace synapsys::services::plexushub {
         QString state;
         qint64 seq = 0;
         QString error;
-        QString newHostFp;     ///< Protocol 68: with MOVED, where the hub lives now.
-        QStringList unlinked;  ///< Protocol 68: a stored owner's move: the hub's servers that leave at the switch.
+        QString newHostFp;     ///< With MOVED, where the hub lives now.
+        QStringList unlinked;  ///< A stored owner's move: the hub's servers that leave at the switch.
 
         QByteArray body() const {
             QJsonObject o{ {"hub", hub}, {"opId", opId}, {"userId", QString::number(userId)}, {"state", state} };
@@ -1309,7 +1239,7 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    /** @brief hub/out {hub, userId, reason: removed|banned}: host -> home (protocol 65): a member taken out of a hub. */
+    /** @brief hub/out {hub, userId, reason: removed|banned}: host -> home: a member taken out of a hub. */
     struct OutItem {
         QString hub;
         uint64_t userId = 0;
@@ -1330,14 +1260,12 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    // --- Search (protocol 66, F6) ------------------------------------------------------------------------
+    // --- Search ----------------------------------------------------------------------------------------------------
 
     /**
      * @brief What a member looks for in a hub: HUB_SEARCH's fields, and the live search op's (without hostFp).
-     *
-     * text: words as typed (model/SearchText.h, as local search); channel: one channel of the hub, empty for all;
-     * author: one member; has: file, image or link; before/after: ms against a post's stored time; offset/limit:
-     * the page, newest first, never past kMaxSearchReach.
+     * channel empty for all; has: file, image or link; before/after: ms against a post's stored time; the page newest first,
+     * never past kMaxSearchReach.
      */
     struct SearchQuery {
         QString text;
@@ -1372,11 +1300,7 @@ namespace synapsys::services::plexushub {
             return o;
         }
 
-        /**
-         * @brief Reads a query from a client frame or a live frame: every field in bounds, at least one of text (with a word in
-         *        it), author and has.
-         * @param error Set to INVALID_FORMAT or TOO_LONG when it is refused.
-         */
+        /** @brief Reads a query from a client or live frame: every field in bounds, at least a word, author or has; @p error: INVALID_FORMAT or TOO_LONG. */
         static std::optional<SearchQuery> parse(const QJsonObject& o, QString* error) {
             *error = QStringLiteral("INVALID_FORMAT");
             SearchQuery q;
@@ -1427,14 +1351,13 @@ namespace synapsys::services::plexushub {
             }
             q.limit = std::min(q.limit, kMaxSearchReach - q.offset);
 
-            // Something to look by: a word, a member, or what posts hold.
             if (model::search::terms(q.text).isEmpty() && !q.hasAuthor() && q.has.isEmpty()) return std::nullopt;
             error->clear();
             return q;
         }
     };
 
-    // --- Errors ---------------------------------------------------------------------------------------
+    // --- Errors ----------------------------------------------------------------------------------------------------
 
     /** @brief Whether @p error is one the header names, so one from another server is passed on as it is (else SERVER_ERROR). */
     inline QString knownError(const QString& error) {
