@@ -20,17 +20,10 @@ namespace synapsys::controller {
     /**
      * @brief What every connection shares about calls: LiveKit, who is in which call, and keeping both right.
      *
-     * The request handling is CallHandler's, one per connection; this holds
-     * what outlives a request. Every method that talks to LiveKit blocks for
-     * up to LiveKit::kTimeoutMs: call them from worker threads only.
-     *
-     * A sweep keeps calls in step with permissions. Every kSweepMs it removes
-     * the temporary rooms empty long enough, then looks at whether roles,
-     * overwrites or time-outs changed (RoleService::generation()) and, if they
-     * did or kFullSweepMs passed, checks every member again: who may no longer
-     * be there is taken out, who may no longer be in their room goes to the
-     * lobby, a talk mode no longer allowed ends, and LiveKit is told what the
-     * rest may now send.
+     * Requests are CallHandler's. Methods that talk to LiveKit block up to LiveKit::kTimeoutMs: worker threads only.
+     * Every kSweepMs the sweep drops temporary rooms empty long enough and retries grants LiveKit did not take. When
+     * RoleService::generation() moved (roles, overwrites, time-outs), or every kFullSweepMs, it rechecks every member: a
+     * lost right ends their call, room (back to the lobby), talk mode or stream, and LiveKit is told what the rest may send.
      */
     class CallService : services::SqlStore {
     public:
@@ -46,14 +39,10 @@ namespace synapsys::controller {
         /** @brief The least time between two switches of one room's stage, on or off, in milliseconds. */
         static constexpr qint64 kStageFlipMs = 10 * 1000;
 
-        /** @brief How often the sweep tries again to tell LiveKit what someone may send, before the full sweep's turn. */
+        /** @brief How many times the sweep retries grants LiveKit did not take, before the full sweep's turn. */
         static constexpr int kGrantRetries = 5;
 
-        /**
-         * @param ctx The server's shared context.
-         * @param db Where moderators' mutes are kept.
-         * @throws std::runtime_error when those cannot be read.
-         */
+        /** @brief Loads mutes, voice settings and rooms from @p db. @throws std::runtime_error when they cannot be read. */
         CallService(model::ServerContext& ctx, services::UserDatabase& db);
         ~CallService();
 
@@ -82,31 +71,24 @@ namespace synapsys::controller {
 
         /**
          * @brief What @p userId may send and receive in @p channelId's call, as LiveKit::Source bits.
-         * @param perms Their permissions there (channelPermissions()).
-         * @param canSubscribe Set to whether they may hear and see the rest.
-         * @param wants What they asked for; nothing beyond it is granted.
+         * Nothing beyond @p wants is granted. @p canSubscribe: set to whether they may hear and see the rest.
          */
         quint8 grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe, const Wants& wants) const;
 
         /**
          * @brief Starts, changes or ends what @p userId shows in @p channelId's call: a streaming channel,
          *        or a screen for their room in a voice channel.
-         * @param perms Their permissions there.
          * @return Empty, or NOT_IN_CALL, FORBIDDEN, STREAMS_FULL, ROOM_SHARE_TAKEN, VOICE_UNAVAILABLE.
          */
         QString setStream(uint64_t userId, uint64_t channelId, bool screen, bool camera, const QString& title, quint64 perms);
 
         /**
          * @brief Marks whose room screen @p userId watches in their voice call, for its sharer's count.
-         * @param watched Someone sharing a screen in their room, or 0 for nobody.
-         * @return Empty, or NOT_IN_CALL, FORBIDDEN (not a voice channel), NOT_SHARING.
+         * @p watched: 0 for nobody. @return Empty, or NOT_IN_CALL, FORBIDDEN (not a voice channel), NOT_SHARING.
          */
         QString setWatching(uint64_t userId, uint64_t watched);
 
-        /**
-         * @brief Joins @p userId's voice to @p channelId's call, a streaming channel, or leaves it watching.
-         * @return Empty, or NOT_IN_CALL, VOICE_UNAVAILABLE.
-         */
+        /** @brief Joins @p userId's voice to a streaming channel's call, or leaves them watching. @return Empty, or NOT_IN_CALL; a grant LiveKit does not take is retried by the sweep. */
         QString setVoice(uint64_t userId, uint64_t channelId, bool voice);
 
         /** @return @p channelId's members, as the protocol shows them. */
@@ -114,10 +96,8 @@ namespace synapsys::controller {
 
         /**
          * @brief Tells the channel's viewers who is in its call now, and its members whom they reach and hear.
-         *
-         * The first one goes at once; those within kAnnounceFoldMs after it fold into one more, sent when
-         * that time is up, with the roster as it is then. Whoever joins gets the whole roster in their
-         * answer, not from here.
+         * The first goes at once; later ones within kAnnounceFoldMs fold into one, sent then with the roster as it is.
+         * A joiner gets the whole roster in their answer, not from here.
          */
         void announce(uint64_t channelId);
 
@@ -130,21 +110,13 @@ namespace synapsys::controller {
         /** @brief Tells the channel's viewers its rooms and settings now. */
         void announceRooms(uint64_t channelId);
 
-        /**
-         * @return Whether @p userId may go into @p room by themselves, by its roles; Manage Channels
-         *         passes. The lobby, room 0, takes everyone.
-         * @param perms Their permissions in the channel.
-         */
+        /** @return Whether @p userId may go into @p room by themselves, by its roles; Manage Channels passes, the lobby (room 0) takes everyone. */
         bool mayEnter(uint64_t userId, const services::VoiceRooms::Room& room, quint64 perms) const;
 
         /**
          * @brief Keeps @p room: a permanent one in voice_rooms first, a temporary one in memory only.
-         *
-         * A new room is counted against the channel's room limit, and a new temporary one against its
-         * creator's one, here under the write lock, so concurrent saves cannot pass the same check.
-         * A new permanent room is put last.
-         * @param isNew Whether it is added rather than changed.
-         * @return Empty, or TOO_MANY_ROOMS, SERVER_ERROR.
+         * A new room counts against the channel's limit (at most kMaxRooms), and a creator may hold one temporary room
+         * there; both under the write lock so concurrent saves cannot pass the same check. @return Empty, or TOO_MANY_ROOMS, SERVER_ERROR.
          */
         QString saveRoom(const services::VoiceRooms::Room& room, bool isNew);
 
@@ -162,18 +134,15 @@ namespace synapsys::controller {
 
         /**
          * @brief Takes @p userId out of their call, here and at LiveKit.
-         * @param onlySocket Only if they joined from this connection; -1 for any.
-         * @param reason Sent to them in MAGIC_CALL_ENDED; empty when they asked to leave.
-         * @return The channel they were in, or 0.
+         * @p onlySocket: only if they joined from this connection; -1 for any. @p reason: sent in MAGIC_CALL_ENDED,
+         * empty when they asked to leave. @return The channel they were in, or 0.
          */
         uint64_t takeOut(uint64_t userId, SocketType onlySocket, const QString& reason);
 
         /**
          * @brief Sets a moderator's mute and deafen on @p userId: kept in call_moderation, then in memory.
-         *
-         * Who set it stays whoever outranks the other: a lower moderator adding to what a higher one set
-         * does not become its setter, so lifting it stays with the higher one.
-         * @return Empty, or SERVER_ERROR when it could not be kept.
+         * The setter stays whoever outranks the other, so a lower moderator adding to a higher one's mute cannot
+         * lift it. @return Empty, or SERVER_ERROR when it could not be kept.
          */
         QString setModeration(uint64_t userId, const services::CallRegistry::Moderation& m, uint64_t byUserId);
 
@@ -185,32 +154,20 @@ namespace synapsys::controller {
 
         /**
          * @brief Ends what @p userId may no longer show, then tells LiveKit what they may send and receive, if that changed.
-         *
-         * When LiveKit does not answer, it is asked once more; if it still does not, the sweep tries again
-         * in a few seconds (kGrantRetries times) rather than waiting for its next full turn.
+         * If LiveKit does not answer it is asked once more; then the sweep retries every kSweepMs, kGrantRetries times.
          */
         GrantRefresh refreshGrants(uint64_t userId);
 
-        /**
-         * @return Whether @p userId is a speaker of stage @p room: Speak, and the owner or a speaker role. Whether
-         *         they hold a seat now is another matter.
-         */
+        /** @return Whether @p userId is a speaker of stage @p room (Speak, and the owner or a speaker role); not whether they hold a seat. */
         bool isSpeakerOf(uint64_t userId, const services::VoiceRooms::Room& room, quint64 perms) const;
 
         /** @return Whether someone is in a stage room's audience: there, and not on its stage. */
         bool inAudience(uint64_t userId, uint64_t channelId) const;
 
-        /**
-         * @brief Works out the grants of @p userIds in @p channelId's call on a worker, then announces the call.
-         *
-         * A room save used to do this on the request: each change is a LiveKit call that may wait seconds.
-         */
+        /** @brief Works out @p userIds' grants in @p channelId's call on a worker, as each may wait seconds on LiveKit, then announces. */
         void refreshGrantsLater(std::vector<uint64_t> userIds, uint64_t channelId);
 
-        /**
-         * @brief Whether the stage of room @p roomId may be switched on or off now: once in kStageFlipMs per room.
-         *        A yes counts as the switch.
-         */
+        /** @brief Whether room @p roomId's stage may be switched on or off now: once in kStageFlipMs. A yes counts as the switch. */
         bool allowStageFlip(uint64_t roomId);
 
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */

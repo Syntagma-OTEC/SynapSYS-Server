@@ -77,7 +77,7 @@ std::vector<uint64_t> WatchSessions::endShowing(const std::vector<uint64_t>& ite
     std::vector<uint64_t> ended;
     if (itemIds.empty()) return ended;
 
-    // Sessions are few and ids may be tens of thousands (an author's purge): look the few up in a set of the many.
+    // Few sessions, but maybe tens of thousands of ids (an author's purge): look each session up in a set of the ids.
     const std::unordered_set<uint64_t> gone(itemIds.cbegin(), itemIds.cend());
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = sessions_.begin(); it != sessions_.end();) {

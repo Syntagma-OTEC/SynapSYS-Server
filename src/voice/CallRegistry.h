@@ -16,18 +16,12 @@ namespace synapsys::services {
     /**
      * @brief Who is in which call, the tickets on their way there, each call's key, and who a moderator muted.
      *
-     * A call is a voice or streaming channel's; an account is in at most one.
-     * Membership lives in memory only: after a restart, nobody is in a call,
-     * and LiveKit's rooms empty as their clients find this server gone.
-     * Muting and deafening by a moderator hold for every call; CallService
-     * keeps them in call_moderation and loads them here at startup.
-     *
-     * Each call has a key its members encrypt every frame with. It is made
-     * when the call starts and replaced whenever someone leaves, so whoever
-     * left cannot follow what is said after; the index moves round LiveKit's
-     * key ring, so frames still on their way under the old key are read.
-     *
-     * Thread-safe; every method takes one lock for its whole work.
+     * Membership is memory only: after a restart nobody is in a call, and LiveKit's rooms empty as their
+     * clients find this server gone. A moderator's mute and deafen hold for every call; CallService keeps
+     * them in call_moderation and loads them here at startup.
+     * Members encrypt every frame with the call's key, replaced whenever someone leaves so they cannot follow
+     * what is said after; the index moves round LiveKit's key ring, so frames under the old key still read.
+     * Thread-safe; each method holds one lock for its whole work, forget() each lock in turn.
      */
     class CallRegistry {
     public:
@@ -49,11 +43,7 @@ namespace synapsys::services {
         /** @brief How someone talks now: to their room, or as a held key says. */
         enum class Talk : quint8 { Normal, Priority, Whisper, Broadcast };
 
-        /**
-         * @brief Whom a member's microphone reaches and whom they hear; what CALL_ROUTE tells them.
-         *
-         * Each list is sorted and never holds the member themselves.
-         */
+        /** @brief Whom a member's microphone reaches and whom they hear, as CALL_ROUTE tells them; sorted, never themselves. */
         struct Route {
             std::vector<uint64_t> audience;    ///< May hear them.
             std::vector<uint64_t> sources;     ///< They may hear.
@@ -133,10 +123,7 @@ namespace synapsys::services {
         /** @brief Remembers a ticket @p userId was given for @p channelId, replacing any earlier one. */
         void issueTicket(uint64_t userId, uint64_t channelId, const Grant& grant, qint64 nowMs);
 
-        /**
-         * @return What @p userId's ticket for @p channelId granted, if they hold one young enough to join
-         *         with; nothing otherwise. The ticket is used up either way.
-         */
+        /** @return What @p userId's ticket for @p channelId granted, if young enough to join with; used up either way. */
         std::optional<Grant> takeTicket(uint64_t userId, uint64_t channelId, qint64 nowMs);
 
         /** @return How many are in @p channelId's call. */
@@ -145,18 +132,10 @@ namespace synapsys::services {
         /** @return The channel whose call @p userId is in, or 0. */
         uint64_t callOf(uint64_t userId) const;
 
-        /**
-         * @brief Puts @p member in @p channelId's call, out of any other first.
-         * @param key Set to the call's key.
-         * @param left Set to the call they were in before, if another.
-         * @return false when the call is full and they were not in it already.
-         */
+        /** @brief Puts @p member in @p channelId's call, out of any other (@p left); fills @p key. @return false if full and new to it. */
         bool join(uint64_t channelId, const Member& member, Key& key, Departure& left);
 
-        /**
-         * @brief Takes @p userId out of their call.
-         * @param onlySocket Only if they joined from this connection; -1 for any.
-         */
+        /** @brief Takes @p userId out of their call. @p onlySocket: only if they joined from this connection; -1 for any. */
         Departure leave(uint64_t userId, CallSocket onlySocket = -1);
 
         /** @return The channel of their call, or 0 when they are in none. */
@@ -168,16 +147,12 @@ namespace synapsys::services {
         /** @return The channel of their call, or 0 when they are in none. */
         uint64_t setVoice(uint64_t userId, bool voice);
 
-        /**
-         * @brief What @p userId shows in their call; neither ends their stream.
-         * @return The channel of their call, or 0 when they are in none.
-         */
+        /** @brief What @p userId shows in their call; neither ends their stream. @return Their call, 0 when in none. */
         uint64_t setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs);
 
         /**
          * @brief Puts someone on a stage or takes them off it; either way their hand comes down.
-         * @param byRole Up for a speaker role they hold; ignored going down.
-         * @param keptDown Going down: whether their role takes them up again before they leave the room.
+         * @p byRole: up for a speaker role they hold. @p keptDown: going down, their role does not lift them again in this room.
          * @return Their call, 0 when they are in none.
          */
         uint64_t setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown);
@@ -197,8 +172,7 @@ namespace synapsys::services {
         /**
          * @brief Puts someone on the stage of room @p roomId unless it holds @p maxSpeakers already; the count and the seat
          *        are one step, so concurrent callers cannot overfill it.
-         * @param bypass Takes a seat even on a full stage (the owner).
-         * @return false when someone is not in that room of that call, or the stage is full; they are then unchanged.
+         * @p bypass: seats even on a full stage (the owner). @return false, them unchanged, if not in that room or the stage is full.
          */
         bool trySetStage(uint64_t userId, uint64_t channelId, uint64_t roomId, int maxSpeakers, bool byRole, bool bypass);
 
@@ -213,8 +187,7 @@ namespace synapsys::services {
 
         /**
          * @brief Moves @p userId into room @p roomId of their call, @p channelId.
-         * @param limit The room's people limit; 0 for none. Someone moved by a moderator passes 0.
-         * @param audienceOnly Count only those not on a stage against @p limit (a stage room's limit is its audience's).
+         * @p limit: the room's people limit, 0 for none (moderators, speakers into a stage). @p audienceOnly: only those off stage count (a stage room's limit).
          */
         Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit, bool audienceOnly = false);
 
@@ -224,16 +197,13 @@ namespace synapsys::services {
         /** @brief Moves everyone in room @p roomId of @p channelId's call to the lobby; returns who moved. */
         std::vector<uint64_t> emptyRoom(uint64_t channelId, uint64_t roomId);
 
-        /**
-         * @brief Sets how @p userId talks; whisper targets are kept only with Talk::Whisper.
-         * @return The channel of their call, or 0 when they are in none.
-         */
+        /** @brief Sets how @p userId talks; whisper targets are kept only with Talk::Whisper. @return Their call, 0 when in none. */
         uint64_t setTalk(uint64_t userId, Talk talk, const std::vector<uint64_t>& users, const std::vector<uint64_t>& rooms);
 
         /**
          * @brief Works out every route in @p channelId's call again (see Route).
-         * @param blocked Whether two people are blocked either way; a whisper never reaches such a pair. Optional.
-         * @return The members whose route changed, or was never sent, with the new one; it counts as sent.
+         * @p blocked: whether two people are blocked either way; a whisper never reaches such a pair.
+         * @return The members whose route changed or was never sent, with the new one; it counts as sent.
          */
         std::vector<std::pair<uint64_t, Route>> reroute(uint64_t channelId,
                                                         const std::function<bool(uint64_t, uint64_t)>& blocked = {});
@@ -288,7 +258,6 @@ namespace synapsys::services {
             Key key;
         };
 
-        /** @return A fresh key at @p index. */
         static Key freshKey(int index);
 
         /** @brief leave() under the lock. */

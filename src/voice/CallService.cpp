@@ -43,13 +43,13 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
       rooms_(std::make_unique<VoiceRooms>()) {
     auto guard = acquire();
 
-    // Unsealed rows are left out: a failed room is gone, a failed role row is one role fewer on its room.
+    // Unsealed rows are skipped: a failed room is gone, a failed role row is one role fewer.
     forEachSealed(guard.db(), QStringLiteral("call_moderation"), {}, [&](const QSqlQuery& q) {
         registry_->setModeration(q.value("user_id").toULongLong(),
                                  { q.value("muted").toBool(), q.value("deafened").toBool(), q.value("set_by").toULongLong() });
     });
 
-    // Voice settings and rooms out of bounds were not written here: the settings fall back to defaults, the rooms are left out.
+    // Out-of-bounds settings and rooms were not written by us: settings fall back to defaults, rooms are skipped.
     forEachSealed(guard.db(), QStringLiteral("voice_settings"), {}, [&](const QSqlQuery& q) {
         const VoiceRooms::Settings settings{ q.value("bitrate_kbps").toInt(), q.value("temp_rooms").toBool(),
                                              q.value("max_rooms").toInt(), q.value("default_limit").toInt(),
@@ -122,8 +122,8 @@ quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms
     // A moderator's mute stops everything they send, streams included.
     if (mod.muted) return 0;
 
-    // Only what they asked for: a stream is granted when it starts (setStream()), never with the ticket.
-    // On a stage room's floor nobody is heard: only its speakers get a microphone.
+    // Only what they asked for; a stream is granted when it starts (setStream()), never with the ticket.
+    // On a stage room's floor only its speakers get a microphone.
     quint8 sources = 0;
     if (wants.voice && hasPermission(perms, Speak) && !inAudience(userId, channelId)) sources |= LiveKit::Microphone;
     const ChannelType type = ctx_.channels.channelType(channelId);
@@ -172,8 +172,8 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
 
     registry_->setGrants(userId, sources, canSubscribe);
 
-    // A room's screen starts only if its sharer is still in the room checked and it is still free:
-    // a move during the wait for LiveKit could have brought them where someone else shares.
+    // The room's screen starts only if its sharer is still in that room and it is still free:
+    // a move while LiveKit answered could put them where someone else shares.
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (voiceRoom && screen && !m->screen) {
         if (!registry_->startRoomScreen(userId, m->roomId, now)) {
@@ -246,8 +246,7 @@ QJsonArray CallService::membersJson(uint64_t channelId) const {
 
     for (const CallRegistry::Member& m : members) {
         const CallRegistry::Moderation mod = registry_->moderation(m.userId);
-        // Only what differs from the default a reader takes (false, 0, empty; voice on): the list goes to everyone
-        // who sees the channel on every change, and with a full call most of each entry would say nothing.
+        // Only fields off the reader's default (false, 0, empty; voice on): every viewer gets the list on every change.
         QJsonObject o{ { "id", QString::number(m.userId) } };
         const auto flag = [&o](const char* key, bool on) { if (on) o[QLatin1String(key)] = true; };
         flag("muted", m.muted);
@@ -460,7 +459,7 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
         }
         bool ok = held && q.exec();
 
-        // Its roles, and the roles that go straight on its stage, replaced whole.
+        // Its entry roles and stage speaker roles, replaced whole.
         for (const auto& [table, roles] : { std::pair{ "voice_room_roles", &room.roles }, std::pair{ "voice_room_speakers", &room.speakerRoles } }) {
             ok = ok && rowseal::deleteRows(db, QString::fromLatin1(table), QStringLiteral("room_id = :id"), byRoom);
             for (quint64 role : *roles) {
@@ -723,7 +722,7 @@ bool CallService::allowStageFlip(uint64_t roomId) {
 
     std::lock_guard<std::mutex> lock(flipMutex_);
 
-    // Entries older than the wait are of no use: the table is as big as the switches of the last few seconds.
+    // Entries older than the wait go, so the table holds only the last few seconds' switches.
     for (auto it = stageFlips_.begin(); it != stageFlips_.end();)
         it = now - it.value() >= kStageFlipMs ? stageFlips_.erase(it) : std::next(it);
 
@@ -756,8 +755,7 @@ void CallService::expireRooms() {
 }
 
 void CallService::pruneRooms() {
-    // No channels known at all is a cache that failed to load, not a server
-    // whose channels all went: nothing is removed on its word.
+    // No channels at all is a cache that failed to load: nothing is removed on its word.
     if (ctx_.channels.allChannels().empty()) return;
 
     const QVector<model::RoleDef> roles = ctx_.roles.roles();
@@ -826,7 +824,7 @@ void CallService::pruneRooms() {
 void CallService::sweep() {
     expireRooms();
 
-    // Whoever LiveKit did not take a change for gets another try, a few in all, before the full sweep's turn.
+    // Grants LiveKit did not take are tried again, a few times, before the full sweep's turn.
     QHash<uint64_t, int> retries;
     {
         std::lock_guard<std::mutex> lock(retryMutex_);

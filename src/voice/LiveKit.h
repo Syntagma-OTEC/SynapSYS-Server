@@ -16,30 +16,21 @@ namespace synapsys::services {
     /**
      * @brief The media server calls go through, as this server sees it: join tickets and its server API.
      *
-     * LiveKit runs beside this server and carries every call's sound and
-     * pictures; this server never touches them. It decides who may join and
-     * what they may send, and says so in a ticket (a token signed with the
-     * shared API secret) that LiveKit checks. LiveKit only ever sees account
-     * ids ("u<id>") and channel ids ("c<id>"), never a name.
+     * LiveKit carries every call's sound and pictures; this server never touches them. It decides who may
+     * join and what they may send, in a ticket signed with the shared API secret that LiveKit checks.
+     * LiveKit only ever sees ids, never a name: accounts "u<id>" (in DM calls "u<id>.<device>"), channel rooms "c<id>"
+     * and DM rooms "d<a>_<b>".
      *
-     * Configured by LIVEKIT_URL (what clients connect to), LIVEKIT_API_URL
-     * (how this server reaches LiveKit's server API; by default LIVEKIT_URL
-     * over http or https), LIVEKIT_API_KEY and LIVEKIT_API_SECRET. Without
-     * all of them, or with a secret shorter than LiveKit accepts, calls are off.
-     * The server API takes plain http only on this machine or the local
-     * network: every call carries an admin token. Clients get a ws:// address
-     * under the same rule: over it anyone on the way reads the ticket and sees
-     * who joins. LIVEKIT_TLS_PIN (SHA-256 fingerprints of the certificate at
-     * the wss:// address, commas between them) lets clients, and this server's
-     * own calls to that address, trust that certificate and no other, e.g. a
-     * self-signed one for a LiveKit reached by IP address.
+     * Configured by LIVEKIT_URL (for clients), LIVEKIT_API_URL (the server API; by default LIVEKIT_URL over
+     * http or https), LIVEKIT_API_KEY and LIVEKIT_API_SECRET. Any missing, or a secret too short, turns calls off.
+     * Plain http and ws:// only on this machine or the local network: every API call carries an admin token, and
+     * over ws:// anyone on the way reads the ticket and sees who joins. LIVEKIT_TLS_PIN (SHA-256 fingerprints,
+     * commas between) makes clients and this server's own calls to the wss:// address trust that certificate
+     * and no other, e.g. a self-signed one for a LiveKit reached by IP address.
      *
-     * The server API calls block for at most kTimeoutMs on their own event
-     * loop: make them from worker threads only, never from the reactor. Each
-     * thread keeps its own network manager, so a connection to LiveKit is reused
-     * rather than made (and its TLS handshake done) for every call. After two
-     * calls in a row got no answer, none is made for kBreakerMs: they fail at
-     * once, so a LiveKit that is down does not hold a worker for each request.
+     * API calls block for at most twice kTimeoutMs on their own event loop: worker threads only, never the reactor.
+     * Each thread keeps its own network manager, so connections and TLS handshakes are reused. After two calls
+     * in a row got no answer, calls fail at once for kBreakerMs, so a LiveKit that is down holds no worker.
      */
     class LiveKit {
     public:
@@ -56,7 +47,7 @@ namespace synapsys::services {
         /** @brief How long a ticket may be used to join, in seconds. */
         static constexpr int kTicketSeconds = 60;
 
-        /** @brief The longest any server API call may take, in milliseconds. */
+        /** @brief How long a server API call may stall, in milliseconds; the wait gives up at twice this. */
         static constexpr int kTimeoutMs = 3000;
 
         /** @brief How long the server API is not asked at all after it failed twice running, in milliseconds. */
@@ -107,21 +98,14 @@ namespace synapsys::services {
         /** @return LiveKit's name for an account. */
         static QString identityFor(uint64_t userId) { return QStringLiteral("u%1").arg(userId); }
 
-        /**
-         * @return LiveKit's name for one device of an account, in a direct-message call:
-         *         each device of an account joins as itself, so two of them never take each other's place.
-         */
+        /** @return LiveKit's name for one device in a direct-message call: each joins as itself, so two never displace each other. */
         static QString identityForDevice(uint64_t userId, const QString& deviceId) {
             return QStringLiteral("u%1.%2").arg(userId).arg(deviceId);
         }
 
         /**
          * @brief A ticket to join one call.
-         * @param room The call's room (roomFor()).
-         * @param identity Who joins (identityFor()).
-         * @param sources What they may send, Source bits; none makes a listener.
-         * @param canSubscribe Whether they may hear and see the others.
-         * @param nowSeconds The time, in seconds since the epoch.
+         * @p sources: Source bits; none makes a listener. @p canSubscribe: may hear and see the others. @p nowSeconds: epoch seconds.
          * @return The signed token, valid for kTicketSeconds; empty while calls are off.
          */
         QString joinToken(const QString& room, const QString& identity, quint8 sources, bool canSubscribe,
@@ -135,9 +119,7 @@ namespace synapsys::services {
 
         /**
          * @brief Changes what @p identity may send and receive in @p room, at once. Blocks.
-         *
-         * A track they may no longer send is taken down by LiveKit.
-         * @return true once LiveKit took it, or they are not in the room.
+         * LiveKit takes down a track they may no longer send. @return true once LiveKit took it, or they are not in the room.
          */
         bool setPermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
 
@@ -147,16 +129,10 @@ namespace synapsys::services {
         /** @brief setPermissions(), telling apart a change LiveKit took from one it could not apply. Blocks. */
         Change updatePermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
 
-        /**
-         * @brief Who is in @p room now, by identity (Twirp ListParticipants). Blocks.
-         * @return Their identities (none for a room LiveKit does not have); nothing when LiveKit did not answer.
-         */
+        /** @brief Who is in @p room now, by identity. Blocks. @return Empty for a room LiveKit lacks; nothing when it did not answer or refused. */
         std::optional<QStringList> participants(const QString& room) const;
 
-        /**
-         * @brief Every room LiveKit has now, by name (Twirp ListRooms, with a token that may list rooms and nothing else). Blocks.
-         * @return Their names; nothing when LiveKit did not answer.
-         */
+        /** @brief Every room LiveKit has, by name, asked with a token that may only list rooms. Blocks. @return nothing on no answer or an error. */
         std::optional<QStringList> rooms() const;
 
         /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections. */
@@ -174,10 +150,8 @@ namespace synapsys::services {
     private:
         /**
          * @brief One server API call: POST /twirp/livekit.RoomService/@p method.
-         * @param room The one room its admin token is for; empty: a token that only lists rooms.
-         * @param status Set to the HTTP status, or 0 when nothing came back.
-         * @param maxBytes The largest answer taken; a longer one counts as none.
-         * @return The answer's body.
+         * @p room: the one room its admin token is for; empty: a token that only lists rooms. @p status: the HTTP status,
+         *        0 when nothing came back. @p maxBytes: a longer answer counts as none. @return The answer's body.
          */
         QByteArray call(const QString& method, const QString& room, const QJsonObject& body, int* status,
                         qint64 maxBytes = kMaxAnswerBytes) const;

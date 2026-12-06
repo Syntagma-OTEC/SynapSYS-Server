@@ -46,8 +46,7 @@ bool CallRegistry::join(uint64_t channelId, const Member& member, Key& key, Depa
     std::lock_guard<std::mutex> lock(mutex_);
     left = {};
 
-    // Already there: a second connection of theirs takes the place over, as at
-    // LiveKit, in the room they were in. The new one has had no route yet.
+    // Already there: their new connection takes the place over, as at LiveKit, in the same room; it has no route yet.
     if (callOf_.value(member.userId, 0) == channelId) {
         Call& call = calls_[channelId];
         for (Member& m : call.members) {
@@ -219,12 +218,10 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
 
     auto has = [](const std::vector<uint64_t>& list, uint64_t id) { return std::find(list.cbegin(), list.cend(), id) != list.cend(); };
 
-    // Who hears whom: a broadcast reaches the whole call, a whisper its
-    // targets alone, anything else the speaker's own room. A whisper skips
-    // whoever blocked the whisperer or was blocked by them, without a word.
-    // Routes sit in a vector by member position, made whole before any
-    // reference is taken: a hash that grows moves its values, and the speaker's
-    // own route would dangle.
+    // A broadcast reaches the whole call, a whisper its targets alone, anything else the speaker's room.
+    // A whisper silently skips anyone who blocked the whisperer or was blocked by them.
+    // Routes sit in a vector sized before any reference is taken: a growing hash would move them and the
+    // speaker's own route would dangle.
     std::vector<Member>& members = it->members;
     std::vector<Route> routes(members.size());
     for (size_t s = 0; s < members.size(); ++s) {

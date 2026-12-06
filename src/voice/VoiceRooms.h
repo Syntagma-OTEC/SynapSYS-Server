@@ -13,12 +13,8 @@ namespace synapsys::services {
     /**
      * @brief The rooms of each voice channel, and the channel's voice settings.
      *
-     * Every voice channel has a lobby, room 0, which is not stored and has no
-     * settings. Rooms sit one level under it. Permanent rooms are kept in
-     * voice_rooms by CallService and loaded here; temporary ones live here
-     * only, as calls do, and go some minutes after their last person left.
-     *
-     * Who is in which room is CallRegistry's; this holds what a room is.
+     * The lobby, room 0, is not stored. CallService keeps permanent rooms in voice_rooms; temporary ones live here
+     * only and go kTemporaryGraceMs after their last person left. Who is in which room is CallRegistry's.
      * Thread-safe; every method takes one lock for its whole work.
      */
     class VoiceRooms {
@@ -69,7 +65,6 @@ namespace synapsys::services {
             }
         };
 
-        /** @brief One room. */
         struct Room {
             uint64_t id = 0;
             uint64_t channelId = 0;
@@ -82,9 +77,8 @@ namespace synapsys::services {
             uint64_t createdBy = 0;
             int position = 0;                ///< Order among the permanent ones.
 
-            // A stage: speakers, heard by everyone in the room, and an audience that only listens. Its limit is the
-            // audience's, 1 to kMaxAudience; the speakers come on top of it
-            // and never count against it.
+            // A stage: speakers heard by the whole room, and an audience that only listens.
+            // Its limit is the audience's, 1 to kMaxAudience; speakers never count against it.
             bool stage = false;
             QVector<quint64> speakerRoles;   ///< Whoever holds one goes on stage on joining, with Speak.
             int maxSpeakers = kDefaultSpeakers;  ///< 1 to kMaxSpeakers.
@@ -116,7 +110,6 @@ namespace synapsys::services {
         /** @return Room @p roomId of @p channelId, if it has one by that id. */
         std::optional<Room> room(uint64_t channelId, uint64_t roomId) const;
 
-        /** @return How many rooms @p channelId has. */
         int count(uint64_t channelId) const;
 
         /** @return The next position for a permanent room of @p channelId. */
@@ -134,12 +127,7 @@ namespace synapsys::services {
         /** @return Every channel with rooms or settings of its own. */
         std::vector<uint64_t> channels() const;
 
-        /**
-         * @brief Which of @p channelId's rooms have people in them now.
-         *
-         * A temporary room counts as empty from the first time it is seen so,
-         * and its time starts again once someone is in it.
-         */
+        /** @brief Notes which of @p channelId's rooms have people in them. A temporary room's empty time starts when first seen empty and clears while someone is in it. */
         void noteOccupied(uint64_t channelId, const QSet<uint64_t>& occupied, qint64 nowMs);
 
         /** @return The temporary rooms empty for kTemporaryGraceMs by @p nowMs; they are still here. */

@@ -32,9 +32,7 @@ namespace {
 
     /**
      * @return Whether @p url is close enough for plain http: this machine or the local network.
-     *
-     * Every server API call carries an admin token; across the internet it
-     * must go over https, or anyone on the way could reuse it for a minute.
+     * Every server API call carries an admin token; over http across the internet anyone on the way could reuse it for a minute.
      */
     bool isNearby(const QUrl& url) {
         if (url.host() == QLatin1String("localhost")) return true;
@@ -44,9 +42,7 @@ namespace {
 
     /**
      * @return This thread's network manager, made on first use and ended with the thread.
-     *
-     * It keeps connections to LiveKit alive between calls. QThreadStorage deletes it while the thread's
-     * event data is still there, which a thread_local object could not promise.
+     * It keeps connections to LiveKit alive. QThreadStorage deletes it while the thread's event data still exists; thread_local could not.
      */
     QNetworkAccessManager& threadManager() {
         static QThreadStorage<QNetworkAccessManager*> managers;

@@ -3,11 +3,8 @@
  * @brief Watch together: a video from a media channel played in step in a streaming channel's call.
  * @author SashexSRB
  *
- * The server holds only where the video is, never the video: which item, from
- * which media channel, who hosts it, the position it was at when last set,
- * when that was, and whether it plays. Every viewer downloads its own copy
- * and plays it there. One session a channel, in memory only: a restart ends
- * them all, as it ends the calls they are in.
+ * The server holds only where the video is, never the video: every viewer downloads and plays its own copy.
+ * One session a channel, in memory only: a restart ends them all, as it ends their calls.
  */
 #pragma once
 
@@ -62,8 +59,7 @@ namespace synapsys::services {
 
         /**
          * @brief Plays, pauses or moves the session, from where it is now.
-         * @param positionMs Where to, for a seek; -1 to stay where it is.
-         * @return The session as it is now; nothing for none.
+         * @p positionMs: where to, for a seek; -1 to stay. @return The session as it is now; nothing for none.
          */
         std::optional<Session> control(uint64_t channelId, std::optional<bool> playing, qint64 positionMs, qint64 nowMs);
 
@@ -76,10 +72,7 @@ namespace synapsys::services {
         /** @brief Ends a session. @return Whether there was one. */
         bool end(uint64_t channelId);
 
-        /**
-         * @brief Someone left a call: their place in its session goes; the host leaving ends it.
-         * @return Whether the session changed, and whether it ended.
-         */
+        /** @brief Someone left a call: their place in its session goes; the host leaving ends it. @return {changed, ended}. */
         std::pair<bool, bool> left(uint64_t channelId, uint64_t userId);
 
         /** @return The channels whose sessions showed one of these items, those sessions ended. */
