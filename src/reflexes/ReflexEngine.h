@@ -3,27 +3,12 @@
  * @brief Runs the server's reflexes: hears what happens, and takes their steps on its own threads.
  * @author SashexSRB
  *
- * Handlers tell the engine what happened once their change is done: a member
- * joined, left, was given a role or lost one, wrote a message or reacted to
- * one. People use commands and actions, which the engine checks and runs, and
- * schedules come round on the Scheduler. It keeps every reflex in memory, and
- * a run is queued to the engine's own two threads, never taken in the handler
- * that heard of it.
- *
- * A reflex acts with the permissions of whoever saved it last. They are
- * checked when it is saved and again on every run, against the saver's roles
- * as they are then: a saver who left, was banned or lost what a step needs
- * pauses the reflex with the reason, until someone saves it again. Whoever
- * uses a command needs only to be allowed the command, not what it does.
- *
- * Nothing a reflex does sets a reflex off: its role changes are not reported
- * as events, its posts don't pass the chat handler, and the events it makes
- * are marked and never counted by a reflex watching a calendar, so reflexes
- * cannot set each other off in a loop.
- *
- * The engine's work is in three files: ReflexEngine.cpp hears and manages,
- * ReflexRunner.cpp takes the steps (waits, history and dry runs included),
- * ReflexAdmin.cpp answers the managers (tests, versions, schedules, values).
+ * Handlers report events once their change is done; schedules, waits and timed undos come round on the Scheduler.
+ * Every reflex is in memory; runs are queued to the engine's two threads, never taken in the handler that heard.
+ * A reflex acts as whoever saved it last, checked on save and on every run against their roles then: a saver who left,
+ * was banned or lost what a step needs pauses it until it is saved again. Whoever uses a command needs only to be
+ * allowed it, not what its steps do. Reflexes cannot set each other off in a loop: their role changes, posts and list
+ * items are never heard, and events an event-soon run makes are marked and never reminded of.
  */
 #pragma once
 
@@ -70,26 +55,16 @@ namespace synapsys::controller {
         /** @brief Runs of all reflexes together in a minute; past that runs are dropped. */
         static constexpr int kServerRunsPerMinute = 600;
 
-        /**
-         * @brief Of those, what members set off themselves: commands, actions, presses, picks, messages and
-         *        reactions. The rest is kept for protection, schedules and joins, whatever members do.
-         */
+        /** @brief Of those, what members set off (commands, actions, presses, picks, messages, reactions); the rest stays for protection, schedules and joins. */
         static constexpr int kMemberRunsPerMinute = 450;
 
         /** @brief Presses and picks one member makes in a minute, across every post. */
         static constexpr int kPressesPerMemberPerMinute = 20;
 
-        /**
-         * @brief Runs one member may set off in a minute across every reflex (commands, actions, words, reactions,
-         *        protection), past that theirs are dropped or answered BUSY, whatever the others do.
-         */
+        /** @brief Runs one member may set off in a minute across every reflex; past that theirs are dropped or answered BUSY. */
         static constexpr int kRunsPerMemberPerMinute = 40;
 
-        /**
-         * @brief Runs one member may set off in one reflex by what they write or react with, in a minute; their
-         *        excess is dropped without a word. It is under rx::kRunsPerMinute, so one member never fills
-         *        what pauses a reflex for everyone: it takes several at once.
-         */
+        /** @brief Runs a member's words or reactions set off in one reflex a minute, the rest dropped silently; under rx::kRunsPerMinute, so one member can't pause it. */
         static constexpr int kRunsPerActorPerMinute = 8;
 
         /** @brief Runs one person may have waiting in one reflex: a wait or a form they set off. */
@@ -120,11 +95,8 @@ namespace synapsys::controller {
 
         /**
          * @brief A member left: deleted their account, or had it deleted, or was banned.
-         * @param userId Who.
-         * @param username Their username, read before the account went.
-         * @param displayName Their display name, likewise; empty for none.
-         * @param announce false when they asked to leave no trace, so nothing names them.
-         * @param banned Whether they were banned, for the reason their reflexes pause.
+         * @p username, @p displayName (empty for none): read before the account went. @p announce: false when they
+         * asked to leave no trace, so nothing names them. @p banned: gives the reason their reflexes pause.
          */
         void memberLeft(uint64_t userId, const QString& username, const QString& displayName, bool announce, bool banned);
 
@@ -134,19 +106,10 @@ namespace synapsys::controller {
         /** @brief A person gave a member a role, or took one; never a reflex. */
         void roleChanged(uint64_t userId, quint64 roleId, bool given);
 
-        /**
-         * @brief A member picked a role for themselves in a Roles channel, or dropped one.
-         *
-         * Besides roleChanged(), which every role change is: this is for
-         * reflexes that listen to the page itself.
-         */
+        /** @brief A member picked or dropped a role in a Roles channel; for reflexes on that page, besides roleChanged(). */
         void rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked);
 
-        /**
-         * @brief A member added a list item, moved one to another column, or moved one into the last column.
-         *
-         * Only what members do by hand: an item a reflex makes or moves sets nothing off, so no reflex can feed itself.
-         */
+        /** @brief A member added a list item or moved one (into the last column too); by hand only, so no reflex feeds itself. */
         void listItem(model::reflex::Trigger trigger, uint64_t userId, uint64_t channelId, uint64_t itemId, const QString& column);
 
         /** @brief A post set for later went out, as its author: its title is read off the handler's thread. */
@@ -155,7 +118,6 @@ namespace synapsys::controller {
         /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
         void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
 
-        /** @brief A member added a reaction to a message. */
         void reactionAdded(uint64_t userId, uint64_t channelId, uint64_t messageId, const QString& key);
 
         // --- Commands and actions, for anyone, from a handler ---
@@ -184,7 +146,6 @@ namespace synapsys::controller {
         /** @return Every reflex not deleted, without its message texts. */
         QJsonArray summaries() const;
 
-        /** @return Whether every reflex is paused at once. */
         bool pausedAll() const { return pausedAll_.load(); }
 
         /** @return One reflex's definition and summary; nothing for one that is not there. */
@@ -199,13 +160,9 @@ namespace synapsys::controller {
 
         /**
          * @brief Makes or changes a reflex, checking it against what the saver may do.
-         * @param actorId The saver, from now on the one it acts as.
-         * @param id The reflex; 0 to make one.
-         * @param definition As the client sent it.
-         * @param enabled Whether it is on.
-         * @param picture A PNG as base64, "" for the standard one, nullopt to keep it.
-         * @param confirmEveryone The saver was asked, and agreed, that anyone may use it though it hands out roles.
-         * @param restoredFrom The version it brings back, for the audit log and the versions; 0 for a save.
+         * @p actorId: the saver, from then on the one it acts as. @p id: 0 to make one. @p definition: as the client sent it.
+         * @p picture: PNG as base64, "" for the standard one, nullopt to keep it. @p confirmEveryone: the saver agreed
+         * anyone may use it though it hands out roles. @p restoredFrom: the version brought back, for the audit log; 0 for a save.
          */
         SaveResult save(uint64_t actorId, uint64_t id, const QJsonObject& definition, bool enabled,
                         const std::optional<QString>& picture, bool confirmEveryone, int restoredFrom = 0);
@@ -219,11 +176,7 @@ namespace synapsys::controller {
          */
         QString takeOver(uint64_t actorId, uint64_t channelId);
 
-        /**
-         * @brief Switches a reflex on or off. Switching one on lifts its pause, and is checked as a save is:
-         *        NEEDS_CONFIRM unless @p confirmEveryone, when it would let anyone hand out roles.
-         * @return Its error empty when switched.
-         */
+        /** @brief Switches a reflex on or off; on lifts its pause and is checked as a save is, as its saver: NEEDS_CONFIRM, unless @p confirmEveryone, when anyone could set off its role or moderation steps. */
         SaveResult setEnabled(uint64_t actorId, uint64_t id, bool enabled, bool confirmEveryone);
 
         /** @brief Pauses or resumes every reflex at once, and every run waiting. */
@@ -233,11 +186,8 @@ namespace synapsys::controller {
 
         /**
          * @brief Runs a definition dry, as it would run now: nothing is posted, given or kept, and waits are skipped.
-         * @param actorId Who tests it, as the one it would act as.
-         * @param id The reflex it is, so a command is not taken by itself; 0 for a new one.
-         * @param definition As the editor has it, saved or not.
-         * @param pretend What set it off: {member?, options?, text?, channel?}.
-         * @param refused Why it could not be run, as a save would be refused.
+         * @p actorId: the tester, acted as. @p id: so a command is not taken by itself; 0 for a new one. @p pretend: what
+         * set it off, {member?, options?, text?, channel?}. @p refused: why it could not run, as a save would be refused.
          * @return One line for what set it off, each condition and each step: {where, step?, what, args, text?, ok}.
          */
         QJsonArray test(uint64_t actorId, uint64_t id, const QJsonObject& definition, const QJsonObject& pretend, SaveResult& refused);
@@ -285,10 +235,7 @@ namespace synapsys::controller {
         /** @brief A press of a post's button: checked, the post decided if it decides, the button's steps run. */
         UseResult press(uint64_t userId, uint64_t messageId, int button);
 
-        /**
-         * @brief A pick from a post's dropdown of roles: @p roles is what they want of its roles now. One at a time,
-         *        it swaps; several, the newly picked are given and the unpicked taken. Run as the saver's role steps.
-         */
+        /** @brief A pick from a post's role dropdown, @p roles the wanted set: one at a time swaps (none keeps what is held), several give the new and take the unpicked; run as the saver's role steps. */
         UseResult pick(uint64_t userId, uint64_t messageId, const QVector<quint64>& roles);
 
         /** @brief A form's answers, from whom it asked: the run carries on with them. */
@@ -314,7 +261,6 @@ namespace synapsys::controller {
         /** @return The persona of a reflex, deleted ones too; empty for one never known. */
         Persona personaOf(uint64_t id) const;
 
-        /** @return A reflex's name as it is now; empty for none. */
         QString nameOf(uint64_t id) const;
 
         /** @return The reflexes' pictures among these hashes, for the avatar request. */
@@ -400,7 +346,6 @@ namespace synapsys::controller {
             bool needsText = false;            ///< Whether any of them reads the words: a flood is only counted.
         };
 
-        /** @brief How a run is going: what it has, what it has done. */
         struct Run;
 
         /** @brief Where a run goes after a list of steps or one step. */
@@ -408,7 +353,6 @@ namespace synapsys::controller {
 
         // --- ReflexEngine.cpp ---
 
-        /** @brief Hands an event to the reflexes waiting for it. */
         void dispatch(const Event& event);
         /** @return The event of @p trigger naming @p userId once a live reflex @p listens; nullopt otherwise, or while stopped or paused. */
         template <typename Listens> std::optional<Event> heardBy(model::reflex::Trigger trigger, uint64_t userId, Listens listens) const;
@@ -419,10 +363,7 @@ namespace synapsys::controller {
         /** @return Whether @p userId holds one of @p roles (@everyone is anyone); the owner and Administrators always may. */
         bool mayUse(const QVector<quint64>& roles, uint64_t userId) const;
 
-        /**
-         * @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now.
-         * @param budgetOnly A press or a pick: only the server's budget, as they are counted per member (admitPress).
-         */
+        /** @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now. @p budgetOnly: a press or pick, server budget only. */
         UseResult admit(uint64_t id, uint64_t personId, bool budgetOnly = false);
 
         /** @brief A press or a pick: once per post every few seconds and so many a minute per member, then admit(). */
@@ -430,8 +371,8 @@ namespace synapsys::controller {
 
         /**
          * @brief Reads a command's options into an event, every one by its rules.
-         * @param viewerId Whose sight a channel option is checked against: the user, or for a test the tester.
-         * @param lenient For a test: a required option left out is shown by its name, not refused.
+         * @p viewerId: whose sight a channel option is checked against (the user, or the tester). @p lenient: for a
+         * test, a required option left out is shown by its name, not refused.
          */
         bool readOptions(const model::reflex::Definition& def, uint64_t userId, uint64_t viewerId, const QJsonObject& options,
                          Event& event, UseResult& refused, bool lenient) const;
@@ -457,10 +398,7 @@ namespace synapsys::controller {
         /** @brief Sends the summaries to every manager online, and each person online what they may use. */
         void broadcastNow();
 
-        /**
-         * @brief Sends a frame to every manager online.
-         * @param channel A channel it names: a manager who can't see it gets the frame without args.channel.
-         */
+        /** @brief Sends a frame to every manager online; one who can't see @p channel gets it without args.channel. */
         void sendToManagers(quint32 magic, const QJsonObject& body, uint64_t channel = 0);
 
         /** @brief A role given for a while is taken back when the time is up. */
@@ -505,13 +443,11 @@ namespace synapsys::controller {
         /** @brief Takes steps in order from where @p resume says, if it says. */
         Flow runList(const std::vector<model::reflex::Step>& steps, Run& run, int depth, const QVector<int>& resume);
 
-        /** @brief Takes one step. */
         Flow runStep(const model::reflex::Step& step, Run& run, int depth);
 
         /** @brief Takes the conditions and steps of a run that has its definition, event and values. */
         void execute(Run& run, const QVector<int>& resume);
 
-        /** @return Whether a condition holds for this run. */
         bool holds(const model::reflex::Condition& c, Run& run);
 
         /** @return The account a subject names in this run; 0 for none. */
@@ -526,10 +462,8 @@ namespace synapsys::controller {
         /** @brief Fills a template in, saved values read as they are now; nullopt when it can't be. */
         std::optional<QString> renderFor(const QString& text, Run& run, bool ping, bool plain = false) const;
 
-        /** @brief Keeps a run in its reflex's history. */
         void recordRun(const Run& run, const QString& state);
 
-        /** @brief Arms a run waiting, at its time. */
         void armRun(uint64_t runId, qint64 dueMs);
         /** @brief Writes a waiting run's row and arms it; the place kept for it is given back when it cannot be written. */
         void putByWaiting(services::MessageDatabase::ReflexRow row);
@@ -549,7 +483,6 @@ namespace synapsys::controller {
             qint64 deleteAt = 0;       ///< A close step set a time; 0 for none.
         };
 
-        /** @return A Made as its stored row says. */
         Made madeFrom(const services::MessageDatabase::ReflexRow& row) const;
 
         Flow runCreateChannel(const model::reflex::Step& step, Run& run);
@@ -577,7 +510,6 @@ namespace synapsys::controller {
         std::optional<Posted> usablePost(uint64_t userId, uint64_t messageId, UseResult& refused) const;
         /** @brief The saver a post's reflex acts as now; NOT_FOUND when it is gone or off, PAUSED when they may not act. */
         UseResult actingSaver(uint64_t reflex, uint64_t& saver);
-        /** @return What a press or a pick of a post sets off, by @p userId. */
         Event presserEvent(const Posted& posted, uint64_t userId, uint64_t messageId) const;
         /** @return Whether reflex @p run.id is here and on; its saver, persona and picture then go into @p run. */
         bool actAs(Run& run) const;
@@ -594,7 +526,6 @@ namespace synapsys::controller {
         /** @return The lock a post is decided under: one of a few, by its id. */
         std::mutex& postLock(uint64_t messageId) { return postLocks_[messageId % postLocks_.size()]; }
 
-        /** @brief Seals and opens a post's decision. */
         QString sealDecided(const QJsonObject& decided, uint64_t messageId) const;
         QJsonObject openDecided(const QString& sealed, uint64_t messageId) const;
         bool postLook(Run& run, const model::reflex::Step& step, uint64_t channelId, const QString& text, bool answer);
@@ -680,9 +611,8 @@ namespace synapsys::controller {
         services::RateLimiter serverBudget_;
 
         // Lock order: manageMutex_ -> persistMutex_ / indexMutex_ -> mutex_; usesMutex_ -> mutex_ (admitPress).
-        // A post's lock is held only around the database and the queue (and postDefsMutex_ and the value store,
-        // which take nothing further). None of them is taken while mutex_ is held, and RoleService, the
-        // database and the client state come after all of them.
+        // A post's lock covers only the database and the queue (and postDefsMutex_ and the value store, which take
+        // nothing further). None of these is taken under mutex_; RoleService, the database and client state come after all.
         services::RateLimiter memberBudget_;                    ///< What members set off themselves, within serverBudget_.
         std::array<std::mutex, 16> postLocks_;                  ///< Around deciding a post, by its id.
         std::mutex persistMutex_;                               ///< Around writing a reflex's record.

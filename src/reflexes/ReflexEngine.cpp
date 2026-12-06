@@ -89,12 +89,7 @@ namespace synapsys::controller {
             return v.isString() ? QJsonValue(cleanName(v.toString())) : v;
         }
 
-        /**
-         * @brief Cleans the words a post shows as they are and a form asks with, through every list of steps:
-         *        button labels, the dropdown's placeholder, card field names, a form's title, description,
-         *        questions and choices. Nothing that changes how they read is kept; what is filled in at a run
-         *        is cleaned as it is filled.
-         */
+        /** @brief Cleans the words posts show and forms ask, in nested steps too, of what changes how they read; run values are cleaned as filled. */
         QJsonArray cleanSteps(const QJsonArray& steps);
 
         QJsonObject cleanStep(QJsonObject s) {
@@ -206,8 +201,7 @@ namespace synapsys::controller {
         loadValues();
         const rx::Catalog catalog = values_.catalog();
 
-        // Runs that wait, with whom each is for, opened before the lock: each at its time, those due while the
-        // server was down now.
+        // Waiting runs, opened before the lock: each at its time, those due while the server was down now.
         QHash<uint64_t, Waiting> waitingRows;
         for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Waiting)) {
             const QJsonObject data = openRow(row.data, row.id);
@@ -265,7 +259,7 @@ namespace synapsys::controller {
 
     template <typename Listens>
     std::optional<ReflexEngine::Event> ReflexEngine::heardBy(rx::Trigger trigger, uint64_t userId, Listens listens) const {
-        // Read only when a live reflex listens; then the member from those kept in memory.
+        // Nothing is read unless a live reflex listens; the member comes from memory.
         bool listening = false;
         {
             std::shared_lock lock(mutex_);
@@ -283,7 +277,6 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::memberJoined(uint64_t userId) {
-        // Heard by a reflex that listens for joins, or counts them for a wave.
         const auto e = heardBy(rx::Trigger::MemberJoin, userId, [](const rx::Definition& d) {
             return d.trigger == rx::Trigger::MemberJoin || d.trigger == rx::Trigger::JoinWave;
         });
@@ -360,7 +353,6 @@ namespace synapsys::controller {
         e.itemId = itemId;
         e.itemColumn = column;
 
-        // Its title and its column's name, opened with the list's key; the list by name.
         const uint32_t key = ctx_.messages.getChannelKey(channelId);
         const auto opened = [&key](const QString& sealed) {
             try {
@@ -390,7 +382,6 @@ namespace synapsys::controller {
         e.channelId = channelId;
         e.messageId = messageId;
 
-        // Its title, opened with the channel's key; the channel by name.
         QString title;
         try {
             const QString plain = QString::fromStdString(NCCrypt(ctx_.messages.getChannelKey(channelId)).msgDecrypt(sealedContent.toStdString()));
@@ -410,9 +401,8 @@ namespace synapsys::controller {
         }
         if (!index || index->channels.isEmpty()) return;
 
-        // Only if one listens here; its words are read and matched on an engine thread. Messages queue only
-        // below what is kept for people using reflexes: a busy chat never keeps a command or a press out.
-        // A thread listens as the channel it belongs to: a reflex scoped there must not be bypassed by posting in a thread.
+        // Matched on an engine thread. Messages queue only below the share kept for uses: a busy chat never keeps a command or press out.
+        // A thread counts as its channel, so posting in a thread cannot bypass a reflex scoped there.
         const uint64_t scope = ctx_.channels.permissionsFrom(channelId);
         bool here = false;
         for (auto it = index->channels.constBegin(); it != index->channels.constEnd() && !here; ++it)
@@ -436,7 +426,6 @@ namespace synapsys::controller {
                 }
             }
 
-            // Every reflex whose words are in it, in one pass, and those that listen to every message.
             QVector<uint64_t> found = index->anyWords;
             if (!index->matcher.empty())
                 for (int owner : index->matcher.match(reflexes::foldForMatching(model::search::searchable(plain).text)))
@@ -458,7 +447,6 @@ namespace synapsys::controller {
                 run(id, e);
             }
 
-            // What protection counts, one reflex at a time.
             for (uint64_t id : index->protection) protect(id, e, plain);
         });
     }
@@ -545,7 +533,6 @@ namespace synapsys::controller {
             }
         }
 
-        // Each on its own terms: its cooldown, its rate, its pause.
         for (uint64_t id : waiting)
             if (admit(id, event.memberId).error.isEmpty()) queue(id, event);
     }
@@ -590,7 +577,6 @@ namespace synapsys::controller {
                 return result;
             }
 
-            // Its cooldown: once per member or person, or once overall, in so long.
             const qint64 cooldownMs = static_cast<qint64>(e.def->cooldownSeconds) * 1000;
             const qint64 last = e.def->cooldown == rx::Cooldown::Overall ? e.lastOverall
                               : e.def->cooldown == rx::Cooldown::PerMember ? e.lastByMember.value(personId, 0) : 0;
@@ -731,7 +717,6 @@ namespace synapsys::controller {
         QJsonArray messages, members;
         std::shared_lock lock(mutex_);
         for (const Entry& e : entries_) {
-            // What it is first: only actions are asked who may use them.
             if (e.rec.deleted || !e.rec.enabled || !e.def) continue;
             if (e.def->trigger != rx::Trigger::MessageAction && e.def->trigger != rx::Trigger::MemberAction) continue;
             if (!mayUse(e.def->roles, userId)) continue;
@@ -751,7 +736,6 @@ namespace synapsys::controller {
             return result;
         };
 
-        // The command, as one the user may use in this channel.
         uint64_t id = 0;
         Def def;
         {
@@ -804,7 +788,6 @@ namespace synapsys::controller {
             return false;
         };
 
-        // Every option by its rules, nothing it does not have.
         for (auto it = options.begin(); it != options.end(); ++it) {
             bool known = false;
             for (const rx::Option& o : def.options) known |= o.name == it.key();
@@ -869,7 +852,7 @@ namespace synapsys::controller {
                 }
 
                 case rx::OptionType::Channel: {
-                    // One the viewer sees: whoever uses it, or in a test whoever tests it, so a test never names a channel hidden from them.
+                    // One the viewer (user or tester) sees, so a test never names a channel hidden from them.
                     const uint64_t picked = v.toString().toULongLong();
                     if (picked == 0 || !ctx_.channels.channelExists(picked)
                         || !hasPermission(channelPermissions(ctx_, viewerId, QString::number(picked)), ViewChannel))
@@ -953,7 +936,6 @@ namespace synapsys::controller {
                 event.memberDisplay = author.displayName();
             }
 
-            // Its words, as plain as a search sees them, and no longer than a quote.
             event.messageText = quoteOfMessage(channel, message->content());
         } else {
             const User target = targetId ? memberOf(targetId) : User();
@@ -999,9 +981,8 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::armWait(const MessageDatabase::ReflexWait& wait) {
-        // Taken back on an engine thread: the Scheduler's own thread only hands it on, so many falling due at once
-        // never hold up a time-out or a lock that ends. Keyed by member and role, as the record is: giving it
-        // again replaces the job of the first time, so the time starts over and the old job never takes it back.
+        // Taken back on an engine thread, so many due at once never hold up the Scheduler's own thread. Keyed by
+        // member and role as the record is: giving it again replaces the old job, so the time starts over.
         const QString key = reflexWaitKey(wait.userId, wait.roleId);
         ctx_.services.scheduler.at(wait.dueMs, key, [this, wait] {
             if (stopping_) return;
@@ -1088,8 +1069,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::persist(uint64_t id, bool whole) {
-        // Copied and written in one turn: a write can never land after a newer one and undo it. Only a save
-        // writes the definition, persona and picture; a run or a pause writes what it changed.
+        // Copied and written in one turn, so a write never lands after a newer one. Runs and pauses write only their state.
         std::lock_guard writing(persistMutex_);
         MessageDatabase::ReflexRecord rec;
         {
@@ -1114,14 +1094,13 @@ namespace synapsys::controller {
         if (e.def) {
             o["name"] = e.def->name;
 
-            // Without its words: the trigger as the definition has it, less the options' rules and the words it hears.
+            // The trigger without its words: options and words only as counts.
             QJsonObject trigger = rx::toJson(*e.def)["trigger"].toObject();
             if (trigger.contains("options")) trigger["options"] = static_cast<int>(e.def->options.size());
             if (trigger.contains("words")) trigger["words"] = static_cast<int>(e.def->words.size());
             o["trigger"] = trigger;
             if (!e.def->notes.isEmpty()) o["notes"] = e.def->notes;
 
-            // When a schedule runs next, if it is on.
             if (e.def->trigger == rx::Trigger::Schedule && e.rec.enabled)
                 if (const auto next = reflexes::nextRun(e.def->schedule, nowMs())) o["nextRun"] = static_cast<double>(*next);
 
@@ -1167,7 +1146,6 @@ namespace synapsys::controller {
         for (const Entry& e : entries_)
             if (!e.rec.deleted) shown.push_back(&e);
 
-        // The oldest first, as they were made.
         std::sort(shown.begin(), shown.end(), [](const Entry* a, const Entry* b) {
             return a->rec.createdMs != b->rec.createdMs ? a->rec.createdMs < b->rec.createdMs : a->rec.id < b->rec.id;
         });
@@ -1217,7 +1195,6 @@ namespace synapsys::controller {
         };
         const quint64 serverPerms = ctx_.roles.serverPermissions(saver);
 
-        // The saver may do it in a channel: see it, and hold the permission there.
         const auto mayIn = [&](quint64 channel, Permission permission, const QString& at) {
             const quint64 perms = channelPermissions(ctx_, saver, QString::number(channel));
             if (hasPermission(perms, ViewChannel) && hasPermission(perms, permission)) return QString();
@@ -1448,14 +1425,12 @@ namespace synapsys::controller {
     QString ReflexEngine::checkAgainstServer(uint64_t saver, uint64_t id, const rx::Definition& d, bool confirmEveryone,
                                              QJsonObject& details) const {
 
-        // What sets it off: roles that can be held, channels shown as their messages.
         if (d.triggerRole != 0 && !roleThere(ctx_, d.triggerRole, false))
             return refusedAt(details, QStringLiteral("trigger.role"), "ROLE_NOT_FOUND");
         for (quint64 role : d.roles)
             if (!roleThere(ctx_, role, true))
                 return refusedAt(details, QStringLiteral("trigger.roles"), "ROLE_NOT_FOUND", { { "role", QString::number(role) } });
 
-        // A calendar for what is about to start, a Roles channel for a pick; a chat channel for everything else.
         const auto listensIn = [&](quint64 channel) {
             if (!ctx_.channels.channelExists(channel)) return false;
             const ChannelType type = ctx_.channels.channelType(channel);
@@ -1471,7 +1446,6 @@ namespace synapsys::controller {
             if (!listensIn(channel) || !hasPermission(channelPermissions(ctx_, saver, QString::number(channel)), ViewChannel))
                 return refusedAt(details, QStringLiteral("trigger.channels"), "CHANNEL_NOT_FOUND", { { "channel", QString::number(channel) } });
 
-        // A column moved into, of the one list named: one it has.
         if (d.trigger == rx::Trigger::ListItemMoved && !d.triggerColumn.isEmpty()
             && !ctx_.messageController.listColumns(d.channels.value(0)).contains(d.triggerColumn))
             return refusedAt(details, QStringLiteral("trigger.column"), "COLUMN_NOT_FOUND");
@@ -1571,8 +1545,7 @@ namespace synapsys::controller {
         if (picture && !picture->isEmpty() && !normalizeAvatarBase64(*picture, normalized))
             return refuse(QStringLiteral("PICTURE_INVALID"), QStringLiteral("picture"));
 
-        // Its pictures and videos: its own already, or ones the saver has just uploaded and not sent anywhere, taken
-        // now, under the id it will have. A save refused from here on lets go of what it took.
+        // Its media: its own, or the saver's fresh unsent uploads, taken under its id; a later refusal lets them go.
         const uint64_t target = id != 0 ? id : generateSnowflake();
         const QSet<QString> media = rx::mediaIdsOf(*def);
         const QVector<QString> mediaIds(media.begin(), media.end());
@@ -1645,7 +1618,6 @@ namespace synapsys::controller {
             return refuse(QStringLiteral("SERVER_ERROR"));
         }
 
-        // A version of each save, saying what changed; a restore says from which.
         const auto last = ctx_.messages.reflexRows(Rows::Versions, id, 1);
         const QJsonObject before = last.empty() ? QJsonObject() : openRow(last.front().data, last.front().id).value("definition").toObject();
         QJsonArray changes = last.empty() ? QJsonArray{ QStringLiteral("created") } : changesBetween(before, kept);
@@ -1818,8 +1790,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::rebuildMessageIndex() {
-        // One automaton for every word of every message reflex that is on; built aside, then swapped in.
-        // One build at a time, so the last one in is built from the reflexes as they are last.
+        // One automaton for the words of every live message reflex, built aside and swapped in, one build at a time so the last one wins.
         std::lock_guard building(indexMutex_);
         auto index = std::make_shared<MessageIndex>();
         {
@@ -1896,8 +1867,8 @@ namespace synapsys::controller {
         // What anyone may use may have changed too: each is told their own, and asks for commands afresh.
         const auto targets = ctx_.state.signedInSessions([](const model::Client& c) { return c.user.userId() > 0; });
 
-        // The actions once, outside the lock; then each answer once per set of roles that can use the same, as
-        // the owner and Administrators use them all.
+        // Actions copied once under the shared lock; answers built after it drops, once per role set, the owner and
+        // Administrators sharing one.
         struct Action {
             QJsonObject item;
             bool onMessage = false;

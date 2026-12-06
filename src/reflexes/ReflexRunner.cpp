@@ -3,11 +3,8 @@
  * @brief The engine's runs: their steps in order, waits that outlast a restart, history, and dry runs.
  * @author SashexSRB
  *
- * A run walks its steps with a position: the index in each list, and for an
- * If entered which branch. A wait keeps that position with the definition the
- * run started with and what set it off, so it carries on later where it
- * stopped, with the steps it had. A dry run takes the same path and writes
- * nothing: each step says what it would do instead.
+ * A wait keeps its position (an index per list, a branch per If) with the definition the run started with,
+ * so it carries on with the steps it had. A dry run takes the same path and writes nothing.
  */
 #include "src/reflexes/ReflexEngine.h"
 #include "src/channels/MessageController.h"
@@ -148,7 +145,6 @@ namespace synapsys::controller {
                       rx::Value{ ctx_.services.profile.current()->name, {}, {}, {}, {} });
         values.insert(QStringLiteral("date"), rx::Value{ QDateTime::currentDateTimeUtc().date().toString(Qt::ISODate), {}, {}, {}, {} });
 
-        // Here: where it happened, or for a press where the post is.
         if (const uint64_t place = event.postChannelId ? event.postChannelId : event.channelId; place != 0) {
             const QString link = QStringLiteral("<#%1>").arg(place);
             values.insert(QStringLiteral("here"), rx::Value{ ctx_.messages.itemName(place, false), {}, link, {}, {} });
@@ -166,7 +162,6 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::fillSaved(const QString& key, Run& r) const {
-        // The member count, from the members kept in memory, once a run.
         if (key == QLatin1String("server.members")) {
             if (!r.values.contains(key)) {
                 const int members = static_cast<int>(ctx_.userDatabase.memberIds().size());
@@ -185,7 +180,7 @@ namespace synapsys::controller {
         const uint64_t valueId = saved->id;
         const QStringList parts = key.split(QLatin1Char('.'));
 
-        // How many, and who: the top of a number, written out a line each, names made safe now.
+        // The top of a number, a line each, names escaped now.
         if (parts.first() == QLatin1String("top")) {
             rx::Value v;
             int place = 0;
@@ -376,7 +371,6 @@ namespace synapsys::controller {
             const qint64 now = nowMs();
             it->rec.lastRunMs = now;
 
-            // Runs by the day for the last week: today's goes up by one, older days drop off.
             if (!r.resumed) {
                 QJsonArray runs = it->rec.runs;
                 const qint64 today = now / (24LL * 3600 * 1000);
@@ -436,7 +430,6 @@ namespace synapsys::controller {
     ReflexEngine::Flow ReflexEngine::runStep(const rx::Step& step, Run& r, int depth) {
         if (++r.taken > rx::kMaxSteps) return failRun(r, QStringLiteral("TOO_MANY_STEPS"));
 
-        // A post's or a reply's words: its text, or one of its texts at random.
         const auto words = [&]() -> std::optional<QString> {
             const QString chosen = step.choices.isEmpty()
                 ? step.text
@@ -444,7 +437,6 @@ namespace synapsys::controller {
             return renderFor(chosen, r, step.pingMember);
         };
 
-        // Its pictures and videos, as the message names them, and the blobs that are.
         const QString media = rx::mediaTokens(step.media);
         const QSet<QString> mediaSet = rx::mediaIdsOf(step);
         const QVector<QString> mediaIds(mediaSet.begin(), mediaSet.end());
@@ -476,7 +468,6 @@ namespace synapsys::controller {
             return true;
         };
 
-        // A member a step is about, still here.
         const auto memberFor = [&](const QString& subject) -> uint64_t {
             const uint64_t whom = subjectOf(subject, r.event);
             const User u = whom ? memberOf(whom) : User();
@@ -485,7 +476,6 @@ namespace synapsys::controller {
 
         switch (step.kind) {
             case rx::StepKind::Post: {
-                // By id, or the channel the run is in or made.
                 const uint64_t target = step.place.isEmpty() ? step.channel : placeChannel(step, r);
                 const QJsonObject where{ {"channel", QString::number(target)} };
 
@@ -498,9 +488,9 @@ namespace synapsys::controller {
                 }
                 if (target == 0 || !ctx_.channels.channelExists(target)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
 
-                // As the saver may write there now. A lock that keeps them out passes, like a time-out. A channel this
-                // reflex made is closed to everyone but its member: there the saver is judged by what they hold
-                // server-wide, which is what let them make it.
+                // As the saver may write there now: a lock that keeps them out fails this run only, like a time-out; a lost
+                // permission pauses the reflex. A channel this reflex made is closed to all but its member: the saver is
+                // judged by what let them make it, server-wide.
                 const bool own = target == r.made || ctx_.channels.reflexOf(target) == r.id;
                 const quint64 perms = own ? ctx_.roles.serverPermissions(r.saver) | ViewChannel
                                           : channelPermissions(ctx_, r.saver, QString::number(target));
@@ -607,7 +597,6 @@ namespace synapsys::controller {
 
             case rx::StepKind::GiveRole:
             case rx::StepKind::TakeRole: {
-                // A role, given or taken: the member the step names, on the saver's terms.
                 const bool giving = step.kind == rx::StepKind::GiveRole;
                 const uint64_t whom = memberFor(step.target);
                 const QJsonObject args{ {"role", QString::number(step.role)}, {"member", QString::number(whom)} };
@@ -637,9 +626,8 @@ namespace synapsys::controller {
                         noteRun(r, giving ? "give_role" : "take_role", args);
                         return Flow::Go;
                     }
-                    // Held before this step: a timed give must not take back what was theirs already (by hand, or
-                    // longer), so nothing is given, timed or told. Held only for a while, from an earlier timed give, it
-                    // is given again: the time starts over.
+                    // Held already: a timed give must not take back what was theirs (by hand, or longer), so nothing is
+                    // given, timed or told. Held from an earlier timed give, it is given again and the time starts over.
                     if (giving && step.seconds > 0 && ctx_.roles.rolesOf(whom).contains(step.role)
                         && !ctx_.services.scheduler.has(reflexWaitKey(whom, step.role)))
                         return Flow::Go;
@@ -740,8 +728,7 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
 
-                // A line, in one line, at most as long as a line may be.
-                // Kept as its words: it is made safe each time it is shown.
+                // One line, capped; kept as its words and made safe each time it is shown.
                 const auto line = renderFor(step.text, r, false, true);
                 if (!line) return failRun(r, QStringLiteral("TEXT_EMPTY"));
                 const QString kept = line->simplified().left(rx::kMaxLineLength);

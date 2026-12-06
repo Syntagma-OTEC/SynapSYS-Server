@@ -44,9 +44,9 @@ namespace synapsys::controller::reflexes {
             batch.swap(pending_);
         }
 
-        // A write that fails (the database dropped for a moment) stays queued with everything after it, ahead of
-        // what was queued meanwhile, and is tried again at the next flush: the numbers members see and the ones
-        // kept do not drift apart, and the run that changed the value goes on. One that keeps failing is dropped.
+        // A failed write (the database gone a moment) stays queued with all after it, ahead of newer ones, for the next
+        // flush, so what members see and what is kept stay in step and the run goes on; only a dropped write (one that
+        // keeps failing, or past the queue's cap) lets them drift.
         size_t done = 0;
         try {
             for (; done < batch.size(); ++done) {

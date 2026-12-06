@@ -3,16 +3,13 @@
  * @brief The channels reflexes make and close: the Create channel and Delete channel steps, and what keeps them safe.
  * @author SashexSRB
  *
- * A reflex runs with its saver's rights, so a step that makes channels could be a way round Manage Channels.
- * Every rule that closes that is enforced here, on the server, again at every run:
- *
- *  - Only the owner switches it on ("reflexChannels"), and it is capped: per member, per reflex, per server,
- *    and a wait between two made for one member.
- *  - A channel a reflex made is recorded with the reflex that made it; only that reflex may close it, whatever a
- *    hand-edited reflex says. Until it is taken over its permissions are the reflex's.
- *  - Its kind and category are fixed when the reflex is saved. It is made private: @everyone is denied View, and
- *    the member and the named roles get only what the kind needs, which the saver must hold themselves.
- *  - A run in a channel a reflex made can never make another: no chains, no loops.
+ * A reflex runs with its saver's rights, so these rules, checked on the server at every run, keep it from being a
+ * way round Manage Channels:
+ *  - Only the owner switches it on ("reflexChannels"); capped per member, reflex and server, with a wait between two.
+ *  - Only the reflex that made a channel may close it, whatever a hand-edited reflex says; until it is taken over
+ *    its permissions are the reflex's. Kind and category are fixed at save.
+ *  - It is private (@everyone denied View); the member and named roles get only what the kind needs and the saver holds.
+ *  - A run in a channel a reflex made never makes another: no chains, no loops.
  */
 #include "src/reflexes/ReflexEngine.h"
 #include "src/channels/MessageController.h"
@@ -45,10 +42,7 @@ namespace synapsys::controller {
         /** @brief How often channels due or quiet are looked at. */
         constexpr qint64 kSweepMs = 60 * 1000;
 
-        /**
-         * @return Words as a channel's name: lower case letters and digits joined by single dashes, never longer than
-         *         kBuiltNameLength. A mention, a space or any mark that is not a letter or a digit never survives it.
-         */
+        /** @return Words as a channel name: letters and digits in lower case joined by single dashes, at most kBuiltNameLength; no mention or mark survives. */
         QString channelNameFrom(const QString& words) {
             QString out;
             bool dash = false;
@@ -153,7 +147,6 @@ namespace synapsys::controller {
         const uint64_t place = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
         if (place != 0 && ctx_.channels.reflexOf(ctx_.channels.permissionsFrom(place)) != 0) return refuse(QStringLiteral("NO_CHAIN"));
 
-        // For someone who is still here.
         const User who = member ? memberOf(member) : User();
         if (who.userId() == 0 || !who.isActive()) return failRun(r, QStringLiteral("NO_MEMBER"));
 
@@ -198,7 +191,6 @@ namespace synapsys::controller {
         const int perReflexCap = ctx_.services.settings.value(rx::kChannelsPerReflexSetting);
         const int perServerCap = ctx_.services.settings.value(rx::kChannelsServerSetting);
 
-        // This reflex's own: how many, and how many for this member.
         int ofThisReflex = 0;
         int openForMember = 0;
         uint64_t theirs = 0;
@@ -224,7 +216,6 @@ namespace synapsys::controller {
                 it = *it + waitMs <= now ? lastMade_.erase(it) : std::next(it);
         }
 
-        // A name taken in that category gets a number.
         QSet<QString> taken;
         for (uint64_t channel : ctx_.channels.channelsIn(step.channel))
             taken.insert(ctx_.messages.itemName(channel, false).toLower());
@@ -386,8 +377,7 @@ namespace synapsys::controller {
             if (stopping_) return;
             const uint64_t channel = row.id;
 
-            // A channel that went some other way: nothing to keep a row for. One only
-            // failing its seal is not served, but its row stays.
+            // Gone some other way: its row goes. One that only fails its seal is not served, but its row stays.
             if (!ctx_.channels.channelExists(channel)) {
                 if (ctx_.channels.channelDocumentExists(channel)) continue;
                 ctx_.messages.removeReflexRow(Rows::Made, channel);

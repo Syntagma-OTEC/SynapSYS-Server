@@ -4,13 +4,8 @@
  *        and the triggers that watch for floods, raids and calendar events.
  * @author SashexSRB
  *
- * A post with buttons keeps, beside its message, the definition it was posted
- * with and what set it off, sealed. A press runs the button's steps from that,
- * as whoever pressed, so a reflex changed since still answers its old posts as
- * they were. A form is a wait for answers: the run is put by, the question goes
- * to whoever used it, and their answers bring it back. Everything checks the
- * saver's permissions as it is done, the way a member doing it by hand would be
- * checked, and ends on its own when it is meant to.
+ * A post with buttons keeps its definition and event sealed beside it, so old posts answer as they were.
+ * Every step checks the saver's permissions as it is done, as a member doing it by hand would be checked.
  */
 #include "src/reflexes/ReflexEngine.h"
 #include "src/channels/MessageController.h"
@@ -83,11 +78,7 @@ namespace synapsys::controller {
 
         QString compact(const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
 
-        /**
-         * @return When the occurrences of an event start, from @p fromMs on, before @p toMs: those already under way
-         *         are passed over, however many there are (a daily event lasts up to two weeks), so the next to
-         *         start is always reached. The same for arming and for running, so both see the same ones.
-         */
+        /** @return Starts from @p fromMs to @p toMs, skipping any number under way (a daily event lasts up to two weeks); arming and running share it. */
         QVector<qint64> startsBetween(const events::EventInfo& info, qint64 fromMs, qint64 toMs, int limit) {
             constexpr int kUnderWay = static_cast<int>(events::kMaxDurationMs / (24LL * 3600 * 1000)) + 2;
             QVector<qint64> out;
@@ -129,7 +120,7 @@ namespace synapsys::controller {
             return link.match(plain).hasMatch();
         }
 
-        /** @return People as one value: their names in words, their mentions when the step pings. From the members in memory. */
+        /** @return People as one value: their names in words, their mentions when the step pings. */
         rx::Value peopleValue(ServerContext& ctx, const QVector<uint64_t>& ids) {
             QStringList names, mentions;
             const QHash<uint64_t, User> known = ctx.userDatabase.getUsersByIds(QSet<uint64_t>(ids.cbegin(), ids.cend()));
@@ -238,7 +229,6 @@ namespace synapsys::controller {
             words["footer"] = filled(step.footer);
             words["color"] = step.color;
 
-            // A bar for a number out of another, both as they are now.
             if (!step.progressValue.isEmpty()) {
                 const auto number = [&](const QString& keyOrNumber) -> std::optional<qint64> {
                     bool ok = false;
@@ -285,8 +275,7 @@ namespace synapsys::controller {
         QString sealedArgs;
         if (answer && !r.event.invocationArgs.isEmpty()) sealedArgs = sealFor(ctx_, channelId, r.event.invocationArgs);
 
-        // What a press needs is kept beside the post: the definition once for all the posts made with it, and the
-        // post's own row small, so a page of history reads only who decided each.
+        // Kept beside the post: the definition once for all its posts, the post's row small so history reads only who decided.
         const bool pressable = !step.buttons.empty() || step.menu;
         const uint64_t defId = pressable ? keepPostDefinition(r.id, rx::toJson(r.def)) : 0;
         if (pressable && defId == 0) return false;
@@ -391,7 +380,7 @@ namespace synapsys::controller {
         p.event = data.value("event").toObject();
         p.decided = openDecided(row->decided, messageId);
 
-        // Kept since 1.0 with its definition apart; before, whole, its decision inside.
+        // A v2 row keeps its definition apart; an older one holds it whole, its decision inside.
         if (row->v >= 2) {
             p.def = postDefinition(row->def, row->owner);
         } else {
@@ -500,7 +489,7 @@ namespace synapsys::controller {
         if (!posted) return result;
         const uint64_t channel = posted->channel;
 
-        // The button as it was posted, and whether they hold a role it asks for (@everyone is anyone): the owner and Administrators go past that.
+        // The button as posted, and a role it asks for (@everyone is anyone); the owner and Administrators go past that.
         const rx::Step* post = posted->def ? stepAt(posted->def->steps, posted->path) : nullptr;
         if (!post || button < 0 || button >= static_cast<int>(post->buttons.size())) return refuse("NOT_FOUND");
         const rx::Button& b = post->buttons[static_cast<size_t>(button)];
@@ -551,7 +540,7 @@ namespace synapsys::controller {
         const auto posted = usablePost(userId, messageId, result);
         if (!posted) return result;
 
-        // The dropdown as it was posted, and whether they may pick from it: the owner and Administrators go past its roles.
+        // The dropdown as posted, and who may pick from it; the owner and Administrators go past its roles.
         const rx::Step* post = posted->def ? stepAt(posted->def->steps, posted->path) : nullptr;
         if (!post || !post->menu) return refuse("NOT_FOUND");
         const rx::Menu& menu = *post->menu;
@@ -612,7 +601,6 @@ namespace synapsys::controller {
         r.fromPost = true;
         r.syncLater = true;
 
-        // The post's reflex, still here and on.
         const auto row = ctx_.messages.reflexRow(Rows::Posts, messageId);
         if (!row) return;
         r.id = row->owner;
@@ -656,7 +644,6 @@ namespace synapsys::controller {
         const Flow flow = runList(post->buttons[static_cast<size_t>(button)].steps, r, 1, {});
         recordRun(r, flow == Flow::Stop || r.failed ? QStringLiteral("failed") : QStringLiteral("done"));
 
-        // What a mark step said of the decision, under the post for everyone.
         if (r.marked) {
             QJsonObject decided;
             {
@@ -760,8 +747,7 @@ namespace synapsys::controller {
             const QJsonObject where{ {"channel", QString::number(channel)} };
             if (!ctx_.channels.channelExists(channel)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
 
-            // A channel this reflex made is closed to everyone but the member it is for: the saver is judged there by
-            // what they hold server-wide, which is what let them make it.
+            // A channel this reflex made is closed to all but its member: the saver is judged by what let them make it, server-wide.
             const bool own = channel == r.made || ctx_.channels.reflexOf(channel) == r.id;
             if (own) {
                 if (hasPermission(ctx_.roles.serverPermissions(r.saver), permission)) return std::nullopt;
@@ -828,7 +814,6 @@ namespace synapsys::controller {
                 }
                 if (replaced != 0) endWaiting(replaced, QStringLiteral("skipped"), QStringLiteral("FORM_UNANSWERED"));
 
-                // Put by as a wait is, with the form and whom it asks; an hour to answer.
                 r.waitStep = pathOf(r.position);
                 const QJsonObject event = r.event.toJson();
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
@@ -861,8 +846,7 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
 
-                // What is waiting to be put back, opened once for the whole step, by channel: each channel adds a row, so
-                // reading them all again for every channel would grow with the square of the channels.
+                // Pending undo rows opened once for the step, by channel: reading them per channel would grow with its square.
                 struct Pending { uint64_t row; int was; int set; };
                 QHash<quint64, QVector<Pending>> pendingByChannel;
                 auto& undoRows = ctx_.messages;
@@ -912,7 +896,6 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Lock: {
-                // By id, or the channel the run is in or made.
                 QVector<quint64> lockChannels = step.channels;
                 if (!step.place.isEmpty()) {
                     const uint64_t named = placeChannel(step, r);
@@ -995,7 +978,6 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Delete: {
-                // The message it is about, or the member's last ones where it happened.
                 QVector<QString> ids;
                 uint64_t author = 0;
                 if (step.what == QLatin1String("message")) {
@@ -1062,7 +1044,6 @@ namespace synapsys::controller {
                 return runDeleteChannel(step, r);
 
             case rx::StepKind::CreateThread: {
-                // On the message it is about, or a new one in a channel that holds messages.
                 const uint64_t starter = step.channel == 0 ? r.event.messageId : 0;
                 const uint64_t channel = step.channel != 0 ? step.channel : r.event.channelId;
                 if (const auto stop = mayIn(channel, SendMessages)) return *stop;
@@ -1073,8 +1054,7 @@ namespace synapsys::controller {
                 const QString name = cleanName(filled(step.title)).left(rx::kMaxThreadName);
                 if (name.isEmpty()) return failRun(r, QStringLiteral("TEXT_EMPTY"));
 
-                // Private: in a chat channel, as one who manages private threads there; its roles still there,
-                // and the member it is about put in it.
+                // Private: in a chat channel, as one who manages private threads there, with the member it is about.
                 MessageDatabase::ThreadAudience audience{ r.saver, {}, {} };
                 if (step.privately) {
                     if (!takesChat(type)) return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
@@ -1100,7 +1080,6 @@ namespace synapsys::controller {
                 }
                 ctx_.messageController.broadcastThread(made, QStringLiteral("created"));
 
-                // Its first message, from the reflex.
                 if (!step.text.isEmpty()) {
                     const QString text = filled(step.text);
                     rx::Step plain;
@@ -1164,10 +1143,8 @@ namespace synapsys::controller {
                 record.info.organizerId = r.saver;
                 record.info.createdAtMs = record.info.updatedAtMs = nowMs();
 
-                // Made by a run an event soon set off, it sets nothing off in turn: a
-                // reflex creating events in a calendar it watches would otherwise
-                // run itself, and two such reflexes each other. Made by any other
-                // run (a command planning an evening), its reminders go as usual.
+                // Made by an event-soon run, it sets nothing off: a reflex making events in a calendar it watches
+                // would run itself, and two such reflexes each other. Made by any other run, reminders go as usual.
                 record.info.byReflex = r.def.trigger == rx::Trigger::EventSoon;
                 if (record.info.title.isEmpty() || record.content.isEmpty()) return failRun(r, QStringLiteral("POST_FAILED"));
 
@@ -1215,7 +1192,6 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::MoveListItem: {
-                // The item that set it off, in its list, to a column that list still has: at its end.
                 const uint64_t list = r.event.channelId;
                 if (!topOfType(ctx_, list, ChannelType::List))
                     return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(list)} });
@@ -1447,7 +1423,6 @@ namespace synapsys::controller {
             }
             event["extra"] = extra;
         };
-        // A row sealed again with its event scrubbed and their tag out of its people.
         const auto rewritten = [&](const MessageDatabase::ReflexRow& row, QJsonObject data) {
             QJsonObject event = data.value("event").toObject();
             scrub(event);
@@ -1576,8 +1551,7 @@ namespace synapsys::controller {
         for (uint64_t id : ctx_.channels.allChannels())
             if (topOfType(ctx_, id, ChannelType::Calendar)) calendars.append(id);
 
-        // Each calendar a reflex watches is read once, for the longest lead among them, and only when each event
-        // happens: the reflexes share it, and no title or form is opened to find the next time.
+        // Each watched calendar is read once for the longest lead, as event times only: no title or form is opened.
         qint64 widest = 0;
         for (const auto& [id, held] : watching) widest = std::max(widest, static_cast<qint64>(held->leadMinutes) * 60 * 1000);
         QHash<quint64, std::vector<events::EventInfo>> looked;
@@ -1591,7 +1565,6 @@ namespace synapsys::controller {
                 if (read == looked.end())
                     read = looked.insert(calendar, ctx_.messages.eventTimesBetween(calendar, now, now + widest + beyond, events::kMaxEvents));
                 for (const events::EventInfo& info : read.value()) {
-                    // Only the events it names, when it names any.
                     if (!def.eventIds.isEmpty() && !def.eventIds.contains(info.id)) continue;
                     for (qint64 start : startsBetween(info, now, now + lead + beyond, kOccurrencesLooked))
                         each(id, calendar, info, start, lead, QString::number(id) + u':' + QString::number(info.id) + u':' + QString::number(start));
@@ -1635,8 +1608,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::eventsDue() {
-        // Occurrences starting within a reflex's lead from now that haven't begun: each once. Those already under way
-        // are passed over however many there are, as armEvents() passes them over.
+        // Occurrences within a reflex's lead that haven't begun, each once; those under way are passed over, as in armEvents().
         const qint64 now = nowMs();
         eachOccurrence(now, 60000, [&](uint64_t id, quint64 calendar, const events::EventInfo& info, qint64 start, qint64 lead,
                                        const QString& key) {
@@ -1653,7 +1625,6 @@ namespace synapsys::controller {
                 eventRetryAt_.insert(key, now + ms);
             };
 
-            // Its title, when it starts, and who said they're going.
             Event e;
             e.trigger = rx::Trigger::EventSoon;
             const auto record = ctx_.messages.event(info.id);

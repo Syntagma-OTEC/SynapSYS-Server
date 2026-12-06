@@ -15,11 +15,9 @@
 namespace synapsys::controller::reflexes {
 
     /**
-     * @return The first run strictly after @p afterMs, in milliseconds since the epoch; nullopt when there is
-     *         none (a single run already past, or a time zone there isn't).
-     *
-     * A time that a clock change skips runs at the first moment after it; one that comes twice runs once.
-     * A day of the month a month doesn't have runs on its last day.
+     * @brief The first run strictly after @p afterMs (ms since the epoch); nullopt for a single run past or an unknown zone.
+     * A time a clock change skips runs at the first moment after it; one that comes twice runs once.
+     * A day of the month a month lacks runs on its last day.
      */
     inline std::optional<qint64> nextRun(const model::reflex::Schedule& s, qint64 afterMs) {
         const QTimeZone zone(s.zone.toUtf8());
@@ -34,7 +32,7 @@ namespace synapsys::controller::reflexes {
             return when > afterMs ? std::optional<qint64>(when) : std::nullopt;
         }
 
-        // Day by day from the one it is now: at most a year and a bit to find one.
+        // Day by day from today: any schedule fits within a year and a bit.
         QDate day = after.date();
         for (int i = 0; i < 400; ++i, day = day.addDays(1)) {
             bool fits = s.every == QLatin1String("day");

@@ -1,9 +1,7 @@
 /**
  * @file ReflexSupport.h
- * @brief What the engine's three files share: the names its sealed columns go by, and small helpers.
+ * @brief What the engine's five files share: the names its sealed columns go by, and small helpers.
  * @author SashexSRB
- *
- * Private to reflexes/.
  */
 #pragma once
 
@@ -79,10 +77,7 @@ namespace synapsys::controller::reflexes::detail {
         return words;
     }
 
-    /**
-     * @brief Starts a task on the engine's threads, and keeps whatever it throws in it: a database that fails for a
-     *        moment fails that task, and is said so in the log, but never ends the server.
-     */
+    /** @brief Starts a task on the engine's threads, catching what it throws: a database that fails a moment fails that task, logged, never the server. */
     template <typename Task>
     void startGuarded(QThreadPool& pool, const char* what, Task task) {
         pool.start(QRunnable::create([what, task = std::move(task)]() mutable {

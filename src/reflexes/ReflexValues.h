@@ -3,19 +3,11 @@
  * @brief What reflexes remember between runs: saved values, their entries, and the ranks of the numbers.
  * @author SashexSRB
  *
- * Every entry is kept in memory and written through a hook as it changes. A
- * number kept per member also has an order-statistic tree (a red-black tree
- * that counts each subtree), keyed by (−value, member): a member's rank is the
- * count of keys before the first one with their value, so ties share a rank,
- * and the top N is a walk from the front. Each is O(log n), against a sort of
- * every member on every question. A number back at its start is no entry at
- * all: members at the start aren't listed, as the board has it.
+ * Entries live in memory, written through a hook. A per-member number also has an order-statistic tree keyed by
+ * (−value, member): rank (ties share one) and top N are O(log n). A number back at its start is no entry, so not listed.
  *
- * Writes go out after the lock is let go, so readers never wait on the
- * database: each change is queued under the lock, in the order it was made,
- * and one writer at a time takes the queue and writes it in that order.
- * Lock order: mutex_ -> pendingMutex_, and writeMutex_ -> pendingMutex_;
- * writeMutex_ is never held while mutex_ is taken.
+ * Changes are queued under the lock in order and written after it, one writer at a time, so readers never wait on
+ * the database. Lock order: mutex_ -> pendingMutex_, writeMutex_ -> pendingMutex_; mutex_ is never taken under writeMutex_.
  */
 #pragma once
 
@@ -40,7 +32,6 @@ namespace synapsys::controller::reflexes {
 
     class ValueStore {
     public:
-        /** @brief A saved value, by its id. */
         struct Definition {
             uint64_t id = 0;
             model::reflex::SavedValue value;
@@ -96,7 +87,6 @@ namespace synapsys::controller::reflexes {
         /** @return The first @p n members and their numbers, the highest first. */
         QVector<QPair<uint64_t, qint64>> top(uint64_t value, int n) const;
 
-        /** @return Every entry of a value. */
         QVector<QPair<uint64_t, Entry>> entries(uint64_t value) const;
 
         // --- Changing ---

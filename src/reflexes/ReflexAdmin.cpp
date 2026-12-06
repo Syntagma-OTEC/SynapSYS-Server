@@ -46,7 +46,7 @@ namespace synapsys::controller {
     }
 
     QJsonObject ReflexEngine::openRun(const MessageDatabase::ReflexRow& row) const {
-        // Sealed whole; kept first with what happened in the clear and only what set it off sealed.
+        // A v2 row is sealed whole; an older one has only what set it off sealed.
         if (row.v >= 2) return openRow(row.data, row.id);
         QJsonObject data = QJsonDocument::fromJson(row.data.toUtf8()).object();
         data["event"] = openRow(data.value("event").toString(), row.id);
@@ -63,9 +63,8 @@ namespace synapsys::controller {
     // --- Tags of accounts, for the rows that name them ---
 
     void ReflexEngine::loadTagKey() {
-        // Kept sealed among the server's settings, made once: the same account has the same tag after a restart.
-        // A key that is there but does not open (the data key changed) is never replaced, as every tag made with it
-        // would be lost for good: the engine runs without tags until it opens again.
+        // Kept sealed in the server's settings, made once, so tags outlive a restart. A key that does not open (the data
+        // key changed) is never replaced, or every tag made with it is lost: no tags until it opens again.
         // The key lives in locked memory and every copy of its base64 is zeroed once used.
         constexpr size_t kBase64Bytes = sodium_base64_ENCODED_LEN(crypto_generichash_KEYBYTES, sodium_base64_VARIANT_ORIGINAL);
         const auto opened = [this](const QString& kept, utils::SecretBuffer& into) {
@@ -88,8 +87,7 @@ namespace synapsys::controller {
         std::unique_lock keys(keysMutex_);
         QString kept = ctx_.userDatabase.serverSettings().value(kTagKeySetting);
         if (kept.isEmpty()) {
-            // None read: made, and added only where there is none, so a read that failed never replaces a key.
-            // Used only once it is kept, or the tags made with it would not outlive a restart.
+            // Added only where there is none, so a failed read never replaces a key; used only once kept, so its tags outlive a restart.
             utils::SecretBuffer key(crypto_generichash_KEYBYTES);
             randombytes_buf(key.data(), key.capacity());
             key.setSize(key.capacity());
@@ -112,8 +110,8 @@ namespace synapsys::controller {
                 qWarning() << "The reflexes' tag key does not open or could not be kept: rows naming accounts are not tagged until it does.";
         }
 
-        // Definitions posts are made with are told apart by the same key; without it, by one for this run only, so
-        // posts still work and the same definition is at worst kept twice.
+        // Post definitions are told apart by the same key; without it, by one for this server start only, so a definition
+        // may be kept again after each restart.
         if (!defKey_.assign(tagKey_) || defKey_.empty()) {
             randombytes_buf(defKey_.data(), defKey_.capacity());
             defKey_.setSize(defKey_.capacity());
@@ -151,8 +149,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::migrateRows() {
-        // Each kind a batch at a time; a row that fails to be written again is not tried twice. Without the tag key
-        // nothing is moved, and a row that does not open is left as it is: under the right data key it opens again.
+        // A batch at a time, a failed row not tried twice. No tag key, nothing moves; a row that won't open is left for the right data key.
         if (tagOf(1).isEmpty()) return;
         auto& store = ctx_.messages;
         constexpr int kBatch = 500;
@@ -165,7 +162,6 @@ namespace synapsys::controller {
             return rows;
         };
 
-        // Runs: sealed whole, and tagged with whom they name.
         for (auto rows = batch(Rows::Runs); !rows.empty(); rows = batch(Rows::Runs))
             for (const MessageDatabase::ReflexRow& row : rows) {
                 const QJsonObject data = openRun(row);
@@ -173,7 +169,6 @@ namespace synapsys::controller {
                 saveRun(row.id, row.owner, row.at, data);
             }
 
-        // Waiting runs: tagged.
         for (auto rows = batch(Rows::Waiting); !rows.empty(); rows = batch(Rows::Waiting))
             for (MessageDatabase::ReflexRow row : rows) {
                 const QJsonObject data = openRow(row.data, row.id);
@@ -183,8 +178,7 @@ namespace synapsys::controller {
                 store.saveReflexRow(Rows::Waiting, row);
             }
 
-        // Posts: the definition kept apart, once; the decision in a field of its own, written first, so a post is
-        // never without it; tagged.
+        // Posts: the definition kept apart once; the decision written first to its own field, so a post is never without it.
         for (auto rows = batch(Rows::Posts); !rows.empty(); rows = batch(Rows::Posts))
             for (const MessageDatabase::ReflexRow& row : rows) {
                 const QJsonObject data = openRow(row.data, row.id);
@@ -270,7 +264,6 @@ namespace synapsys::controller {
             if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
         }
         if (def->trigger == rx::Trigger::PostPublished) {
-            // A post as the tester names it, in a channel it listens to.
             const QString title = pretend.value("text").toString().simplified().left(model::posts::kMaxTitleChars);
             event.extra.insert(QStringLiteral("post.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : rx::escapeValue(title), {}, {}, {}, {} });
             if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
@@ -297,8 +290,7 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("event.going"), tester);
         }
 
-        // A command's options as they would be given; one left out shows by its name. A channel option is one the
-        // tester sees, whoever they pretend uses it.
+        // A command's options as they would be given; one left out shows by its name. A channel option is one the tester sees.
         UseResult options;
         if (def->trigger == rx::Trigger::Command
             && !readOptions(*def, memberId, actorId, pretend.value("options").toObject(), event, options, true)) {
@@ -347,7 +339,6 @@ namespace synapsys::controller {
             waiting_.remove(runId);
             if (const auto e = entries_.constFind(id); e != entries_.constEnd() && e->def) name = e->def->name;
         }
-        // Its history says it was stopped, and by whom.
         endWaiting(runId, QStringLiteral("stopped"), QStringLiteral("STOPPED_BY_HAND"), QJsonObject{ {"by", QString::number(actorId)} });
         recordAudit(ctx_, actorId, AuditAction::ReflexStopRun, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)}, {"run", QString::number(runId)} });
@@ -360,8 +351,7 @@ namespace synapsys::controller {
         if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
         const Event event = Event::fromJson(openRun(*row).value("event").toObject());
 
-        // A press ran a button's steps, not the reflex's: there is nothing of its own to run again. A message the
-        // saver can no longer see is not quoted again, as it would not be heard now.
+        // A press ran a button's steps, so there is nothing to run again. A message the saver no longer sees is not quoted again.
         if (event.pressed) return QStringLiteral("NOT_FOUND");
         if (event.channelId != 0 && !saverSees(id, event.channelId)) return QStringLiteral("NOT_FOUND");
 
@@ -557,8 +547,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::armValuePurge() {
-        // Now and once a day: what reflexes remember of members gone a month is forgotten, and the
-        // buttons of posts deleted some other way than one at a time go with their rows.
+        // Now and daily: values of members gone a month are forgotten, and buttons of posts deleted in bulk go with their rows.
         ctx_.services.scheduler.at(nowMs() + 24LL * 3600 * 1000, QStringLiteral("reflex-values-purge"), [this] {
             if (!stopping_) armValuePurge();
         });

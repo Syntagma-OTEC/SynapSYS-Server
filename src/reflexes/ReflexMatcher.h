@@ -3,11 +3,8 @@
  * @brief Finds which reflexes' words a message holds, all of them in one pass.
  * @author SashexSRB
  *
- * An Aho–Corasick automaton over every word of every message reflex: one walk
- * along the message finds each word wherever it is, in time linear in the
- * message and the matches, however many words there are. Words are plain
- * text, never patterns, so no message can make matching slow. Text and words
- * are compared folded: case, accents and runs of spaces don't count.
+ * An Aho-Corasick automaton over every message reflex's words: one walk, linear in the message and the matches.
+ * Words are plain text, never patterns, so no message can make matching slow. Comparison is folded.
  */
 #pragma once
 
@@ -25,12 +22,7 @@ namespace synapsys::controller::reflexes {
 
     class Matcher {
     public:
-        /**
-         * @brief Adds a word for a reflex. build() makes it count.
-         * @param word As written; folded here.
-         * @param owner Whose: the caller's index of the reflex.
-         * @param wholeWord Only as a word of its own, not inside another.
-         */
+        /** @brief Adds a word, folded here, for @p owner (the caller's reflex index); @p wholeWord: not inside another. build() makes it count. */
         void add(const QString& word, int owner, bool wholeWord);
 
         /** @brief Links the automaton; after adding, before matching. */
@@ -39,7 +31,6 @@ namespace synapsys::controller::reflexes {
         /** @return Every owner with a word in @p folded text (from foldForMatching()), each once. */
         QVector<int> match(const QString& folded) const;
 
-        /** @return Whether it has no words. */
         bool empty() const { return nodes_.size() <= 1; }
 
     private:

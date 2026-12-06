@@ -2,14 +2,10 @@
  * @file ReflexControl.h
  * @brief Binds what decides what a stored reflex may do into a sealed value, so a database without the key cannot change it.
  *
- * A reflex's definition is sealed, but the fields beside it that say whether it runs, as whom, and whether it is
- * gone (`enabled`, `saver`, `deleted`) are plain, as are the owner and definition of a run that waits or a post
- * with buttons. Someone who can write to MongoDB but has no key could switch a reflex on, or hand a stored
- * definition another account's rank. Each such document therefore carries a small sealed value, `ctl`, made of
- * those fields and bound to the document: on every read the plain fields must say what the sealed value does,
- * and a document where they differ is refused.
- *
- * The control text is plain ASCII and fixed in shape, so two writes of the same state compare equal.
+ * A reflex's `enabled`, `saver` and `deleted`, and the owner and definition of a waiting run or a post, are plain:
+ * a database writer without the key could switch a reflex on or give it another account's rank. Each such document
+ * carries a sealed `ctl` of those fields, bound to it; a read where the plain fields differ is refused.
+ * The text is fixed-shape ASCII, so two writes of the same state compare equal.
  */
 
 #pragma once
@@ -52,7 +48,6 @@ namespace synapsys::services::reflexcontrol {
         return content::open(bindingOf(collection, id), kField, bytes, length);
     }
 
-    /** @brief What a reflex's control text says. */
     struct ReflexState {
         bool enabled = false;
         std::uint64_t saver = 0;
