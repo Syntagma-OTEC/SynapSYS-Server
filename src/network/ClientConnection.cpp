@@ -31,33 +31,26 @@
 namespace synapsys::controller {
 
 namespace {
-    // The handshake is one small JSON object. Anything larger arriving before
-    // it is not a handshake, and letting it grow toward the frame buffer's
-    // limit before login is memory an unauthenticated peer controls.
+    // The handshake is one small JSON object. Anything larger is not one, and growing
+    // toward the frame buffer's limit would be memory an unauthenticated peer controls.
     constexpr int kMaxHandshakeBytes = 4096;
 
-    // Until it has logged in, a peer sends a login, a registration or a
-    // recovery step, none of them more than a few kilobytes, and the reactor
-    // hands over one read at a time. What it may make this side hold before
-    // then is one such frame and one read.
+    // Before login a peer sends a login, a registration or a recovery step, a few KiB each,
+    // and the reactor hands over one read at a time. So it may make this side hold one such frame and one read.
     constexpr int kMaxPreLoginBytes = 128 * 1024;
 
-    // A login, a registration and the steps of a recovery are a handful of
-    // frames. A peer that sends more before logging in is not doing any of
-    // those, and each one it sends costs a worker and possibly an Argon2.
+    // A login, a registration and a recovery are a handful of frames. Each frame
+    // before login costs a worker and possibly an Argon2.
     constexpr int kMaxPreLoginFrames = 16;
 
-    // A newer client may know a request an older server does not, and one is
-    // tolerated. A stream of them is not a client.
+    // A newer client may know a request an older server does not; a stream of them is not a client.
     constexpr int kMaxUnknownMagics = 8;
 
-    // Warnings about one connection that are logged per window, after which
-    // they are only counted.
+    // Warnings about one connection logged per window; the rest are only counted.
     constexpr int kWarningsPerWindow = 5;
     constexpr auto kWarningWindow = std::chrono::seconds(60);
 
-    // A buffer that held a large frame keeps its capacity after the frame is
-    // consumed. Past this, and mostly empty, it is given back.
+    // A buffer keeps a large frame's capacity after it is consumed; past this, mostly empty, it is given back.
     constexpr int kSqueezeAbove = 256 * 1024;
 
     // An account id as a request names it, or empty when it does not parse.
@@ -68,11 +61,9 @@ namespace {
         return ok && id != 0 ? QString::number(id) : QString();
     }
 
-    // A refused DM send or edit names its conversation, and an edit its
-    // message, wherever it is refused: the sender matches the answers to its
-    // sends in order and fails only the one refused. An id that does not parse
-    // goes back empty; the sender then takes the oldest send it waits on. A
-    // refused device list fetch names the account asked about.
+    // A refused DM send or edit names its conversation (an edit its message): the sender matches answers
+    // to sends in order and fails only the one refused, or its oldest when the id came back empty.
+    // A refused device list fetch names the account asked about.
     void nameDmSend(quint32 magic, const QByteArray& body, QJsonObject& refusal) {
         // A remote one names its server too, as it named it: only then, so a local refusal keeps its shape.
         const auto nameServer = [&refusal](const QJsonObject& request, const char* key) {
@@ -180,8 +171,7 @@ bool ClientConnection::onBytes(QByteArray chunk) {
     heldBack_ = false;
     if (context.state.shuttingDown) return false;
 
-    // Usually nothing is left over from the last read, and then the read
-    // itself becomes the buffer instead of being copied into it.
+    // Usually nothing is left over, and the read itself becomes the buffer.
     if (dataBuffer.isEmpty()) dataBuffer = std::move(chunk);
     else dataBuffer.append(chunk);
 
@@ -200,7 +190,6 @@ bool ClientConnection::onBytes(QByteArray chunk) {
 
     if (!secureLayer) {
         if (!consumeHandshake()) return false;
-        // Still waiting for the rest of it. Nothing to dispatch yet.
         if (!secureLayer) return true;
     }
 
@@ -241,30 +230,25 @@ bool ClientConnection::consumeHandshake() {
     serverLayer->setSink(outbound_);
     secureLayer = serverLayer;
 
-    // Discards anything pipelined behind the handshake. The whole buffer is
-    // parsed as one JSON object, so where it ended is unknowable; clients wait
-    // for HANDSHAKE_OK, which is what makes that safe.
+    // Discards anything pipelined behind the handshake, whose end is unknowable in one JSON parse.
+    // Safe because clients wait for HANDSHAKE_OK.
     dataBuffer.clear();
 
     // One snapshot of the profile: the name and picture signed are the ones sent, whatever the owner saves meanwhile.
     profile_ = context.services.profile.current();
     QByteArray nameBytes = profile_->name.toUtf8();
     QByteArray iconHash  = profile_->iconHash;
-    // Both ephemeral keys are under the signature, so a relay cannot swap
-    // the client's half without the client noticing.
+    // Both ephemeral keys are signed, so a relay cannot swap the client's half unnoticed.
     QByteArray toSign    = synapsys::network::handshakeTranscript(clientNonce, clientPub, serverPub, nameBytes, iconHash);
     QByteArray signature = context.services.identity.sign(toSign);
 
-    // Who this server is goes inside the session, when the client asks for
-    // it: someone watching the line sees that a client connected, not to
-    // which server. The session key is unauthenticated until the client has
-    // checked this signature, and it sends nothing else until then.
+    // Sent inside the session, on request: an onlooker sees a client connect, not to which server.
+    // The session key is unauthenticated until the client checks this signature; it sends nothing else until then.
     serverInfo_ = QJsonObject{
         {"identityKey", QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64())},
         {"signature",   QString::fromLatin1(signature.toBase64())},
         {"serverName",  profile_->name},
-        // Filled in when the answer is sent: the icon is up to a third of a
-        // megabyte, and most connections never ask for it.
+        // Filled in when sent: the icon is up to a third of a megabyte, and most connections never ask.
         {"icon",        QString()},
         // Shown before anyone registers, so members know what the owner can do.
         {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
@@ -275,9 +259,8 @@ bool ClientConnection::consumeHandshake() {
     ack["proto"]  = static_cast<int>(synapsys::network::kProtocolVersion);
     ack["pubkey"] = QString::fromLatin1(serverPub.toBase64());
 
-    // Queued like everything else, so a peer that handshakes and then does
-    // not read costs no worker; it is dropped once it has taken nothing for
-    // the pre-login stall budget.
+    // Queued, so a peer that handshakes and then does not read costs no worker; it is
+    // dropped once it has taken nothing for the pre-login stall budget.
     if (!outbound_->enqueueRaw(QJsonDocument(ack).toJson(QJsonDocument::Compact))) {
         qWarning() << "Client" << socket << "did not take the handshake answer, disconnecting";
         return false;
@@ -310,9 +293,8 @@ quint32 ClientConnection::responseFor(quint32 magic) const {
 }
 
 void ClientConnection::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
-    // Only where the client is actually waiting for an answer. A fire-and-forget
-    // request such as typing has nothing to answer, and MAGIC_ERROR is not a
-    // substitute: the client reads that as being disconnected.
+    // Only where the client waits for an answer. MAGIC_ERROR is no substitute for a
+    // fire-and-forget request: the client reads it as being disconnected.
     const quint32 responseMagic = responseFor(requestMagic);
     if (responseMagic == 0 || !secureLayer) return;
 
@@ -322,9 +304,8 @@ void ClientConnection::replyFailed(quint32 requestMagic, const char* code, const
 }
 
 bool ClientConnection::admitHeader(quint32 bodySize) {
-    // Refused by its declared length before the body is buffered, which is
-    // the only point at which refusing it saves anything. What it is, is
-    // inside it: checked once it is open, in admitFrame().
+    // Refusing by declared length saves anything only before the body is buffered.
+    // What the frame is, is checked once it is open, in admitFrame().
     const quint32 cap = established() ? kLargestFrame : kLargestPreLoginFrame;
     if (bodySize > cap) {
         if (mayWarn())
@@ -344,9 +325,8 @@ bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
         return false;
     }
 
-    // Before login only the requests that lead to one. Anything else is not
-    // refused with an answer, because every answer is a frame to write to a
-    // peer that may not be reading it; the connection simply ends.
+    // Before login only the requests that lead to one. Anything else ends the connection unanswered:
+    // an answer is a frame to write to a peer that may not be reading.
     const FrameSpec* row = specFor(magic);
     if (!established() && !(row && row->access == Access::PreLogin)) {
         if (mayWarn())
@@ -355,8 +335,7 @@ bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
         return false;
     }
 
-    // In the terms a row's cap is written in: the body, its sequence
-    // number and the tag, as the ciphertext was before frames were padded.
+    // In the terms a row's cap is written in: body, sequence number and tag, unpadded.
     const qint64 asSealed = static_cast<qint64>(bodySize) + 8 + crypto_aead_xchacha20poly1305_ietf_ABYTES;
     const quint32 cap = row ? row->maxBody : kAnyBody;
     if (asSealed > cap) {
@@ -388,8 +367,8 @@ bool ClientConnection::mayWarn() {
 }
 
 bool ClientConnection::consumeFrames() {
-    // Ended from elsewhere (a ban, a kick, a password changed) and only
-    // waiting for its last notice to leave: nothing it sends is handled now.
+    // Ended from elsewhere (a ban, a kick, a password change), waiting for its last notice to leave:
+    // nothing it sends is handled.
     if (outbound_ && outbound_->ending()) {
         dataBuffer.clear();
         return true;
@@ -400,16 +379,14 @@ bool ClientConnection::consumeFrames() {
     int offset = 0;
     int consumed = 0;
     for (;;) {
-        // The peer is not taking what it was sent: its next request waits in
-        // the buffer, and the reactor reads nothing more, until it has.
+        // The peer is not taking what it was sent: its next request waits, and the reactor reads nothing more until it catches up.
         if (aheadOfPeer()) {
             heldBack_ = true;
             break;
         }
 
-        // The header is checked as soon as it is here, before the body it
-        // announces is waited for: refusing a frame by its declared size is
-        // only worth anything if the bytes are never buffered.
+        // The header is checked before its body is waited for: refusing by declared size
+        // is only worth anything if the bytes are never buffered.
         const qsizetype available = dataBuffer.size() - offset;
         if (available >= SecureRequest::kHeaderSize) {
             const uchar* header = reinterpret_cast<const uchar*>(dataBuffer.constData()) + offset;
@@ -427,9 +404,8 @@ bool ClientConnection::consumeFrames() {
             return false;
         }
 
-        // A frame that does not open is not a glitch: the peer holds the key
-        // and the sequence, so this is tampering, replay or a broken client.
-        // Either way the connection is over.
+        // A frame that does not open is tampering, replay or a broken client, never a glitch:
+        // the peer holds the key and the sequence. The connection is over.
         QByteArray decrypted;
         try {
             decrypted = secureLayer->openFrame(req);
@@ -463,8 +439,7 @@ bool ClientConnection::consumeFrames() {
                     << Qt::dec << " on socket " << socket << " gave up: " << e.what();
             replyFailed(req.header.magic, "SERVER_BUSY", decrypted);
         } catch (const std::exception& e) {
-            // Nothing above this catches, so an escaped exception would leave
-            // the worker and call std::terminate, taking every client with it.
+            // Nothing above catches: an escaped exception would std::terminate, taking every client with it.
             if (mayWarn())
                 qWarning().nospace()
                     << "Handler for magic 0x" << Qt::hex << req.header.magic
@@ -479,8 +454,7 @@ bool ClientConnection::consumeFrames() {
         }
         if (!keep) return false;
 
-        // Whatever rest of an answer is handed over now is this request's,
-        // and refused under its name if it fails: none other runs before it.
+        // Any rest of an answer handed over now is this request's, refused under its name if it fails.
         laterMagic_ = req.header.magic;
     }
 
@@ -494,8 +468,7 @@ bool ClientConnection::consumeFrames() {
 
     if (offset > 0) {
         dataBuffer.remove(0, offset);
-        // Removing from the front keeps the allocation, so a buffer that once
-        // held a large frame would otherwise hold its size for good.
+        // Removing from the front keeps the allocation.
         if (dataBuffer.capacity() > kSqueezeAbove && dataBuffer.size() < dataBuffer.capacity() / 4)
             dataBuffer.squeeze();
     }
@@ -539,9 +512,8 @@ void ClientConnection::becomeLink() {
 }
 
 void ClientConnection::answerServerInfo() {
-    // The icon is up to a quarter megabyte, base64: sent once, to a client that
-    // asks for the first time. Asking again, which a client never needs,
-    // answers with the rest, so a few bytes cannot be turned into megabytes.
+    // The icon (up to a third of a megabyte in base64) goes only with the first answer, so asking
+    // again, which a client never needs, cannot turn a few bytes into megabytes.
     if (!serverInfoSent_) {
         serverInfoSent_ = true;
         QJsonObject full = serverInfo_;
@@ -554,8 +526,7 @@ void ClientConnection::answerServerInfo() {
 }
 
 bool ClientConnection::aheadOfPeer() {
-    // A link's output is bounded by its window (rules/plexus/PlexusRules.h), and
-    // both ends holding back for each other would stall it for good.
+    // A link's output is bounded by its window (rules/plexus/PlexusRules.h); both ends holding back would stall it.
     if (!outbound_ || isLink()) return false;
 
     for (;;) {
@@ -594,8 +565,7 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
         return true;
     }
 
-    // Direct messages are per device: a connection names its device first,
-    // and one the account's list does not hold only links or starts over.
+    // DMs are per device: a connection names its device first; one not on the account's list only links or starts over.
     if (const char* refusal = devices::gateRefusal(magic, client.deviceState); refusal && loggedIn()) {
         const quint32 responseMagic = responseFor(magic);
         QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(magic, 16)}};
@@ -630,7 +600,6 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
         }
     }
 
-    // Its handler, by its row.
     if (route)
         return route->spec->run(route->owner, Request{ context, magic, route->spec->response, messageStr, socket, client, secureLayer.get(), peerIp });
 
@@ -645,13 +614,9 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
 }
 
 void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
-    // The answer to a login that succeeds carries the account, the channel
-    // tree and what follows it from the same handler, which is more than the
-    // pre-login cap allows. So the attempt runs under the logged-in one, and
-    // is put back if it fails, when all that was sent is a short refusal.
-    // Put back however the attempt ends, a throw included: otherwise a login
-    // that failed by exception would leave the connection with a logged-in
-    // connection's room to fill.
+    // A successful login's answer (account, channel tree and more) exceeds the pre-login cap, so the
+    // attempt runs under the logged-in one. It is put back however the attempt ends, a throw included,
+    // or a failed login would keep a logged-in connection's room to fill.
     struct PutBack {
         ClientConnection& controller;
         ~PutBack() { controller.outbound_->setLoggedIn(controller.loggedIn_.load(std::memory_order_relaxed)); }
@@ -669,8 +634,7 @@ void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
 void ClientConnection::handleUpdateCommand(ClientRequest& r) {
     const bool changed = account_.handleUpdate(r);
 
-    // Only when something changed: a rebuild reads every account, and a
-    // refused request must not be a way to ask for one.
+    // Only on a change: a rebuild reads every account, and a refused request must not trigger one.
     if (changed && presenceController) {
         presenceController->refreshUserList();
     }
@@ -699,8 +663,7 @@ void ClientConnection::handlePresenceSet(const std::string& messageStr) {
 
     if (!choice && !away) return;
 
-    // Each is a roster to everyone: dropped past the budget, like typing
-    // notices, which nobody waits for an answer to either.
+    // Each is a roster to everyone: dropped past the budget, like typing, which nobody waits on either.
     const QString limiterKey = QStringLiteral("presence:") + QString::number(userId);
     if (!context.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
@@ -734,14 +697,12 @@ void ClientConnection::handleViewing(const std::string& messageStr) {
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (userId == 0) return;
 
-    // Each one is a write under the lock every connection shares: bounded
-    // like typing, in a budget of its own. One dropped costs only typing
-    // notices, until the next.
+    // Each is a write under the lock every connection shares: bounded like typing, in a budget of
+    // its own. One dropped costs only typing notices until the next.
     const QString limiterKey = QStringLiteral("viewing:") + QString::number(userId);
     if (!context.services.limiters[app::Limit::Typing].take(limiterKey)) return;
 
-    // Anything that is not a channel id is no channel. Whether it may see the
-    // channel is asked whenever something is sent there, not here.
+    // Anything that is not a channel id is none. Access is checked when something is sent there, not here.
     const QString channel = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object().value("channelId").toString();
     bool ok = false;
     const uint64_t viewing = channel.size() <= 20 ? channel.toULongLong(&ok) : 0;
@@ -756,15 +717,13 @@ bool ClientConnection::handleAccountDeleteCommand(ClientRequest& r) {
     account_.handleAccountDelete(r);
     const bool deleted = hadAccount && client.user.userId() == 0;
 
-    // The account leaves everyone's member list.
     if (presenceController) {
         presenceController->refreshUserList();
     }
 
     if (!deleted) return true;
 
-    // And this connection ends with it: it was opened for an account that is
-    // gone, and every limit on it was that account's. The answer goes first.
+    // The connection ends with it: every limit on it was the gone account's. The answer goes first.
     loggedIn_.store(false, std::memory_order_relaxed);
     if (outbound_) outbound_->drain(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
     return false;
@@ -781,7 +740,6 @@ bool ClientConnection::handleLogoutCommand() {
 }
 
 void ClientConnection::handleDeviceNamed(ClientRequest& r, bool publish) {
-    // A linked device's mailbox goes out once it is known which device it is.
     const bool named = publish ? devices_.handlePublish(r) : devices_.handleHello(r);
     if (named) dm_.sendDmPostLoginData(socket, client, secureLayer.get());
 }
@@ -793,9 +751,7 @@ void ClientConnection::finish() {
     // A link connection's end, told to the links; it only notes it (this is the reactor's thread).
     if (plexus_ && context.plexus) context.plexus->sessionClosed(plexus_);
 
-    // Whatever was still waiting is for a connection that has ended. Anyone
-    // still holding the layer is refused from here on rather than queueing
-    // more for nobody.
+    // Drops what was waiting; anyone still holding the layer is refused rather than queueing for nobody.
     if (outbound_) outbound_->close();
 
     {
@@ -825,12 +781,11 @@ void ClientConnection::finish() {
     linkConnectionClosed(socket);
     syncConnectionClosed(socket);
 
-    // Their call ends with the connection they joined it from, on a worker: it talks to LiveKit.
+    // Their call ends with the connection they joined it from, on a worker: it talks to the media server.
     if (context.calls && client.user.userId() > 0)
         context.calls->connectionClosed(static_cast<uint64_t>(client.user.userId()), socket);
 
-    // Everyone else learns of it from the roster, built on its own thread:
-    // this only asks for one, which finish(), on the reactor's thread, may do.
+    // The roster is built on its own thread; this only asks for one, which the reactor's thread may do.
     if (!client.user.username().isEmpty() && presenceController)
         presenceController->userDisconnected();
 }

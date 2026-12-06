@@ -3,49 +3,17 @@
  * @brief What is waiting to be written to one connection, and the writing of it.
  * @author SashexSRB
  *
- * sendSecure used to write each frame itself and block until the peer had
- * taken it. Every broadcast reaches every member in turn, so one member that
- * stopped reading held up everybody else's messages for as long as the stall
- * budget allowed, and a peer that pipelined requests without reading could
- * park one worker per connection.
- *
- * Now a sealed frame is handed to this queue and the sender moves on. The
- * queue writes what the socket takes at once, without waiting, and keeps the
- * rest. The reactor watches the socket for room (EPOLLOUT) and writes more
- * whenever there is some, from its own thread, which is safe because every
- * write here is non-blocking. Three things end a connection from here:
- *
- *  - Its queue being over the cap when another frame arrives: 8 MiB once
- *    logged in, 256 KiB before. Nothing legitimate is that far behind, and
- *    the cap is what bounds the memory a silent peer can cost.
- *  - Nothing leaving it for the stall budget while something waits, or the
- *    frame at its head taking longer than the frame budget. The reactor's
- *    sweep asks, once a second.
- *  - A write failing outright: the peer has gone.
- *
- * Ending a connection here means shutting its socket down both ways. The
- * reactor's read side then sees the end and tears the connection down the
- * usual way, so this never touches the reactor's bookkeeping itself.
- *
- * No sender waits for a peer, with one exception: drain(), for a connection
- * ending its own session, bounded by kFinalFlushMs. A connection ended from
- * elsewhere (a kick, a ban, an account deleted) gets its last notice queued
- * and endAfterFlush(): the reactor writes it out and the socket is shut once
- * it has left, or once the budget runs out, and the thread that ended it
- * goes straight on.
- *
- * A connection's own handler never waits for its peer. It used to, once its
- * replies ran far ahead (a large history page or avatar batch), and a member
- * who asked for big answers and stopped reading held a shared worker for the
- * whole stall budget, five sessions an account. Now, once it is more than
- * @ref kOwnerAheadBytes ahead, the reactor stops reading from it and the
- * controller stops taking its requests until the queue has drained; an answer
- * of many frames hands the rest of itself over (finishLaterIfAhead()) and its
- * worker goes back to the pool.
- *
- * The queue holds the connection's SocketHandle, so the descriptor it writes
- * to stays open, and cannot be reissued to another connection, for as long as
- * anything can still reach the queue.
+ * A sender queues a sealed frame and moves on. The queue writes what the socket takes at once;
+ * the reactor writes the rest on EPOLLOUT from its own thread, safe as every write is non-blocking.
+ * A connection ends here when another frame arrives with the queue over its cap (8 MiB logged in,
+ * 256 KiB before; nothing legitimate is that far behind, and the cap bounds what a silent peer
+ * costs), when nothing leaves for the stall budget or the head frame outlasts the frame budget
+ * (the reactor's sweep asks each second), or when a write fails. Ending shuts the socket down
+ * both ways; the reactor's read sees the end and tears down as usual, so this never touches the
+ * reactor's bookkeeping. No sender waits for a peer except drain(), for a connection ending its
+ * own session (kFinalFlushMs). One ended from elsewhere gets its last notice via endAfterFlush().
+ * A handler more than kOwnerAheadBytes ahead is held back instead of waiting (finishLaterIfAhead()).
+ * The queue holds the SocketHandle, so its descriptor cannot be reissued while the queue is reachable.
  */
 
 #pragma once
@@ -68,12 +36,7 @@ namespace synapsys::network {
     /** @brief One connection's frames that the peer has not taken yet. */
     class OutboundQueue final : public FrameSink {
     public:
-        /**
-         * @brief Told when the queue has output the socket did not take at once.
-         *
-         * Called from whichever thread queued it, never with the queue's lock
-         * held, so it may take locks of its own.
-         */
+        /** @brief Told when output is left that the socket did not take; called from the queuing thread without the queue's lock, so it may take its own. */
         using WantWrite = std::function<void(OutboundQueue*)>;
 
         /** @brief Why a queue ends: a peer gone is expected, the others are warned about. */
@@ -88,190 +51,103 @@ namespace synapsys::network {
         /**
          * @brief How far a connection's own replies may run ahead of its peer.
          *
-         * Past this nothing more is read from it or handled for it until the
-         * queue is down to @ref kOwnerCaughtUpBytes, and an answer of many
-         * frames finishes later, so a handler streaming a large answer costs
-         * this much memory rather than the whole answer, and no worker waits.
+         * Past this it is not read or handled until down to @ref kOwnerCaughtUpBytes, and a long
+         * answer finishes later, so it costs this much memory rather than the whole answer.
          */
         static constexpr std::size_t kOwnerAheadBytes = 2u * 1024u * 1024u;
 
-        /**
-         * @brief Where a connection that ran ahead is taken up again.
-         *
-         * Below the mark it stopped at, so a peer reading steadily is not
-         * stopped and started again for every frame.
-         */
+        /** @brief Where a connection that ran ahead is taken up again; below the stop mark, so a steady reader is not stopped and started per frame. */
         static constexpr std::size_t kOwnerCaughtUpBytes = kOwnerAheadBytes / 2;
 
         /**
          * @brief The rest of an answer, to run on the connection's own worker once its peer has caught up.
          *
-         * It runs before any later request of the connection is handled, and
-         * never after the connection has ended. It may hold pointers into the
-         * connection's controller and handlers, which live as long as that.
+         * Runs before any later request and never after the connection has ended, so it may
+         * point into the controller and handlers, which live as long.
          */
         using Later = std::function<void()>;
 
         /** @brief Longest a connection's last notice is given to leave before its socket is shut anyway. */
         static constexpr int kFinalFlushMs = 2000;
 
-        /**
-         * @brief Longest a connection that has not logged in may take nothing.
-         *
-         * Short, because before login a connection is owed nothing: it has
-         * asked for one small answer at a time, and one that takes none of
-         * them is holding a slot for nobody.
-         */
+        /** @brief Longest a connection that has not logged in may take nothing; short, as it is owed nothing and asks one small answer at a time. */
         static constexpr int kPreLoginStallSeconds = 5;
 
-        /**
-         * @param handle The connection's descriptor, kept open by this queue.
-         * @param wantWrite Told when output is waiting; see WantWrite.
-         */
+        /** @brief Keeps @p handle open; tells @p wantWrite when output waits. */
         OutboundQueue(std::shared_ptr<model::SocketHandle> handle, WantWrite wantWrite);
 
         OutboundQueue(const OutboundQueue&) = delete;
         OutboundQueue& operator=(const OutboundQueue&) = delete;
 
-        /**
-         * @brief Queues one sealed frame, writing what the socket takes at once.
-         *
-         * Never waits. Refused, and the connection ended, if the queue is
-         * already over its cap.
-         *
-         * @param magic The frame's magic; unused here, see settle().
-         * @param frame The serialized frame.
-         * @return false if the connection is over.
-         */
+        /** @brief Queues one sealed frame, writing what the socket takes at once. Never waits; over the cap it is refused and the connection ended. @return false if over. */
         bool enqueue(quint32 magic, QByteArray&& frame) override;
 
-        /**
-         * @brief Whether the connection is still there for the frame just queued. Never waits.
-         *
-         * Not even for the connection's own handler: see the file comment for
-         * how it is held back instead, and endAfterFlush() for a last notice.
-         *
-         * @param magic The magic of the frame just queued; unused.
-         * @return false if the connection is over.
-         */
+        /** @brief Whether the connection is still there for the frame just queued. Never waits, not even for its own handler (held back instead). */
         bool settle(quint32 magic) override;
 
         /**
          * @brief Ends the connection once what is queued has left. Never waits.
          *
-         * Nothing queued after this is taken. The socket is shut both ways
-         * once the queue is empty, which the reactor sees as the end, or by
-         * the reactor's sweep once @p budget has passed.
-         *
-         * @param budget The longest the peer is given to take what is queued.
+         * Nothing later is taken. The socket is shut both ways once the queue is empty, which the
+         * reactor sees as the end, or by the reactor's sweep once @p budget has passed.
          */
         void endAfterFlush(std::chrono::milliseconds budget);
 
-        /** @brief Whether endAfterFlush() has been called: the connection only waits for its last frames. @return true from then on. */
+        /** @brief Whether endAfterFlush() has been called: the connection only waits for its last frames. */
         bool ending() const;
 
-        /**
-         * @brief Waits, up to @p budget, for everything queued to leave.
-         *
-         * For a connection about to be ended on purpose, so that its last
-         * answer is not discarded with it.
-         *
-         * @param budget The longest to wait.
-         * @return false if it did not all leave in time, or the connection ended.
-         */
+        /** @brief Waits up to @p budget for everything queued to leave, so a connection ended on purpose keeps its last answer. @return false only if the connection is over; a timeout returns true. */
         bool drain(std::chrono::milliseconds budget) {
             return waitUntilAtMost(0, budget, static_cast<int>(budget.count() / 1000) + 1, false);
         }
 
-        /**
-         * @brief Queues bytes that are not a sealed frame.
-         *
-         * For the handshake answer, which goes out before there is a session
-         * to seal anything with, and like everything else must not make the
-         * worker sending it wait on a peer that does not read.
-         *
-         * @param bytes What to send.
-         * @return false if the connection is over.
-         */
+        /** @brief Queues unsealed bytes: the handshake answer, sent before there is a session, without its worker waiting on the peer. @return false if over. */
         bool enqueueRaw(QByteArray&& bytes);
 
-        /**
-         * @brief Writes what the socket will take. Called on EPOLLOUT.
-         * @return true while output is still waiting, so the caller keeps watching.
-         */
+        /** @brief Writes what the socket will take. Called on EPOLLOUT. @return true while output still waits, so the caller keeps watching. */
         bool flush();
 
-        /**
-         * @brief Ends the connection if its peer has stopped taking what is sent.
-         *
-         * @param now The time to measure against.
-         * @param stallSeconds How long the queue may make no progress at all.
-         * @return true if it was ended by this call.
-         */
+        /** @brief Ends the connection if its peer has stopped taking what is sent. @p stallSeconds: longest with no progress. @return true if ended by this call. */
         bool expireIfStalled(std::chrono::steady_clock::time_point now, int stallSeconds);
 
         /** @brief Drops everything waiting and shuts the socket down both ways. */
         void fail(FailReason why);
 
-        /**
-         * @brief Discards what is waiting and refuses anything later.
-         *
-         * For a connection being torn down: unlike fail(), it leaves the
-         * socket alone, which is not this queue's to close.
-         */
+        /** @brief Discards what waits and refuses anything later, for teardown. Unlike fail(), leaves the socket alone: not this queue's to close. */
         void close();
 
-        /**
-         * @brief Switches to the logged-in cap.
-         * @param loggedIn Whether the connection has logged in.
-         */
+        /** @brief Switches to the logged-in cap. */
         void setLoggedIn(bool loggedIn) { loggedIn_.store(loggedIn, std::memory_order_relaxed); }
 
-        /** @brief Bytes waiting to be written. @return The count. */
+        /** @brief Bytes waiting to be written. */
         std::size_t pendingBytes() const;
 
-        /**
-         * @brief Whether the connection has run more than @ref kOwnerAheadBytes ahead of its peer.
-         * @return true while it should be held back.
-         */
+        /** @brief Whether the connection has run more than @ref kOwnerAheadBytes ahead of its peer, and is to be held back. */
         bool ahead() const { return pendingBytes() > kOwnerAheadBytes; }
 
-        /**
-         * @brief Whether the connection whose handler runs on this thread is ahead of its peer.
-         * @return false on any thread that is not running a connection's own handler.
-         */
+        /** @brief Whether the connection whose handler runs on this thread is ahead of its peer; false on any other thread. */
         static bool ownerAhead() { return owner_ && owner_->ahead(); }
 
         /**
          * @brief Hands the rest of an answer over, if the connection running here is ahead of its peer.
          *
-         * For a handler that sends many frames: it asks before each, and
-         * returns when this takes the rest. The connection's driver runs it
-         * once the peer has caught up, before any later request, on the
-         * connection's own worker; meanwhile that worker serves others.
-         *
-         * @param rest What is left to send.
-         * @return true if it was taken (or the connection is over, and it was
-         *         dropped); false to go on sending now.
+         * A handler sending many frames asks before each. The driver runs @p rest on the connection's
+         * own worker once the peer caught up, before any later request; meanwhile that worker serves others.
+         * @return true if taken (or dropped, the connection being over); false to go on sending now.
          */
         static bool finishLaterIfAhead(Later rest);
 
-        /**
-         * @brief Takes what finishLaterIfAhead() was handed, for the connection's driver to run.
-         * @return The rest of an answer, or an empty function.
-         */
+        /** @brief Takes what finishLaterIfAhead() was handed, for the connection's driver to run; empty if none. */
         Later takeLater();
 
         /**
          * @brief Marks the current thread as running this connection's own handler.
          *
-         * Set by the reactor around each hand-off to the controller. It is how
-         * finishLaterIfAhead() finds the connection whose answer it is, and
-         * how settle() tells its replies from relays and broadcasts.
+         * Set by the reactor around each hand-off to the controller, so finishLaterIfAhead() finds
+         * the connection, and settle() tells its replies from relays and broadcasts.
          */
         class OwnerScope {
         public:
-            /** @param queue The connection being handled on this thread. */
             explicit OwnerScope(OutboundQueue* queue) : previous_(owner_) { owner_ = queue; }
 
             /** @brief Restores whatever was marked before. */
@@ -289,18 +165,10 @@ namespace synapsys::network {
         /** @brief What one attempt to write the queue came to. */
         enum class WriteResult { Drained, Blocked, Failed };
 
-        /**
-         * @brief Writes from the head of the queue until it is empty or the socket is full.
-         * @return Whether it drained, filled the socket, or failed.
-         */
+        /** @brief Writes from the head of the queue until it is empty or the socket is full. */
         WriteResult writeLocked();
 
-        /**
-         * @brief Adds bytes to the queue and writes what goes at once. Caller holds the lock.
-         * @param bytes The bytes.
-         * @param notify Set when the reactor needs to be asked to watch for room.
-         * @return false if the connection is over.
-         */
+        /** @brief Adds bytes and writes what goes at once. Caller holds the lock. @p notify: set when the reactor must watch for room. @return false if over. */
         bool pushLocked(QByteArray&& bytes, bool& notify);
 
         /** @brief fail() with the lock already held. */
@@ -309,20 +177,16 @@ namespace synapsys::network {
         /**
          * @brief Waits for the queue to be down to @p atMost bytes, writing as room appears.
          *
-         * @param atMost How much may still be waiting when this returns true.
-         * @param budget Longest to wait in all.
-         * @param stallSeconds Longest to wait without any progress.
-         * @param failOnTimeout End the connection if the wait runs out, rather
-         *        than just returning.
-         * @return false if the connection is over.
+         * Gives up after @p budget, or @p stallSeconds without progress; @p failOnTimeout then ends
+         * the connection rather than just returning. @return false if the connection is over.
          */
         bool waitUntilAtMost(std::size_t atMost, std::chrono::milliseconds budget, int stallSeconds,
                              bool failOnTimeout);
 
-        /** @brief Whether the connection is over, taking the lock. @return true once failed or closed. */
+        /** @brief Whether the connection is over (failed or closed), taking the lock. */
         bool closedNow() const;
 
-        /** @brief The cap in force. @return Bytes. */
+        /** @brief The cap in force, in bytes. */
         std::size_t capBytes() const {
             return loggedIn_.load(std::memory_order_relaxed) ? kLoggedInCapBytes : kPreLoginCapBytes;
         }

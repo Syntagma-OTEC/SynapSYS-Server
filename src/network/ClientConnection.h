@@ -1,26 +1,11 @@
 /**
  * @file ClientConnection.h
+ * @brief Owns one client connection: the handshake, the decrypt/dispatch loop, and disconnect cleanup.
  * @author SashexSRB
  *
- * @brief Owns one client connection: the handshake, the decrypt/dispatch
- *        loop, and disconnect cleanup.
- *
- * The connection is driven from outside rather than driving itself. Bytes
- * arrive through onBytes() whenever somebody has read some, and the object
- * keeps whatever it could not use yet. That is what lets the reactor read
- * when epoll says a socket is ready and hand the bytes to whichever worker is
- * free, without this class knowing about either.
- *
- * Still single-threaded per connection: nothing here is safe to call for one
- * socket from two threads at once, and whoever drives it has to guarantee that.
- *
- * The handlers below are the whole of the command surface. They were one
- * class, CommandController, until it reached 1328 lines; it survived the
- * decomposition for a while as a facade, but once every method on it was a
- * one-line forwarder it only meant each new handler had to be declared in
- * three places. It is gone, and dispatch() now names the owning handler
- * directly - which also makes the switch readable as a map of the protocol:
- * any magic tells you at a glance which cluster answers it.
+ * Driven from outside: the reactor reads when epoll says a socket is ready and hands the bytes to any free
+ * worker through onBytes(), which keeps what it cannot use yet. Nothing here is safe to call for one socket
+ * from two threads at once; whoever drives it has to guarantee that.
  */
 
 #pragma once
@@ -81,13 +66,7 @@ namespace synapsys::controller {
 
 class ClientConnection {
 public:
-    /**
-     * @param clientSocket The accepted socket.
-     * @param context Shared server state, databases and services.
-     * @param manager Told when this client arrives and leaves.
-     * @param peerAddress The peer's address as accept() saw it, which is
-     *        also the key its connection is counted under.
-     */
+    /** @brief Wraps an accepted socket. @p peerAddress: as accept() saw it, and the key its connection is counted under. */
     ClientConnection(
         SocketType clientSocket,
         ServerContext& context,
@@ -99,22 +78,14 @@ public:
     ClientConnection(const ClientConnection&) = delete;
     ClientConnection& operator=(const ClientConnection&) = delete;
 
-    /**
-     * @brief Prepares the connection. Call once, before any bytes.
-     * @param wantWrite Told when this connection has output the socket did
-     *        not take at once; see network::OutboundQueue.
-     */
+    /** @brief Prepares the connection. Call once, before any bytes. @p wantWrite: told when output is left that the socket did not take at once. */
     void begin(network::OutboundQueue::WantWrite wantWrite);
 
     /**
      * @brief Prepares a connection this server dialed to a linked server, in link mode from the start. Call once, before any bytes.
      *
-     * The handshake and the hello are done already, on a dial thread
-     * (plexus/link/PlexusDialer.h): every frame is the link's from here on.
-     *
-     * @param wantWrite As for begin().
-     * @param layer The session crypto, client role, its handshake done.
-     * @param session The link's connection, which this makes able to send.
+     * The handshake and the hello are done already, on a dial thread (plexus/link/PlexusDialer.h), and
+     * @p layer is the client-role session crypto. Every frame is the link's from here on.
      */
     void beginOutbound(network::OutboundQueue::WantWrite wantWrite, std::shared_ptr<SecureLayer> layer,
                        std::shared_ptr<services::plexus::Session> session);
@@ -122,64 +93,35 @@ public:
     /**
      * @brief Consumes freshly read bytes, handshaking or dispatching as needed.
      *
-     * Partial frames are kept until the rest arrives, so the caller may pass
-     * whatever one read returned without caring where frame boundaries fell.
-     *
-     * @param chunk Bytes just read from the socket. Taken over rather than
-     *        copied when nothing was left over from the last read.
-     * @return false when this connection is finished and the caller should
-     *         close the socket and call finish(). Never closes it itself.
+     * Partial frames are kept, so the caller may pass whatever one read returned. @p chunk is taken over,
+     * not copied, when nothing was left over.
+     * @return false when the caller should close the socket and call finish(). Never closes it itself.
      */
     bool onBytes(QByteArray chunk);
 
-    /**
-     * @brief Removes this connection from the shared server state.
-     *
-     * Call once, after the socket is closed. Notifies the presence manager if
-     * the client had got as far as logging in.
-     */
+    /** @brief Removes this connection from the shared server state. Call once, after the socket is closed. */
     void finish();
 
-    /**
-     * @brief Whether a login has succeeded on this connection.
-     *
-     * Read by the reactor, from its own thread, to decide whether a silent
-     * connection is one that never got round to logging in.
-     */
+    /** @brief Whether a login has succeeded. Read on the reactor's thread, to spot a silent connection that never logged in. */
     bool loggedIn() const { return loggedIn_.load(std::memory_order_relaxed); }
 
-    /**
-     * @brief Whether this connection is a Plexus link that is up.
-     *
-     * Read by the reactor, from its own thread: a link is never held back
-     * for its peer, and its frames are the link's, not a client's.
-     */
+    /** @brief Whether this is a Plexus link that is up. Atomic: the reactor's thread reads it through established(); a link is never held back for its peer. */
     bool isLink() const { return link_.load(std::memory_order_relaxed); }
 
-    /**
-     * @brief Whether this connection is past the budgets of one that has not logged in: logged in, or a link that is up.
-     *
-     * Read by the reactor, from its own thread.
-     */
+    /** @brief Whether this connection is past the pre-login budgets: logged in, or a link that is up. Read on the reactor's thread. */
     bool established() const { return loggedIn() || isLink(); }
 
-    /**
-     * @brief Whether the handshake has completed on this connection.
-     *
-     * Read by the reactor, from its own thread, for the handshake deadline,
-     * which is much shorter than the one for logging in.
-     */
+    /** @brief Whether the handshake has completed. Read on the reactor's thread, for the handshake deadline (much shorter than the login one). */
     bool handshaken() const { return handshaken_.load(std::memory_order_relaxed); }
 
-    /** @brief What is waiting to be written to this connection. @return The queue, or null before begin(). */
+    /** @brief What is waiting to be written to this connection; null before begin(). */
     const std::shared_ptr<network::OutboundQueue>& outbound() const { return outbound_; }
 
     /**
      * @brief Whether the last onBytes() stopped early because its replies ran ahead of the peer.
      *
-     * Requests may still be buffered, or the rest of an answer waiting. The
-     * driver calls onBytes() again, with nothing new, once the peer has
-     * caught up. Only for the thread driving this connection.
+     * The driver calls onBytes() again, with nothing new, once the peer has caught up.
+     * Only for the thread driving this connection.
      */
     bool heldBack() const { return heldBack_; }
 
@@ -202,43 +144,25 @@ public:
     static bool isPlexusLinkMagic(quint32 magic);
 
 private:
-    /**
-     * @brief Tries to complete the handshake from what is buffered.
-     *
-     * @return false if the handshake was malformed and the connection should
-     *         be dropped. True otherwise, whether or not it completed - an
-     *         incomplete handshake simply leaves secureLayer null and waits.
-     */
+    /** @brief Tries to complete the handshake from what is buffered. @return false to drop (malformed, or the answer not taken); an incomplete one leaves secureLayer null. */
     bool consumeHandshake();
 
-    /**
-     * @brief Decrypts and dispatches every whole frame in the buffer.
-     *
-     * Stops early, leaving the rest buffered, while this connection's replies
-     * are too far ahead of its peer; see heldBack().
-     *
-     * @return false if the connection should be dropped.
-     */
+    /** @brief Decrypts and dispatches every whole frame, leaving the rest buffered while replies run ahead of the peer. @return false to drop. */
     bool consumeFrames();
 
     /**
      * @brief Whether to stop handling requests for now because the peer has fallen behind.
      *
-     * Once it has caught up, this first runs whatever rest of an answer was
-     * handed over (network::OutboundQueue::finishLaterIfAhead()), in order.
-     *
-     * @return true while the replies are too far ahead.
+     * Once caught up, it first runs any rest of an answer handed over (OutboundQueue::finishLaterIfAhead()), in order.
      */
     bool aheadOfPeer();
 
     /**
      * @brief One frame of the Plexus link layer (0x1C, LINK_HELLO to LINK_PONG), or any frame once in link mode.
+     * Link frames are the kLinkFrames rows, LINK_LIVE included. Every frame comes here from the hello on, before the link is up.
      *
-     * A hello is taken only from a connection that has not logged in and is
-     * not a link yet; anything the link layer refuses ends the connection with
-     * no answer, as a malformed frame does.
-     *
-     * @return false if the connection should be dropped.
+     * A hello is taken only from a connection not logged in and not yet a link. Anything the link layer
+     * refuses ends the connection with no answer. @return false to drop.
      */
     bool handlePlexusFrame(quint32 magic, const QByteArray& body);
 
@@ -248,59 +172,27 @@ private:
     /** @brief Answers MAGIC_SERVER_INFO_REQUEST: in full the first time, without the icon after. */
     void answerServerInfo();
 
-    /**
-     * @brief Checks a frame's declared length before its body is read.
-     *
-     * Before login nothing a connection may ask for is large; after it,
-     * the largest request there is, padded.
-     *
-     * @param bodySize What the frame says its ciphertext is.
-     * @return false if the connection should be dropped.
-     */
+    /** @brief Checks a frame's declared ciphertext length before its body is read: small before login, the largest request after. @return false to drop. */
     bool admitHeader(quint32 bodySize);
 
-    /**
-     * @brief Checks an opened frame against what its kind allows.
-     * @param magic What the frame is.
-     * @param bodySize Its body, unpadded.
-     * @return false if the connection should be dropped.
-     */
+    /** @brief Checks an opened frame against what its kind allows. @p bodySize: unpadded. @return false to drop. */
     bool admitFrame(quint32 magic, qsizetype bodySize);
 
     /**
      * @brief Whether another warning about this connection may be logged now.
      *
-     * A peer can make the server warn about it once per frame, and frames
-     * are cheap to send. Past a few a minute the rest are counted instead,
-     * and the count is logged when the minute is up.
-     *
-     * @return true if the caller should log its warning.
+     * A peer can make the server warn once per frame, and frames are cheap. Past a few a minute
+     * the rest are only counted, and the count is logged when the minute is up.
      */
     bool mayWarn();
 
-    /**
-     * @brief Tells the client its request failed, rather than leaving it waiting.
-     * @param requestMagic The request that failed.
-     * @param code The error code to put in the payload.
-     * @param body The request, for a refusal that names it (a DM send or edit names its conversation).
-     */
+    /** @brief Tells the client its request failed, rather than leaving it waiting. @p body: the request, for a refusal that names it (a DM send or edit). */
     void replyFailed(quint32 requestMagic, const char* code, const QByteArray& body = {});
 
-    /**
-     * @brief Routes one already-decrypted request body to the handler that
-     *        owns its magic.
-     * @param magic      Protocol identifier of the request.
-     * @param messageStr Decrypted request body.
-     * @return false if the connection should be dropped, which only an
-     *         unknown magic too many times over asks for.
-     */
+    /** @brief Routes one decrypted request body to the handler that owns its magic. @return false to drop: too many unknown magics, a logout, or a deleted account. */
     bool dispatch(quint32 magic, const std::string& messageStr);
 
-    /**
-     * @brief Logs the client in, then announces it and pushes DM state.
-     * @param messageStr Decrypted request body.
-     * @param resume true for MAGIC_LOGIN_RESUME, false for MAGIC_LOGIN.
-     */
+    /** @brief Logs the client in, then announces it. @p resume: true for MAGIC_LOGIN_RESUME. */
     void handleLoginCommand(ClientRequest& r, bool resume);
 
     /** @brief Applies a profile update, then rebroadcasts the roster so everyone else's copy of this user catches up. */
@@ -309,33 +201,24 @@ private:
     /**
      * @brief Takes the presence this account chose, or whether this session is away.
      *
-     * A choice is kept for the account's next logins and told to each of its
-     * sessions; either way the roster is sent again with what it now shows.
-     *
-     * @param messageStr Decrypted request body: {choice?, away?}.
+     * Body {choice?, away?}. A choice is kept for the account's next logins and told to each of its sessions;
+     * either way the roster goes out again.
      */
     void handlePresenceSet(const std::string& messageStr);
 
-    /**
-     * @brief Notes which channel this session shows, for the typing notices sent there.
-     * @param messageStr Decrypted request body: {channelId}, "0" for none.
-     */
+    /** @brief Notes which channel this session shows, for the typing notices sent there. Body {channelId}, "0" for none. */
     void handleViewing(const std::string& messageStr);
 
     /**
      * @brief Deletes this connection's account on request, then rebroadcasts the roster.
-     * @param messageStr Decrypted request body.
-     * @return false once the account is gone: the connection is then ended,
-     *         after the answer has had a moment to leave.
+     * @return false once the account is gone: the connection ends after the answer has had a moment to leave.
      */
     bool handleAccountDeleteCommand(ClientRequest& r);
 
     /**
      * @brief Logs the session out: ends the chain of resume tokens it logged in on.
      *
-     * A device that signs out holds nothing worth stealing afterwards: the
-     * token it kept would otherwise let whoever copied it in for weeks.
-     *
+     * Otherwise the token a signed-out device kept would let whoever copied it in for weeks.
      * @return false: the connection ends with the session.
      */
     bool handleLogoutCommand();
@@ -352,22 +235,15 @@ private:
     /**
      * @brief Largest amount of unparsed input held before giving up on a client.
      *
-     * One frame of the largest kind, and one read's worth of whatever follows
-     * it: the reactor hands over at most one read at a time, and a frame
-     * whose header asks for more than its kind allows is refused before its
-     * body is buffered at all.
+     * One frame of the largest kind and one read: the reactor hands over one read at a time, and a frame
+     * whose header asks for more than its kind allows is refused before its body is buffered.
      */
     static constexpr int kMaxBufferSize = static_cast<int>(kLargestFrame) + 128 * 1024;
 
     /** @brief This connection's socket. Not owned: the driver closes it. */
     SocketType socket;
 
-    /**
-     * @brief Owns this connection's descriptor.
-     *
-     * Shared with the channel published to ServerState, so the descriptor
-     * outlives any broadcast still writing to it.
-     */
+    /** @brief Owns the descriptor; shared with the channel in ServerState, so it outlives any broadcast still writing to it. */
     std::shared_ptr<model::SocketHandle> handle_;
 
     /** @brief Shared server state, databases, services and the message controller. */
@@ -376,12 +252,8 @@ private:
     /** @brief Used to announce this client's arrival and departure. */
     PresenceController* presenceController;
 
-    // The command surface, one member per request cluster. All are stateless
-    // apart from the shared ServerContext, except RecoveryHandler, which holds
-    // its own pending-challenge table, and AttachmentHandler, which holds the
-    // uploads still arriving - so these are per connection, not shared, and a
-    // challenge issued or an upload begun on one socket cannot be continued
-    // on another.
+    // One handler per request cluster, per connection: RecoveryHandler holds its pending challenges and
+    // AttachmentHandler the uploads still arriving, so neither can be continued on another socket.
     AttachmentHandler attachments_;
     AuditHandler audit_;
     AccountHandler account_;
@@ -442,12 +314,7 @@ private:
     /** @brief Session crypto, null until the handshake completes. */
     std::shared_ptr<SecureLayer> secureLayer;
 
-    /**
-     * @brief Frames waiting for the peer to take them.
-     *
-     * Every send to this connection, from any thread, goes through it once
-     * the handshake has set it as the layer's sink.
-     */
+    /** @brief Frames waiting for the peer; every send from any thread goes through it once the handshake sets it as the layer's sink. */
     std::shared_ptr<network::OutboundQueue> outbound_;
 
     /** @brief Frames received before login, for the cap on how many there may be. */
@@ -486,10 +353,7 @@ private:
     /** @brief The Plexus link connection this is, from its hello on (or from the start, dialed); null for a client. */
     std::shared_ptr<services::plexus::Session> plexus_;
 
-    /**
-     * @brief Who this server is, for MAGIC_SERVER_INFO: its identity key, its
-     *        signature over this connection's handshake, its name and icon.
-     */
+    /** @brief Who this server is, for MAGIC_SERVER_INFO: identity key, signature over this handshake, name and icon. */
     QJsonObject serverInfo_;
 
     /** @brief Whether the full answer (with the icon) has gone out on this connection. */

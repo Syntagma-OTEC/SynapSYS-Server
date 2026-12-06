@@ -36,8 +36,7 @@ bool OutboundQueue::enqueue(quint32 /*magic*/, QByteArray&& frame) {
         ok = pushLocked(std::move(frame), notify);
     }
 
-    // Outside the lock: the reactor takes its own, and a sender holding this
-    // one while it waits for that would be a lock order nobody else follows.
+    // Outside the lock: the reactor's request lock is never taken under this one.
     if (notify && wantWrite_) wantWrite_(this);
     return ok;
 }
@@ -51,10 +50,8 @@ bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
     if (closed_ || ending_) return false;
     if (bytes.isEmpty()) return true;
 
-    // Measured before this frame rather than after it, so a single answer
-    // larger than the cap, such as an avatar batch, still reaches a peer
-    // that is keeping up. What it bounds is a peer falling behind, and one
-    // over the cap with more on the way has.
+    // Measured before this frame, so one answer larger than the cap (an avatar batch) still
+    // reaches a peer keeping up. The cap bounds a peer falling behind.
     if (pending_ >= capBytes()) {
         failLocked(FailReason::FarBehind);
         return false;
@@ -62,8 +59,7 @@ bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
 
     const auto now = steady_clock::now();
     if (pending_ == 0) {
-        // The stall clock starts when output starts waiting, not when the
-        // connection last had any.
+        // The stall clock starts when output starts waiting, not when the connection last had any.
         lastProgress_ = now;
         headSince_    = now;
         headOffset_   = 0;
@@ -71,9 +67,8 @@ bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
     pending_ += static_cast<std::size_t>(bytes.size());
     frames_.push_back(std::move(bytes));
 
-    // Straight out when nothing was waiting ahead of it, which is nearly
-    // always: most frames to most peers never wait at all. Behind a backlog it
-    // waits its turn, and the reactor writes it when there is room.
+    // Straight out when nothing waits ahead of it, which is nearly always; behind a
+    // backlog the reactor writes it when there is room.
     if (frames_.size() == 1 && writeLocked() == WriteResult::Failed) {
         failLocked(FailReason::PeerGone);
         return false;
@@ -114,12 +109,9 @@ OutboundQueue::WriteResult OutboundQueue::writeLocked() {
 }
 
 bool OutboundQueue::settle(quint32 magic) {
-    // The connection's own handler never waits for its peer: a peer that
-    // stops reading would hold a shared worker for the whole stall budget.
-    // Once it is ahead, the reactor stops reading it and the controller stops
-    // handling it until this queue drains, which bounds what it can cost.
-    // Nor does anyone else: a connection ended from elsewhere gets its last
-    // notice through endAfterFlush(), and whoever ended it goes on at once.
+    // Nobody waits here: a peer that stops reading would hold a shared worker for the
+    // whole stall budget. Its own handler is held back once ahead instead, and a
+    // connection ended from elsewhere gets its last notice through endAfterFlush().
     (void)magic;
     return !closedNow();
 }
@@ -131,8 +123,7 @@ void OutboundQueue::endAfterFlush(milliseconds budget) {
     ending_ = true;
     endBy_ = steady_clock::now() + budget;
 
-    // Usually it has all left already, and the socket is shut now. If not,
-    // the reactor is already watching for room, and shuts it from flush().
+    // Usually all has left and the socket is shut now; if not, the reactor shuts it from flush().
     endIfDoneLocked();
 }
 
@@ -146,8 +137,7 @@ void OutboundQueue::endIfDoneLocked() {
     closed_ = true;
     later_ = nullptr;
 
-    // As failLocked() does: the reactor's read sees the end and tears the
-    // connection down the usual way, from its own thread.
+    // As in failLocked(): the reactor's read sees the end and tears down from its own thread.
     const SocketType fd = handle_ ? handle_->fd : -1;
     if (fd >= 0) shutdownBoth(fd);
 }
@@ -179,8 +169,7 @@ bool OutboundQueue::waitUntilAtMost(std::size_t atMost, milliseconds budget, int
             return false;
         }
 
-        // Without the lock, so the reactor and other senders carry on. A wait
-        // that ends early is simply checked again above.
+        // Without the lock, so the reactor and other senders carry on; an early wake is rechecked.
         waitWritable(fd, static_cast<int>(std::min<milliseconds::rep>(
             duration_cast<milliseconds>(until - now).count() + 1, 1000)));
     }
@@ -223,8 +212,7 @@ bool OutboundQueue::expireIfStalled(steady_clock::time_point now, int stallSecon
         return true;
     }
 
-    // A peer taking a byte now and then keeps the stall clock from running
-    // out; this is what stops it holding one frame open indefinitely.
+    // A peer taking a byte now and then beats the stall clock; this stops it holding a frame open forever.
     if (now - headSince_ >= seconds(SecureLayer::kSendDeadlineSeconds)) {
         failLocked(FailReason::FrameTooSlow);
         return true;
@@ -254,10 +242,8 @@ void OutboundQueue::failLocked(FailReason why) {
     headOffset_ = 0;
     later_ = nullptr;
 
-    // Both halves, so the reactor's read of this socket sees the end and the
-    // connection is torn down the usual way, from the reactor's own thread.
-    // A frame left half-written cannot be finished or taken back on a stream,
-    // so there is nothing to keep the connection open for.
+    // Both halves, so the reactor's read sees the end and tears down from its own thread.
+    // A half-written frame cannot be finished or taken back, so nothing keeps the connection open.
     if (fd >= 0) shutdownBoth(fd);
 }
 
@@ -290,8 +276,7 @@ bool OutboundQueue::finishLaterIfAhead(Later rest) {
         }
         if (queue->pending_ <= kOwnerAheadBytes) return false;
 
-        // One answer is handled at a time, and the controller runs what is
-        // here before anything else, so there is never a second one to keep.
+        // One answer at a time, and the controller runs this before anything else, so there is never a second.
         dropped = std::move(queue->later_);
         queue->later_ = std::move(rest);
     }
