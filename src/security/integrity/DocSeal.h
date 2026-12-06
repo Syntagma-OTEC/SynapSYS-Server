@@ -2,37 +2,14 @@
  * @file DocSeal.h
  * @brief A keyed seal on every trusted MongoDB document, so a change the server did not make is caught.
  *
- * The MongoDB side of RowSeal. Every document of a sealed collection
- * carries three fields the server writes and nobody else can:
- *
- *  - `_v`, its version, raised by every trusted write (the integrity anchor pins it);
- *  - `_h`, a subdocument with a BLAKE2b hash of each large field (text, specs,
- *    reflex data), so a read may leave those out and still check the rest;
- *  - `_m`, a keyed BLAKE2b over the collection, `_id`, `_v`, `_h` and every
- *    other field except the collection's loose ones.
- *
- * Loose fields are counters and caches the server rebuilds itself (a thread's
- * message count, its last activity, its followers), written with plain
- * updates on hot paths. Everything else, fields added later included, is
- * sealed without being listed.
- *
- * A trusted write goes through updateOne(): it reads the document, checks it,
- * applies the change in C++ (a Mutator, or applyUpdate() for plain operators),
- * and writes only what changed with the next `_v` and a new `_m`, on the
- * condition that `_v` is still what it read. Another write in between makes
- * it read again; a document without its seal is never sealed again with
- * someone's change in it. A read checks with verify(), and a document that
- * fails is treated as not there and logged once. Deletions are the anchor's
- * job.
- *
- * Not sealed: attachment_chunks (bytes the clients seal; the attachment
- * record that names them is) and post_reminders (one person's reminders,
- * which expire by themselves).
- *
- * Every document present at the first start with seals is sealed once, then;
- * a flag file beside the key file records it, with the loose and hashed field
- * lists it sealed under, and an id mirrored in a sealed meta document ties it
- * to this database. See startSeals().
+ * Each document carries `_v` (raised by every trusted write, pinned by the anchor), `_h` (a BLAKE2b hash of each
+ * large field, so a read may leave those out) and `_m` (keyed BLAKE2b over the collection, `_id`, `_v`, `_h` and
+ * every field but the loose ones). Loose fields are counters and caches the server rebuilds itself, written with
+ * plain updates on hot paths; every other field, later ones included, is sealed without being listed. updateOne()
+ * writes only on the `_v` it read and checked, so an unsealed document is never sealed again with someone's change
+ * in it. A document that fails verify() reads as absent and is logged once; deletions are the anchor's job. Not
+ * sealed: attachment_chunks (bytes the clients seal; their record is sealed) and post_reminders (one person's,
+ * expiring by themselves).
  */
 
 #pragma once
@@ -78,9 +55,7 @@ namespace synapsys::services::docseal {
     /** @brief Every sealed collection, the messages one by its name on this server. */
     std::vector<std::string> sealedCollections();
 
-    // ------------------------------------------------------------------
-    // A document the server can change before it seals and writes it
-    // ------------------------------------------------------------------
+    // --- A document the server can change before it seals and writes it ---
 
     class Doc;
 
@@ -142,11 +117,8 @@ namespace synapsys::services::docseal {
     };
 
     /**
-     * @brief A whole document, changed with the update operators' meanings on dotted paths.
-     *
-     * Paths are dotted as in a query ("invocation.user", "counts.2"); a
-     * number names an array item. No positional operators: a write that
-     * needs "$", "$[]" or array filters finds the item itself in a Mutator.
+     * @brief A whole document, changed with the update operators' meanings on dotted paths ("counts.2" names an item).
+     * No positional operators: a write that needs "$", "$[]" or array filters finds the item itself in a Mutator.
      */
     class Doc {
     public:
@@ -166,11 +138,8 @@ namespace synapsys::services::docseal {
         /** @brief $unset: true if something was there. */
         bool unset(std::string_view path);
         /**
-         * @brief $inc on an integer (a missing one counts as 0).
-         *
-         * An int32 field stays an int32 while the sum fits, whatever the
-         * delta; a missing one becomes an int32 only if @p narrowDelta says
-         * the delta was one.
+         * @brief $inc on an integer (a missing one counts as 0). An int32 stays one while the sum fits; a missing
+         * one becomes an int32 only if @p narrowDelta says the delta was one.
          */
         void inc(std::string_view path, int64_t delta, bool narrowDelta = false);
         /** @brief $push of one value, made an array if missing. */
@@ -190,20 +159,13 @@ namespace synapsys::services::docseal {
     using Mutator = std::function<bool(Doc&)>;
 
     /**
-     * @brief The meaning of a plain update document, as a Mutator.
-     *
-     * Understands $set, $unset, $inc, $push (with $each, $position and
-     * $slice), $addToSet (with $each) and $pull (a value, {$in: [...]}, or a
-     * condition on an item's fields of equalities, $in and $size), on dotted
-     * paths. $setOnInsert is applied only by an upsert that inserts. Anything
-     * else (positional paths, other operators) makes the Mutator fail, logged,
-     * and nothing is written: such a write is spelled out as its own Mutator.
+     * @brief A plain update document as a Mutator: $set, $unset, $inc, $push ($each, $position, $slice), $addToSet
+     * ($each), $pull (a value, {$in}, or item-field equalities, $in, $size); $setOnInsert only on an upsert insert.
+     * Anything else fails the Mutator, logged, and nothing is written.
      */
     Mutator applyUpdate(bsoncxx::document::view update);
 
-    // ------------------------------------------------------------------
-    // Writes
-    // ------------------------------------------------------------------
+    // --- Writes ---
 
     /** @brief How a checked write ended. */
     enum class Outcome {
@@ -227,12 +189,9 @@ namespace synapsys::services::docseal {
     /**
      * @brief Changes the one document @p filter matches, checked, through @p change.
      *
-     * The filter is MongoDB's to match, on fields nobody has checked yet; the
-     * document it finds is then checked whole, so a match on a changed field
-     * ends Broken, never written. An upsert that finds nothing builds the
-     * document from the filter's equalities, onInsert and @p change, and
-     * inserts it sealed. A Mutator may run more than once (when another write
-     * gets in between), so it must only change the Doc.
+     * The filter matches on unchecked fields; the found document is then checked whole, so a match on a changed
+     * field ends Broken, never written. An upsert inserts the filter's equalities, onInsert and @p change, sealed.
+     * A Mutator may run more than once (another write got in between), so it must only change the Doc.
      */
     Outcome updateOne(mongocxx::collection& coll, bsoncxx::document::view filter, const Mutator& change,
                       const WriteOptions& options = {});
@@ -244,13 +203,7 @@ namespace synapsys::services::docseal {
         bool ok = true;  ///< false if MongoDB failed partway.
     };
 
-    /**
-     * @brief updateOne() for every document @p filter matches, in batches.
-     *
-     * For sweeps that update_many did (anonymizing an account, removing an
-     * emoji everywhere): each document is read, checked, changed and written
-     * on its own `_v`; one changed meanwhile is read again by itself.
-     */
+    /** @brief updateOne() for every document @p filter matches, in batches, each on its own `_v`; one changed meanwhile is read again. */
     ManyResult updateMany(mongocxx::collection& coll, bsoncxx::document::view filter, const Mutator& change);
 
     /** @brief Seals a whole new document for insert_one: `_v` 1, `_h`, `_m`, and an ObjectId `_id` if it had none. */
@@ -259,21 +212,15 @@ namespace synapsys::services::docseal {
 
     /**
      * @brief Seals @p doc and inserts it, telling the anchor first; every insert into a sealed collection goes here.
-     *
-     * False, with nothing inserted, in a channel or collection the scrub
-     * found changed behind the server's back, or if the anchor's journal
-     * could not be written. Errors from MongoDB (a duplicate key) are thrown
-     * as insert_one throws them. @p inserted gets the document as written.
+     * False, nothing inserted, where the scrub found a change behind the server's back or the anchor journal failed.
+     * MongoDB errors (a duplicate key) throw as insert_one does.
      */
     bool insertOne(mongocxx::collection coll, const Doc& doc, Doc* inserted = nullptr);
     bool insertOne(mongocxx::collection coll, bsoncxx::document::view doc, Doc* inserted = nullptr);
 
     /**
-     * @brief Deletes every document @p filter matches, telling the anchor of each first.
-     *
-     * Every delete_many from a sealed collection goes here. Refused (ok
-     * false, nothing deleted) if any of them is in a read-only part.
-     * @c changed is how many went.
+     * @brief Deletes every document @p filter matches, telling the anchor of each first; every delete_many goes here.
+     * Refused (ok false, nothing deleted) if any of them is in a read-only part. @c changed is how many went.
      */
     ManyResult deleteMany(mongocxx::collection& coll, bsoncxx::document::view filter);
 
@@ -290,29 +237,20 @@ namespace synapsys::services::docseal {
 
     /**
      * @brief Deletes the one document @p filter matches if it carries its seal, and @p allow (if given) accepts it.
-     *
-     * For deletes whose filter decides who may (an author's own message): the
-     * filter alone would match a field someone changed. The document is
-     * deleted only as it was checked (`_id` and `_v`), and given back through
-     * @p deleted.
+     * For filters that decide who may (an author's own message), which alone would match a changed field. Deleted
+     * only as checked (`_id` and `_v`).
      */
     Outcome deleteOne(mongocxx::collection& coll, bsoncxx::document::view filter,
                       const std::function<bool(const Doc&)>& allow = {}, Doc* deleted = nullptr);
 
-    // ------------------------------------------------------------------
-    // Reads
-    // ------------------------------------------------------------------
+    // --- Reads ---
 
     /**
      * @brief Whether @p doc, as read from @p collection, carries the seal the server gives it.
      *
-     * A read may leave out loose fields and hashed (large) fields, by an
-     * exclusion projection; @p projectedAway names the hashed ones it left
-     * out on purpose, so one missing for another reason still fails. Any
-     * other field the read left out makes it fail: a projection that keeps
-     * only some fields cannot be checked. A failure is logged once (by
-     * collection and `_id`), and the document should be treated as not there.
-     * A collection that is not sealed always passes.
+     * A read may exclude loose and hashed fields; @p projectedAway names the hashed ones left out on purpose, so one
+     * missing otherwise still fails, as does an inclusion projection. A failure is logged once (by collection and
+     * `_id`) and the document is treated as not there. An unsealed collection always passes.
      */
     bool verify(std::string_view collection, bsoncxx::document::view doc,
                 const std::set<std::string>& projectedAway = {});
@@ -322,25 +260,16 @@ namespace synapsys::services::docseal {
     /** @brief The loose fields of @p collection, outside the seal. */
     std::set<std::string> looseFields(std::string_view collection);
 
-    // ------------------------------------------------------------------
-    // Start
-    // ------------------------------------------------------------------
+    // --- Start ---
 
     /**
      * @brief Brings the seals in line with the database at start, before anything else writes to it.
      *
-     * The flag file beside the key file records which database the seals
-     * belong to (an id also kept, sealed, in the meta collection) and the
-     * loose and hashed fields each collection was sealed under. Without it,
-     * every document is sealed as it stands: the first start with seals, or
-     * the operator removing it on purpose. A collection whose field lists
-     * changed since is checked under the old lists and sealed again under the
-     * new ones. A database that is not the one recorded is sealed afresh only
-     * if it was created at this start; otherwise the server does not start,
-     * and @p why says what to do.
-     *
-     * @param freshDatabase nothing was in the database before this start.
-     * @return false if the server must not start.
+     * The flag file beside the key file records the database the seals belong to (its id also kept, sealed, in the
+     * meta collection) and each collection's loose and hashed lists. Without it every document is sealed as it
+     * stands (first start, or the operator removed it). Changed lists: checked under the old, sealed under the new.
+     * A database other than the recorded one is sealed afresh only if @p freshDatabase (created at this start);
+     * otherwise false, the server does not start, and @p why says what to do.
      */
     bool startSeals(mongocxx::database& db, bool freshDatabase, QString* why);
 

@@ -131,8 +131,8 @@ std::optional<QByteArray> KeyLog::rootAt(QSqlDatabase& db, uint64_t size) {
 }
 
 bool KeyLog::loadFrontier(QSqlDatabase& db, keylog::Frontier* out, bool locking) {
-    // In a writer's transaction a plain read sees its snapshot, which may predate leaves committed since:
-    // locking reads see what is committed, and keep it so to the end of the transaction.
+    // In a writer's transaction a plain read sees its snapshot, which may predate leaves committed since;
+    // locking reads see what is committed and keep it so to the end of the transaction.
     const QString lock = locking ? QStringLiteral(" LOCK IN SHARE MODE") : QString();
 
     QSqlQuery count(db);
@@ -149,7 +149,6 @@ bool KeyLog::loadFrontier(QSqlDatabase& db, keylog::Frontier* out, bool locking)
         return false;
     }
 
-    // The right edge: one perfect subtree per set bit of the size.
     const QList<keylog::NodeRef> refs = keylog::Frontier::peakRefs(size);
     QHash<QPair<int, quint64>, QByteArray> nodes;
     if (!readNodes(db, refs, &nodes, locking)) return false;
@@ -203,7 +202,6 @@ bool KeyLog::Append::add(QSqlDatabase& db, keylog::Kind kind, uint64_t userId, c
     leaf.bindValue(":at", u64(static_cast<uint64_t>(timestampMs)));
     if (!log_.exec(leaf, "writing a leaf")) return false;
 
-    // Each perfect subtree the leaf completes, itself first.
     QSqlQuery node(db);
     node.prepare(QStringLiteral("INSERT INTO keylog_nodes (`level`, `idx`, `hash`) VALUES (:level, :idx, :hash)"));
     for (const auto& [ref, hash] : made) {
@@ -309,8 +307,7 @@ bool KeyLog::signHead() {
     // Kept for the next start. A head that could not be kept is still a head.
     storeHead(head);
 
-    // In the anchor's file, synced, before anyone sees it: a head served and then lost to a crash
-    // would let the log roll back behind it unnoticed.
+    // In the anchor's file, synced, before anyone sees it: a head served then lost to a crash would hide a rollback.
     if (!pinDurably(head)) {
         qWarning() << "keylog: the head at size" << head.size << "could not be written to the integrity anchor; it is not served";
         return false;
@@ -414,7 +411,6 @@ std::optional<KeyLog::Head> KeyLog::headCovering(uint64_t index) {
     std::unique_lock<std::mutex> lock(headMutex_);
     if (latest_.size > index) return latest_;
 
-    // A held log signs nothing: only the head it had stored is served.
     if (closed_ || anchor::keyLogHeld()) return std::nullopt;
 
     // The signer's next head, at most a second after the last; waited for, but not for long.
@@ -456,8 +452,7 @@ void KeyLog::signerLoop() {
             continue;
         }
 
-        // At most one head a second. Appends that come in during the second share its head; an
-        // answer waiting for one has it as soon as the second since the last is up.
+        // At most one head a second: appends in that second share it; a waiting answer gets it once the second is up.
         while (!stopping_) {
             const auto now = Clock::now();
             const auto at = std::max(lastSigned_ + every, wanted_ > 0 || !dirty_ ? now : dirtySince_ + every);
@@ -616,9 +611,8 @@ bool KeyLog::start(bool freshSchema, QString* why) {
             }
         }
 
-        // The anchor's head: the log must still hold it. Shorter, or another root at that size, is a log
-        // rolled back or rewritten; the clients that saw the later head would take it for a split server.
-        // As for any part found changed, its tables go read-only and the operator decides.
+        // The log must still hold the anchor's head. Shorter, or another root at that size, is a log rolled back or
+        // rewritten, which clients that saw the later head take for a split server. Its tables go read-only; the operator decides.
         const auto pinned = anchor::pinnedKeyLogHead();
         bool held = false;
         if (pinned && pinned->first > 0 && !freshSchema) {
@@ -643,7 +637,6 @@ bool KeyLog::start(bool freshSchema, QString* why) {
             }
         }
 
-        // Every key and list on file that the log does not hold goes in: at the first start, all of them.
         if (!held && !reconcile(db, why)) return false;
 
         if (!loadLatestHead(db)) {

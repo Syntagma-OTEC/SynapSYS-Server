@@ -3,32 +3,24 @@
  * @brief Drops both databases after Second Apoptosis destroys the key.
  * @author SashexSRB
  *
- * Optional, behind SECOND_APOPTOSIS_DROP in the .env. With the key gone the
- * stored words are already unreadable; dropping removes what stays readable
- * without it - ids, timestamps, channel and category names, who did what and
- * when - and lets the next start come up as a new server instead of refusing
- * to run over sealed leftovers.
+ * Optional, behind SECOND_APOPTOSIS_DROP in the .env. With the key gone the words
+ * are already unreadable; the drop removes what stays readable without it (ids,
+ * timestamps, channel and category names, who did what and when) and lets the next
+ * start come up as a new server instead of refusing to run over sealed leftovers.
  *
- * Connects for itself, independent of UserDatabase and MessageDatabase: it
- * runs both once Server::run’s shutdown has stopped everything that writes
- * to them, with both databases still connected but idle (the console's shutdown
- * path) and before either exists (the start-prompt path), so it cannot
- * borrow their connections. Reads the same USR_DB_* and MSG_DB_* settings
- * they do.
+ * Connects for itself with the same USR_DB_* and MSG_DB_* settings: it runs after
+ * Server::run's shutdown stopped every writer, with both databases connected but
+ * idle (console shutdown) or before either exists (start prompt), so it cannot
+ * borrow their connections.
  *
- * MySQL: every table in the schema is dropped, not the schema itself - the
- * schema has to still exist for the next start to connect to it and migrate
- * it fresh. MongoDB: the whole database is dropped; Mongo recreates one on
- * its own at the first write, so that is safe there.
+ * MySQL: every table is dropped, not the schema, which the next start must connect
+ * to and migrate fresh. MongoDB: the whole database; Mongo recreates it on the first
+ * write. Mongo goes first, so a MySQL drop stuck on a metadata lock (the eraser's
+ * own lock_wait_timeout is a few seconds) fails bounded without blocking Mongo's.
  *
- * Mongo runs first, MySQL second: a drop that gets stuck on a metadata lock
- * (lock_wait_timeout, set to a few seconds for the eraser's own connection)
- * then fails bounded rather than blocking Mongo's drop behind it.
- *
- * Order matters: the key goes first, always, by the caller. This never runs
- * before that, and a failure here leaves the data merely unreadable, not
- * half-erased - the databases stay sealed under a key that no longer exists,
- * which a later start still refuses to run over.
+ * The caller always destroys the key first. A failure here leaves the data
+ * unreadable, not half-erased: sealed under a key that no longer exists, which a
+ * later start still refuses to run over.
  */
 
 #pragma once
@@ -51,19 +43,14 @@ namespace synapsys::services::storageeraser {
     };
 
     /**
-     * @brief Best-effort check of whether the configured database users may drop their data.
-     *
-     * Connects briefly, reads privileges, disconnects; never drops anything.
-     * Meant for /codes, so the operator knows beforehand what Second
-     * Apoptosis will actually do while SECOND_APOPTOSIS_DROP is on.
+     * @brief Best-effort check of whether the configured database users may drop their data; never drops anything.
+     * For /codes, so the operator knows beforehand what Second Apoptosis will do while SECOND_APOPTOSIS_DROP is on.
      */
     Capability checkCapability();
 
     /**
      * @brief Whether one line of SHOW GRANTS lets its user drop tables in @p schema.
-     *
-     * DROP or ALL PRIVILEGES, on every database or on this one, by its name or
-     * by a pattern that takes it in ("synapsys\\_%", as GRANT ... ON `x`.* writes one).
+     * DROP or ALL PRIVILEGES on every database or this one, by name or by a pattern ("synapsys\\_%", as GRANT ... ON `x`.* writes one).
      */
     inline bool grantAllowsDrop(const QString& grant, const QString& schema) {
         const QString line = grant.trimmed();
@@ -84,8 +71,7 @@ namespace synapsys::services::storageeraser {
         if (target == QLatin1String("*")) return true;
         if (target.startsWith(QLatin1Char('`'))) target = target.mid(1, target.size() - 2).replace(QLatin1String("``"), QLatin1String("`"));
 
-        // A grant's database is a LIKE pattern: % any run, _ any one, a backslash
-        // making either literal (shown doubled by some clients).
+        // A grant's database is a LIKE pattern: % any run, _ any one, a backslash makes either literal (some clients double it).
         QString rx;
         for (int i = 0; i < target.size(); ++i) {
             const QChar c = target[i];
@@ -111,16 +97,9 @@ namespace synapsys::services::storageeraser {
     Capability cachedCapability();
 
     /**
-     * @brief Claims the one chance to run eraseAll() for this process.
-     *
-     * With a drop pending, eraseAll() can be reached from more than one
-     * place: the normal shutdown in Server::run, or the deadline (or a
-     * SIGTERM caught during it) in SecretFlow::fireSecondApoptosis.
-     * Exactly one caller gets true back; call eraseAll() only after that,
-     * so a slow normal shutdown and a forced one can never both drop, or
-     * both announce having dropped.
-     *
-     * @return true for the first caller in the process; false for every one after.
+     * @brief Claims the process's one chance to run eraseAll(): true for the first caller only.
+     * Both Server::run's shutdown and SecretFlow::fireSecondApoptosis's deadline (or a SIGTERM in it) can reach it,
+     * so a slow normal shutdown and a forced one never both drop, or both announce having dropped.
      */
     bool claimErase();
 
@@ -133,12 +112,9 @@ namespace synapsys::services::storageeraser {
     };
 
     /**
-     * @brief Drops the MySQL tables and the MongoDB database, and removes the sealed-text flag file.
-     *
-     * Call only after the key file is gone. A refusal (missing DROP or
-     * dropDatabase rights) is reported in the result, not thrown: the caller
-     * treats it as "key gone, databases left sealed", the same as a disabled
-     * SECOND_APOPTOSIS_DROP.
+     * @brief Drops the MySQL tables and the MongoDB database, and removes the sealed-text flag file. Only after the key file is gone.
+     * A refusal (no DROP or dropDatabase rights) is reported, not thrown; the caller treats it as "key gone,
+     * databases left sealed", like a disabled SECOND_APOPTOSIS_DROP.
      */
     Result eraseAll();
 

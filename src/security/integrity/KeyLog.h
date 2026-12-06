@@ -2,35 +2,23 @@
  * @file KeyLog.h
  * @brief The key log: every DM identity key and device list the server hands out, in an append-only Merkle log.
  *
- * A server that wanted to read someone's messages could hand one asker a key
- * of its own making and everyone else the real one. The log makes that
- * visible: every identity key stored (first keys, Start over) and every
- * device list accepted is a leaf, never removed, and every answer that hands
- * one out proves it is in the log under a head the server signed. Clients
- * keep the heads they saw and check each new one extends the last; two that
- * do not (two different roots for one size, both signed) prove the server
- * showed different people different logs. KeyLogMath.h has the tree.
+ * A server that wanted to read someone's messages could hand one asker a key of its own making and everyone else the
+ * real one. The log makes that visible: every identity key stored (first keys, Start over) and every device list
+ * accepted is a leaf, never removed, and every answer that hands one out proves it is in the log under a head the
+ * server signed. Clients keep the heads they saw and check each new one extends the last; two that do not (two
+ * signed roots for one size) prove the server showed different people different logs. KeyLogMath.h has the tree.
  *
- * Storage (migration 46), all sealed rows: keylog_leaves (one per leaf, its
- * bytes and hash), keylog_nodes (every perfect subtree, so a proof is
- * O(log n) reads) and keylog_heads (the signed heads). A leaf is appended in
- * the transaction that writes its key or list, as the last step before the
- * commit, under one writer lock held to the end of the commit (Append): a key
- * is never on file without its leaf, and leaves get their indexes in commit
- * order. Heads are signed only on a thread of their own, at most once a
- * second: after appends, and as soon as the second is up when an answer needs
- * one that covers its leaf (the answer waits for it, briefly). A head is
- * served only once the integrity anchor's file holds it, synced to disk, so a
- * crash cannot take back a head someone saw. A log found shorter than the
- * anchored head, or with another root at that size, is held: its tables go
- * read-only, it signs nothing and serves only the head it had stored, until
- * the operator accepts it.
+ * Sealed tables: keylog_leaves (each leaf's bytes and hash), keylog_nodes (every perfect subtree, so a proof is
+ * O(log n) reads) and keylog_heads (the signed heads). A leaf is appended in the transaction that writes its key or
+ * list, as the last step before the commit, under one writer lock held to the end of the commit (Append): a key is
+ * never on file without its leaf, and leaves get their indexes in commit order. Heads are signed only on a thread of
+ * their own, at most once a second: after appends, and as soon as the second is up when an answer waits (briefly)
+ * for one that covers its leaf. A head is served only once the anchor's file holds it, synced, so a crash cannot take
+ * back a head someone saw. A log found shorter than the anchored head, or with another root at that size, is held:
+ * its tables go read-only, it signs nothing and serves only the head it had stored, until the operator accepts it.
  *
- * At every start (unless held), each identity and device list on file that
- * the log does not hold as its account's newest leaf of that kind goes in, in
- * account order, identity first: at the first start, all of them.
- *
- * Thread-safe.
+ * At every start (unless held), each identity and device list on file that is not its account's newest leaf of that
+ * kind goes in, in account order, identity first: at the first start, all of them. Thread-safe.
  */
 
 #pragma once
@@ -94,11 +82,7 @@ namespace synapsys::services {
 
         /**
          * @brief Reads the log, checks it against the anchor, adds what it lacks, signs a head, starts the signer.
-         *
-         * After the databases and the anchor are open and the identity is
-         * loaded; before any connection.
-         *
-         * @param freshSchema the migrations created the schema at this start.
+         * After the databases and the anchor are open and the identity is loaded; before any connection.
          * @return false if the server must not start; @p why says why.
          */
         bool start(bool freshSchema, QString* why);
@@ -108,12 +92,9 @@ namespace synapsys::services {
 
         /**
          * @brief Leaves added inside a write's transaction, under the writer lock, to the end of its commit.
-         *
-         * Taken as the write's last step before its commit, after every other
-         * row it writes, so nothing that waits for the lock holds a row it
-         * needs. Use: add...(), sealed(), commit the transaction, committed().
-         * Without committed() (rolled back or failed), the log reads its edge
-         * again at the next append.
+         * Taken as the write's last step before its commit, after every other row it writes, so nothing waiting for
+         * the lock holds a row it needs. Use: add...(), sealed(), commit, committed(). Without committed() (rolled back
+         * or failed) the log reads its edge again at the next append.
          */
         class Append {
         public:
@@ -150,10 +131,8 @@ namespace synapsys::services {
         Head latestHead();
 
         /**
-         * @brief The `log` an answer that hands out @p userId's identity keys carries; empty if there is none to give.
-         *
-         * {index, leafTimestamp, sth, proof}: the leaf of exactly these keys,
-         * and its inclusion proof under a head that covers it.
+         * @brief The `log` an answer handing out @p userId's identity keys carries; empty if there is none to give.
+         * {index, leafTimestamp, sth, proof}: the leaf of exactly these keys and its inclusion proof under a head that covers it.
          */
         QJsonObject identityProof(uint64_t userId, const QByteArray& dhPublicKey, const QByteArray& signPublicKey);
 
@@ -182,7 +161,7 @@ namespace synapsys::services {
             QByteArray hash;  ///< The leaf row's leaf_hash.
         };
 
-        /** @param locking read with shared locks: inside a writer's transaction, whose snapshot may predate leaves since committed. */
+        /** @brief @p locking: read with shared locks, inside a writer's transaction whose snapshot may predate leaves since committed. */
         bool loadFrontier(QSqlDatabase& db, keylog::Frontier* out, bool locking);
         std::optional<QByteArray> rootAt(QSqlDatabase& db, uint64_t size);
         bool readNodes(QSqlDatabase& db, const QList<keylog::NodeRef>& refs, QHash<QPair<int, quint64>, QByteArray>* out,
@@ -202,7 +181,6 @@ namespace synapsys::services {
 
         /**
          * @brief Signs a head over the edge as committed now, if it grew past the latest, and serves it once it is pinned.
-         *
          * Only on the signer thread, or in start() and stop() while there is none. Nothing while the log is held.
          */
         bool signHead();

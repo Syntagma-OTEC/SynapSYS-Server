@@ -2,18 +2,13 @@
  * @file KeyLogMath.h
  * @brief The key log's Merkle tree: leaf bytes, hashing, roots, and inclusion and consistency proofs.
  *
- * The shape is RFC 6962's (and RFC 9162's), with BLAKE2b-256 in place of
- * SHA-256: a leaf hashes as 0x00 || its bytes, a node as 0x01 || left ||
- * right, and a tree of n leaves splits at the largest power of two below n.
- * Proofs list their hashes from the leaf (or the smaller tree) upwards, as
- * the RFC's PATH and PROOF do, and are checked by the RFC's verification
- * algorithms. Pure: the tree's perfect subtrees come from a NodeSource, which
- * the server reads from keylog_nodes and a test keeps in memory.
+ * The shape is RFC 6962's (and RFC 9162's) with BLAKE2b-256 for SHA-256: a leaf hashes as 0x00 || its bytes, a node
+ * as 0x01 || left || right, and a tree of n leaves splits at the largest power of two below n. Proofs list their
+ * hashes from the leaf (or the smaller tree) upwards, as the RFC's PATH and PROOF do, and are checked by the RFC's
+ * algorithms. Pure: perfect subtrees come from a NodeSource (keylog_nodes on the server, memory in a test).
  *
- * A perfect subtree is named by its level and index: level L, index k covers
- * the leaves [k * 2^L, (k + 1) * 2^L). Every left part the RFC's recursion
- * makes is one of them, so a proof needs O(log n) of them, and a range that
- * is not perfect is put together from perfect ones.
+ * Level L, index k names the perfect subtree over leaves [k * 2^L, (k + 1) * 2^L). Every left part of the RFC's
+ * recursion is one, so a proof needs O(log n) of them; a range that is not perfect is built from perfect ones.
  */
 
 #pragma once
@@ -70,20 +65,15 @@ namespace synapsys::services::keylog {
 
     /**
      * @brief The time a leaf records for @p ms: the start (00:00:00.000 UTC) of its day; 0 for anything before 1970.
-     *
-     * The log is public to every member, so it shows only the day an account
-     * set or reset its keys or changed its devices, not the moment.
+     * The log is public to every member, so it shows only the day an account set or reset keys or changed devices.
      */
     inline qint64 dayOf(qint64 ms) {
         return ms <= 0 ? 0 : ms - ms % kDayMs;
     }
 
     /**
-     * @brief The bytes of an identity leaf.
-     *
-     * "SynapSYS/keylog/leaf/v1", then framed (network::appendFramed()): the
-     * kind as one byte, the account's decimal id, the X25519 key, the
-     * Ed25519 key (32 raw bytes each), and the leaf's time in decimal ms.
+     * @brief The bytes of an identity leaf: "SynapSYS/keylog/leaf/v1", then framed (network::appendFramed()) the kind
+     *        as one byte, the account's decimal id, the X25519 and Ed25519 keys (32 raw bytes each), the time in decimal ms.
      */
     inline QByteArray identityLeaf(uint64_t userId, const QByteArray& dhPublicKey, const QByteArray& signPublicKey, qint64 timestampMs) {
         QByteArray out = QByteArrayLiteral("SynapSYS/keylog/leaf/v1");
@@ -96,11 +86,8 @@ namespace synapsys::services::keylog {
     }
 
     /**
-     * @brief The bytes of a device-list leaf.
-     *
-     * As identityLeaf(), with the list in place of the keys: its decimal
-     * version, the decimal count of its ids, each id (32 lower-case hex
-     * digits, sorted), then the identity key's signature (64 raw bytes).
+     * @brief The bytes of a device-list leaf: as identityLeaf(), with the list in place of the keys: its decimal version,
+     *        the decimal count of its ids, each id (32 lower-case hex digits, sorted), the identity key's signature (64 raw bytes).
      */
     inline QByteArray deviceListLeaf(uint64_t userId, quint32 version, const QStringList& deviceIds, const QByteArray& listSignature,
                                      qint64 timestampMs) {
@@ -145,10 +132,8 @@ namespace synapsys::services::keylog {
     using NodeSource = std::function<std::optional<QByteArray>(int level, uint64_t index)>;
 
     /**
-     * @brief MTH(D[begin:end]): the hash of the leaves [begin, end), from perfect subtrees.
-     *
-     * A perfect, aligned range is one lookup; any other splits as the RFC
-     * splits it. nullopt for an empty range or a lookup that failed.
+     * @brief MTH(D[begin:end]): the hash of the leaves [begin, end), from perfect subtrees; nullopt if empty or a lookup failed.
+     * A perfect, aligned range is one lookup; any other splits as the RFC splits it.
      */
     inline std::optional<QByteArray> subtreeHash(uint64_t begin, uint64_t end, const NodeSource& source) {
         if (end <= begin) return std::nullopt;
@@ -237,10 +222,8 @@ namespace synapsys::services::keylog {
 
     /**
      * @brief Which perfect subtrees @p ask looks up, in the order it asks.
-     *
-     * Which ones a proof needs depends only on its sizes, not on any hash,
-     * so the server reads them all in one query: once here with a source
-     * that only notes them, then again with what it read.
+     * A proof's subtrees depend only on its sizes, not on any hash, so the server reads them all in one query: once
+     * here with a source that only notes them, then again with what it read.
      */
     inline QList<NodeRef> nodesNeeded(const std::function<void(const NodeSource&)>& ask) {
         QList<NodeRef> refs;
@@ -335,10 +318,9 @@ namespace synapsys::services::keylog {
     /**
      * @brief The inclusion proof of @p leaf at @p index under the head of @p size leaves and @p root, checked first.
      *
-     * The level-0 subtree at @p index must be @p leaf (the leaf row's hash)
-     * and the proof must lead from it to @p root. A subtree that does not
-     * fit (a row put back from another state of the log, say) gives nullopt:
-     * no proof at all, rather than one no client can verify.
+     * The level-0 subtree at @p index must be @p leaf (the leaf row's hash) and the proof must lead from it to @p root.
+     * A subtree that does not fit (say, a row put back from another state of the log) gives nullopt: no proof rather
+     * than one no client can verify.
      */
     inline std::optional<QList<QByteArray>> checkedInclusionProof(uint64_t index, uint64_t size, const QByteArray& leaf,
                                                                   const QByteArray& root, const NodeSource& source) {
@@ -355,10 +337,8 @@ namespace synapsys::services::keylog {
     // --- The right edge, as appends grow it ---------------------------------
 
     /**
-     * @brief The tree's right edge: its size and the roots of its perfect subtrees, largest first.
-     *
-     * One peak per set bit of the size. Enough to append a leaf and to work
-     * out the root, without reading anything else.
+     * @brief The tree's right edge: its size and the roots of its perfect subtrees (one per set bit), largest first.
+     * Enough to append a leaf and work out the root without reading anything else.
      */
     struct Frontier {
         uint64_t size = 0;
@@ -385,11 +365,7 @@ namespace synapsys::services::keylog {
             return out;
         }
 
-        /**
-         * @brief Appends a leaf, noting every perfect subtree it completes.
-         * @param leaf The leaf's hash.
-         * @param made Gets each new subtree, level 0 (the leaf itself) first, with its hash.
-         */
+        /** @brief Appends the hash @p leaf; @p made gets each subtree it completes with its hash, level 0 (the leaf) first. */
         void append(const QByteArray& leaf, QList<QPair<NodeRef, QByteArray>>* made) {
             QByteArray cur = leaf;
             uint64_t index = size;
@@ -407,11 +383,9 @@ namespace synapsys::services::keylog {
     };
 
     /**
-     * @brief The first subtree on @p level that appending the leaves [@p firstNew, @p size) made.
-     *
-     * The subtree at level L, index k is made by leaf (k + 1) * 2^L - 1, so
-     * those made are every index from the one returned on: nothing made
-     * later is there yet. nullopt if they made none on that level.
+     * @brief The first subtree on @p level that appending the leaves [@p firstNew, @p size) made; nullopt for none.
+     * Level L, index k is made by leaf (k + 1) * 2^L - 1, so every index from the one returned on is new: nothing
+     * made later is there yet.
      */
     inline std::optional<uint64_t> firstMadeAt(int level, uint64_t firstNew, uint64_t size) {
         if (level < 0 || level > 63 || firstNew >= size) return std::nullopt;

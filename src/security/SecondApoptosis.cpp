@@ -49,8 +49,7 @@ bool set(const SecretBuffer& code) {
                           crypto_pwhash_OPSLIMIT_MODERATE, crypto_pwhash_MEMLIMIT_MODERATE) != 0)
         return false;
 
-    // A new file, synced, then renamed over the old one: a crash leaves one
-    // code or the other, never half of either.
+    // Synced and renamed over the old one: a crash leaves one code or the other, never half.
     const bool written = privatefile::write(path(), hash.data(), std::strlen(hash.data()), privatefile::Mode::Replace) == privatefile::Status::Ok;
     sodium_memzero(hash.data(), hash.size());
     return written;
@@ -74,9 +73,7 @@ bool fire() {
     struct stat st{};
     const bool gone = ::lstat(key.c_str(), &st) != 0 && errno == ENOENT;
 
-    // The identity was sealed under that key: unopenable now, and in the way
-    // of a new server started here. Its secret key in memory is wiped by the
-    // caller.
+    // Sealed under that key, the identity is unopenable and in a new server's way. The caller wipes its key in memory.
     serverkey::erase(serverkey::identityFilePath());
 
     // The code is no use without the key, and says nothing anyone needs.

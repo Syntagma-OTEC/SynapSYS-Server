@@ -12,7 +12,7 @@ namespace synapsys::security {
 
         std::string path() const;
 
-        /** @return false if it is there but cannot be read or is not one this server wrote; @p found says whether it is there. */
+        /** @return false if it is there but unreadable or not this server's; @p found says whether it is there. */
         bool read(std::string* instance, std::vector<std::string>* lines, bool* found) const;
 
         /** @brief Writes the file whole beside the old one, then moves it in place, synced with its directory. */

@@ -21,11 +21,8 @@ namespace synapsys::network {
     class ServerIdentity {
     public:
         /**
-         * @brief Derives the Ed25519 signing keypair from the identity's seed.
-         *
-         * The seed comes sealed from its file (serverkey::identitySeedAtStart);
-         * the secret key is kept in locked memory, never as plain heap.
-         * @throws std::runtime_error if the seed is not 32 bytes.
+         * @brief Derives the Ed25519 keypair from the seed sealed in its file (serverkey::identitySeedAtStart).
+         * The secret key lives in locked memory, never plain heap. @throws std::runtime_error if the seed is not 32 bytes.
          */
         explicit ServerIdentity(const utils::SecretBuffer& seed) : secretKey(crypto_sign_SECRETKEYBYTES) {
             if (seed.size() != crypto_sign_SEEDBYTES)
@@ -39,12 +36,7 @@ namespace synapsys::network {
         ServerIdentity(const ServerIdentity&) = delete;
         ServerIdentity& operator=(const ServerIdentity&) = delete;
 
-        /**
-         * @brief Zeroes the secret key for good: Second Apoptosis.
-         *
-         * From then on sign() signs nothing, so no handshake can prove the
-         * server is who devices know it as.
-         */
+        /** @brief Second Apoptosis: zeroes the secret key for good; sign() then signs nothing, so no handshake can prove this is the server devices know. */
         void wipe() {
             std::lock_guard<std::mutex> lock(mutex_);
             secretKey.clear();
@@ -53,10 +45,7 @@ namespace synapsys::network {
         /** @return this server's long-term Ed25519 public key, 32 bytes. */
         QByteArray publicKeyBytes() const { return publicKey; }
 
-        /**
-         * @brief Signs `message` with the server's long-term identity key.
-         * @return The 64-byte detached signature; empty once wipe() ran.
-         */
+        /** @brief Signs `message` with the long-term identity key. @return The 64-byte detached signature; empty once wipe() ran. */
         QByteArray sign(const QByteArray& message) const {
             std::lock_guard<std::mutex> lock(mutex_);
             if (secretKey.size() != crypto_sign_SECRETKEYBYTES) return {};

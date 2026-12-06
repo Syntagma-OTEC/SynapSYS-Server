@@ -28,8 +28,7 @@ namespace {
     constexpr std::size_t kFileBytes   = kHeaderBytes + kNonceBytes + kSealedBytes;
     static_assert(kFileBytes == 112, "the key file layout is documented as 112 bytes");
 
-    // What a file may ask for before it is believed: enough to be a real
-    // Argon2 run, never so much that a damaged file makes the server swap.
+    // Bounds on a file's Argon2 settings: a real run, never so much that a damaged file makes the server swap.
     constexpr std::uint64_t kMaxOps    = 32;
     constexpr std::uint64_t kMaxMemory = 4ull * 1024 * 1024 * 1024;
 

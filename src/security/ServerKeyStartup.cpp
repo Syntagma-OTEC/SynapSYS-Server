@@ -34,8 +34,7 @@ namespace {
     /** @brief The key file this start wrote, for discardIfCreatedThisStart(); empty when it opened one. */
     std::string g_createdThisStart;
 
-    // The identity file: magic, nonce, and the 32-byte Ed25519 seed sealed with
-    // XChaCha20-Poly1305 under a key made from the data key, the magic bound in.
+    // Identity file: magic, nonce, the 32-byte Ed25519 seed sealed (XChaCha20-Poly1305) under a data-key subkey, magic bound in.
     constexpr const char* kSeedKey = "SERVER_IDENTITY_SEED_B64";
     constexpr std::array<unsigned char, 8> kIdentityMagic = { 'S', 'Y', 'N', 'I', 'D', 'T', 0x00, 0x01 };
     constexpr std::size_t kSeedBytes = crypto_sign_SEEDBYTES;
@@ -76,8 +75,7 @@ namespace {
 
     /** @brief Takes the line setting @p key out of the .env, all or nothing. */
     bool removeEnvLine(const char* key) {
-        // Read straight into one buffer of the right size, wiped afterwards: a
-        // stream would leave copies of the key in memory it frees unwiped.
+        // One buffer, wiped afterwards: a stream would free copies of the key unwiped.
         std::string text;
         if (privatefile::read(kEnvFile, &text, 1024 * 1024) != privatefile::Status::Ok) { wipe(text); return false; }
 
@@ -139,8 +137,7 @@ namespace {
     bool openExisting(const std::string& file, SecretBuffer& key) {
         std::cout << "Data is encrypted. Type the server passphrase to start." << std::endl;
 
-        // Read here, before Server::run checks the setting: an invalid value
-        // arms nothing, and the server stops on it there anyway.
+        // Read before Server::run checks it: an invalid value arms nothing, and the server stops on it there.
         const bool codeArmed = apoptosis::parse(dotenv::config.get<std::string>("SYNAPSYS_APOPTOSIS", "")).value_or(false)
                                && secondapoptosis::isSet();
 
@@ -151,16 +148,14 @@ namespace {
             const input::Read read = input::read(prompt.c_str(), passphrase);
             if (read != input::Read::Ok) { reportRead(read); return false; }
 
-            // Both checks every time while the code is armed, so neither answer
-            // comes back sooner than the other.
+            // Both checks every time while armed, so neither answer comes back sooner.
             const auto started = std::chrono::steady_clock::now();
             const Result result = unlock(file, passphrase, key);
             const bool codeMatched = codeArmed && secondapoptosis::matches(passphrase);
             passphrase.clear();
 
-            // Second Apoptosis: the key file goes, and the start ends the way
-            // wrong passphrases end it. A passphrase that opens the key always
-            // wins, as a password does at sign-in.
+            // Second Apoptosis: the key file goes and the start ends like a wrong passphrase.
+            // A passphrase that opens the key always wins, as a password does at sign-in.
             const bool fired = codeMatched && result != Result::Ok;
             if (fired) {
                 const auto oneTry = std::chrono::steady_clock::now() - started;
@@ -168,9 +163,8 @@ namespace {
                 if (secondapoptosis::fire()) g_firedAtStart = true;
                 std::cerr << "Wrong passphrase, or the key file was altered." << std::endl;
 
-                // The tries left are asked for as before and take as long, so
-                // whoever watches sees an ordinary wrong passphrase. Not while
-                // the databases are to be dropped: that is not to wait.
+                // The tries left are still asked for and take as long, so a watcher sees an ordinary
+                // wrong passphrase. Not when the databases are to be dropped: that must not wait.
                 if (!storageeraser::dropEnabled()) {
                     for (++attempt; attempt <= tries; ++attempt) {
                         const input::Read again = input::read(prompt.c_str(), passphrase);
@@ -297,8 +291,7 @@ bool unlockAtStart() {
         std::cout << "[INFO] Server key written to " << file << std::endl;
     }
 
-    // The old line goes once the wrapped copy is safely on disk, and the
-    // server does not start while it is still there.
+    // The old line goes once the wrapped copy is on disk; the server does not start while it remains.
     if (moved) {
         if (!removeEnvLine(kLegacyKey)) {
             std::cerr << "FATAL: the data key is in " << file << " now, but " << kLegacyKey << " could not be taken\n"
@@ -316,8 +309,7 @@ bool unlockAtStart() {
 }
 
 void discardIfCreatedThisStart() {
-    // An identity sealed this start under a key that turns out to be the wrong
-    // one: its seed is still in the .env, or was a new one nobody has seen.
+    // Sealed this start under what proved the wrong key: its seed is still in the .env, or new and never seen.
     if (!g_identityCreatedThisStart.empty()) {
         ::unlink(g_identityCreatedThisStart.c_str());
         g_identityCreatedThisStart.clear();

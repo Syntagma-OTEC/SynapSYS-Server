@@ -41,9 +41,7 @@ namespace {
 
     constexpr char kAnchorMagic[] = "SynapSYS integrity anchor v1\n";
 
-    // ------------------------------------------------------------------
-    // Key
-    // ------------------------------------------------------------------
+    // --- Key -----------------------------------------------------------------
 
     /** @brief The key, derived once at start and wiped by Second Apoptosis. */
     security::DerivedKey& key() { static security::DerivedKey k(security::KeyPurpose::Anchor, security::KeyHolder::Anchor); return k; }
@@ -51,9 +49,7 @@ namespace {
     /** @brief A keyed BLAKE2b of @p input under the anchor's key; empty without one. */
     std::string keyed(const std::string& input) { return key().mac(input); }
 
-    // ------------------------------------------------------------------
-    // Bytes
-    // ------------------------------------------------------------------
+    // --- Bytes ---------------------------------------------------------------
 
     void putU64(std::string& out, uint64_t v) {
         for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>((v >> shift) & 0xff));
@@ -106,9 +102,7 @@ namespace {
         return privatefile::write(path, bytes.data(), bytes.size(), privatefile::Mode::Replace) == privatefile::Status::Ok;
     }
 
-    // ------------------------------------------------------------------
-    // Records
-    // ------------------------------------------------------------------
+    // --- Records -------------------------------------------------------------
 
     struct Record {
         uint64_t seq = 0;
@@ -164,9 +158,7 @@ namespace {
         return out;
     }
 
-    // ------------------------------------------------------------------
-    // State
-    // ------------------------------------------------------------------
+    // --- State ---------------------------------------------------------------
 
     struct Sum {
         uint64_t lanes[4] = { 0, 0, 0, 0 };
@@ -186,9 +178,7 @@ namespace {
 
     /**
      * @brief A collection's lock: writes share it, a scrub takes it whole, and a scrub waiting goes first.
-     *
-     * A lock that lets readers in while a writer waits would never let a
-     * scrub of a busy collection (messages) start.
+     * A lock that lets readers in while a writer waits would never let a scrub of a busy collection (messages) start.
      */
     class Gate {
     public:
@@ -296,9 +286,7 @@ namespace {
 
     /**
      * @brief Where the anchor's lines go: the console once the server hands it over, kept until then.
-     *
-     * The first scrub starts before the console does, and a line logged then
-     * would be lost: the operator must see what it found.
+     * The first scrub starts before the console, and a line logged then would be lost: the operator must see what it found.
      */
     struct Say {
         std::mutex mutex;
@@ -357,9 +345,7 @@ namespace {
         return it->second;
     }
 
-    // ------------------------------------------------------------------
-    // Anchor file
-    // ------------------------------------------------------------------
+    // --- Anchor file ---------------------------------------------------------
 
     struct Snapshot {
         std::map<Part, Sum> sums;
@@ -454,9 +440,7 @@ namespace {
         return saveAnchor(a);
     }
 
-    // ------------------------------------------------------------------
-    // Journal
-    // ------------------------------------------------------------------
+    // --- Journal -------------------------------------------------------------
 
     bool openJournalFile(Journal& j) {
         j.fd = ::open(j.path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -477,8 +461,7 @@ namespace {
             const uint64_t through = j.bufferedThrough;
             const int fd = j.fd;
             lock.unlock();
-            // One sync for every writer waiting: group commit. A write that
-            // fails is cut off again, so no torn record hides those after it.
+            // One sync for every writer waiting. A failed write is cut off again, so no torn record hides those after it.
             const off_t end = fd >= 0 ? ::lseek(fd, 0, SEEK_END) : -1;
             size_t done = 0;
             while (fd >= 0 && done < out.size()) {
@@ -562,9 +545,7 @@ namespace {
         return j.syncedThrough >= mine && !(j.failedThrough >= mine && j.failedThrough > j.syncedThrough);
     }
 
-    // ------------------------------------------------------------------
-    // Settling
-    // ------------------------------------------------------------------
+    // --- Settling ------------------------------------------------------------
 
     /** @brief Folds one change into @p sums: its old seal out of its part, its new one into its part. */
     void fold(std::map<Part, Sum>& sums, const Change& c, bool undo = false) {
@@ -598,10 +579,8 @@ namespace {
 
     /**
      * @brief Which records of @p group took the key to @p now, from where the anchor has it.
-     *
-     * The anchor has the key at the first record's old seal: records are
-     * settled in seq order, and one kept for later keeps its seq. A MongoDB
-     * write that said what became of it is taken at its word.
+     * The anchor has it at the first record's old seal: records settle in seq order, and one kept for later keeps its
+     * seq. A MongoDB write that said what became of it is taken at its word.
      */
     std::vector<const Record*> committed(const Group& group, const std::optional<std::string>& now, bool* found) {
         if (group.front()->change.store == Store::Mongo) {
@@ -632,13 +611,10 @@ namespace {
     };
 
     /**
-     * @brief Works out the anchor after @p mine (seq order, kept records among them).
-     *
-     * @param later records of the live journal, which may already have moved
-     *        the keys on: read for the path, folded next time.
-     * @param running keep MariaDB records that may still commit, as a
-     *        checkpoint does while the server runs; at start nothing is open.
-     * @return false if a database could not be read: the anchor stays as it was.
+     * @brief Works out the anchor after @p mine (seq order, kept records among them); false if a database could not be
+     *        read, and the anchor stays as it was. @p later: the live journal's records, which may have moved the keys
+     *        on already: read for the path, folded next time. @p running: keep MariaDB records that may still commit,
+     *        as a checkpoint does while the server runs; at start nothing is open.
      */
     bool settle(const std::vector<Record>& mine, const std::vector<Record>& later, bool running, Settled* out) {
         State& s = state();
@@ -688,10 +664,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Writes the anchor file if the key log's head moved since it was last written.
-     * @return false if it could not be written; it is then still to be written.
-     */
+    /** @brief Writes the anchor file if the key log's head moved since; false if it could not, and it is still to be written. */
     bool saveKeyLogHead() {
         State& s = state();
         std::lock_guard<std::mutex> file(s.fileMutex);
@@ -841,9 +814,7 @@ namespace {
         return true;
     }
 
-    // ------------------------------------------------------------------
-    // Scrub
-    // ------------------------------------------------------------------
+    // --- Scrub ---------------------------------------------------------------
 
     /** @brief What a scrub does with a collection: compare it, or take what it holds (all of it, or some parts). */
     struct Pin {
@@ -853,10 +824,7 @@ namespace {
         bool covers(const std::string& bucket) const { return all || buckets.count(bucket); }
     };
 
-    /**
-     * @brief Adds up one collection or table and compares it with the anchor, or pins it.
-     * @return false if the database could not be read; *differs gets the parts that differ.
-     */
+    /** @brief Adds up one collection and compares it with the anchor, or pins it; false if unreadable. *differs gets what differs. */
     bool scrubCollection(Store store, const std::string& collection, const Pin& pin, std::vector<Part>* differs) {
         State& s = state();
         const auto access = s.stores.find(store);
@@ -963,10 +931,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief A checkpoint, then every collection of every store added up: compared, or pinned where asked.
-     * @param pins by collection, what to take as it stands instead of comparing.
-     */
+    /** @brief A checkpoint, then every collection of every store added up: compared, or pinned where @p pins (by collection) asks. */
     std::vector<Part> scrubAll(bool pinAll, const std::map<std::pair<Store, std::string>, Pin>& pins, bool* ok) {
         State& s = state();
         *ok = checkpoint();
@@ -1031,9 +996,7 @@ namespace {
 }
 
 
-// ----------------------------------------------------------------------
-// Parts
-// ----------------------------------------------------------------------
+// --- Parts -------------------------------------------------------------------
 
 bool Part::operator<(const Part& o) const {
     return std::tie(store, collection, bucket) < std::tie(o.store, o.collection, o.bucket);
@@ -1049,9 +1012,7 @@ QString Part::describe() const {
     return QStringLiteral("channel %1 in %2").arg(q(bucket), q(collection));
 }
 
-// ----------------------------------------------------------------------
-// Keys and ids
-// ----------------------------------------------------------------------
+// --- Keys and ids ------------------------------------------------------------
 
 bool prepareKeys() { return key().prepare(); }
 
@@ -1094,9 +1055,8 @@ void element(Store store, const std::string& seal, uint64_t lanes[4]) {
 
 std::vector<size_t> path(const std::string& from, const std::string& to,
                          const std::vector<std::pair<std::string, std::string>>& chain, bool* found) {
-    // The longest run of steps, in journal order, from where the anchor has
-    // the key to where it is now. Few steps per key between checkpoints: a
-    // search through all of them is cheap.
+    // The longest run of steps, in journal order, from the anchor's seal to the key's seal now.
+    // Few steps per key between checkpoints, so searching them all is cheap.
     std::vector<size_t> best, cur;
     bool any = false;
     std::function<void(const std::string&, size_t)> walk = [&](const std::string& at, size_t next) {
@@ -1126,9 +1086,7 @@ std::vector<size_t> path(const std::string& from, const std::string& to,
 } // namespace detail
 
 
-// ----------------------------------------------------------------------
-// Running
-// ----------------------------------------------------------------------
+// --- Running -----------------------------------------------------------------
 
 bool open(QString* why) {
     State& s = state();

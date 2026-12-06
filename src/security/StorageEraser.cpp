@@ -161,9 +161,7 @@ Capability checkCapability() {
 Result eraseAll() {
     Result result;
 
-    // MongoDB first: it recreates its database on the next write regardless,
-    // so there is nothing for a hung MySQL drop to put at risk here, and a
-    // short connect/socket timeout bounds how long this can take.
+    // MongoDB first, so a hung MySQL drop cannot hold it up; short connect and socket timeouts bound it.
     {
         const auto dbName = dotenv::config.get<std::string>("MSG_DB_NAME", "");
         const auto uriStr = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
@@ -199,10 +197,8 @@ Result eraseAll() {
                 if (!conn.open()) {
                     result.mysqlError = conn.lastError().text().toStdString();
                 } else {
-                    // A few seconds, not MariaDB's day-long default: a DROP TABLE
-                    // waiting on another connection's metadata lock - exactly the
-                    // stuck-worker case the deadline exists for - fails quickly
-                    // instead of sitting past it.
+                    // A few seconds, not MariaDB's day-long default: a DROP TABLE stuck on another connection's
+                    // metadata lock (the stuck-worker case the deadline exists for) fails before the deadline.
                     QSqlQuery timeouts(conn);
                     timeouts.exec(QStringLiteral("SET SESSION lock_wait_timeout = 5, innodb_lock_wait_timeout = 5"));
 
@@ -235,15 +231,12 @@ Result eraseAll() {
         }
     }
 
-    // Worth nothing once Mongo is gone; if the drop failed, the databases
-    // are still sealed under a key that no longer exists, and the next
-    // start's own check should see the flag as it was.
+    // Worth nothing once Mongo is gone. After a failed drop the next start's check must see the flag as it was.
     if (result.mongoDropped) {
         for (const char* name : { "sealed-text-v2", "reflex-control-v1", docseal::flagFileName() })
             ::unlink(serverkey::besideKey(name).c_str());
     }
-    // Either database gone, the anchor names what is no longer there: a new
-    // server makes its own.
+    // Either database gone, the anchor names what no longer exists: a new server makes its own.
     if (result.mysqlDropped || result.mongoDropped) {
         for (const std::string& name : { std::string(anchor::anchorFileName()), std::string(anchor::journalFileName()),
                                         std::string(anchor::journalFileName()) + ".settling" })

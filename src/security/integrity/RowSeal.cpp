@@ -80,8 +80,8 @@ namespace {
             { QStringLiteral("keylog_leaves"),          { {"idx"}, {} } },
             { QStringLiteral("keylog_nodes"),           { {"level", "idx"}, {} } },
             { QStringLiteral("keylog_heads"),           { {"size"}, {} } },
-            // Plexus links: the links, their queues (a body sealed by its hash in body_hash), blocked servers.
-            // a linked server's icon is sealed by peer_icon_hash, a remote profile's avatar by avatar_hash.
+            // Plexus links, their queues (a body sealed by its hash in body_hash) and blocked servers. A linked
+            // server's icon is sealed by peer_icon_hash, a remote profile's avatar by avatar_hash.
             { QStringLiteral("plexus_links"),           { {"link_id"}, {"peer_icon"} } },
             { QStringLiteral("plexus_queue"),           { {"link_id", "seq"}, {"body"} } },
             { QStringLiteral("plexus_blocked_servers"), { {"fingerprint"}, {} } },
@@ -102,13 +102,13 @@ namespace {
         return all;
     }
 
-    /** @brief The sealed columns of each table, as loadColumns() found them, and every column it has. */
     /** @brief A foreign key that makes MariaDB delete rows of @c child when their parent row goes. */
     struct Cascade {
         QString child;
         QStringList childColumns, parentColumns;
     };
 
+    /** @brief The sealed columns of each table, as loadColumns() found them, and every column it has. */
     struct Columns {
         std::shared_mutex mutex;
         QHash<QString, QStringList> byTable;
@@ -146,9 +146,8 @@ namespace {
 
 namespace detail {
 
-// A DATETIME column holds a wall-clock time and no zone: its fields are what
-// it says, however the driver labels the zone, so neither the read path nor
-// the machine's time zone changes the seal.
+// A DATETIME holds a wall-clock time and no zone: its fields are sealed as they read, so neither the
+// driver's zone label, the read path nor the machine's time zone changes the seal.
 QByteArray valueBytes(const QVariant& v) {
     if (v.isNull()) return QByteArray(1, '\0');
     QByteArray out(1, '\1');
@@ -214,8 +213,7 @@ bool loadColumns(QSqlDatabase& db) {
         }
     }
 
-    // The deletes MariaDB does by itself: each one is a row whose seal leaves
-    // the anchor, so deleteRows() reads them before it deletes their parent.
+    // Cascades MariaDB deletes by itself take seals out of the anchor too, so deleteRows() reads them first.
     QSqlQuery fk(db);
     if (!fk.exec(QStringLiteral(
             "SELECT k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME "
@@ -308,11 +306,7 @@ namespace {
         return v.isNull() ? std::string() : v.toByteArray().toStdString();
     }
 
-    /**
-     * @brief Seals again every row of @p table that @p where matches.
-     * @param journaled tell the anchor first, as every write does; the start's
-     *        own passes do not, and have the table pinned afresh instead.
-     */
+    /** @brief Seals again every row of @p table that @p where matches; @p journaled: tell the anchor first (start passes repin the table instead). */
     bool sealRows(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds, bool journaled) {
         if (!isSealed(table)) return true;
         const QStringList cols = columnsOf(table);
@@ -329,8 +323,7 @@ namespace {
             return false;
         }
 
-        // Each row's new seal, worked out before any is written: the anchor
-        // hears of them all, the old seal (still in the row) and the new, first.
+        // Every new seal is worked out first: the anchor hears of each old (still in the row) and new seal before any write.
         struct Row {
             QSqlRecord record;
             QByteArray seal;
@@ -446,10 +439,7 @@ bool Hold::reseal(QSqlDatabase& db) const {
 namespace {
     /**
      * @brief The seals of every row a delete of @p where from @p table takes, its cascades' included.
-     *
-     * A child's rows are found by the same condition, nested: "(its columns)
-     * IN (SELECT the parent's columns FROM the parent WHERE ...)", so nothing
-     * is read twice and nothing is missed however deep the cascade runs.
+     * Children by the nested condition "(cols) IN (SELECT parent cols FROM parent WHERE ...)": none read twice or missed.
      */
     bool collectDeleted(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds, int depth,
                         std::vector<anchor::Change>* out) {
@@ -543,8 +533,7 @@ bool scanTable(QSqlDatabase& db, const std::string& table, const std::function<s
                std::vector<std::optional<std::string>>* status) {
     const QString t = QString::fromStdString(table);
 
-    // Shared locks on every row and the gaps between, in one transaction:
-    // writes still open finish first, new ones wait until it commits.
+    // Shared locks on every row and gap in one transaction: open writes finish first, new ones wait for the commit.
     if (!db.transaction()) return false;
     QSqlQuery q(db);
     q.setForwardOnly(true);
@@ -558,8 +547,7 @@ bool scanTable(QSqlDatabase& db, const std::string& table, const std::function<s
         if (!seal.empty()) addSeal(std::string(), seal);
     }
 
-    // Asked only now, still in the transaction: whatever the journal had
-    // open for the table when the last row was read, in the same view.
+    // Asked now, in the same transaction and view: what the journal had open for the table as the last row was read.
     status->clear();
     for (const std::string& id : pending()) {
         QVariantMap binds;
@@ -588,7 +576,7 @@ namespace {
         QHash<QString, QStringList> columns;
     };
 
-    /** @return false if the file is there but cannot be read or is not one this server wrote; *found says whether it is there. */
+    /** @return false if the file is there but unreadable or not this server's; *found says whether it is there. */
     bool readFlag(Flag* flag, bool* found) {
         std::string instance;
         std::vector<std::string> lines;
@@ -663,12 +651,7 @@ namespace {
         return true;
     }
 
-    /**
-     * @brief Seals @p table again under its columns now, each row that held under @p sealedOver.
-     *
-     * After a migration changed the table: a row someone changed meanwhile
-     * still fails, under the new columns as under the old.
-     */
+    /** @brief After a migration: seals @p table again under its columns now, only rows that held under @p sealedOver; a changed row still fails. */
     bool resealUnderNewColumns(QSqlDatabase& db, const QString& table, const QStringList& sealedOver) {
         QStringList list;
         for (const QString& c : sealedOver) list << quoted(c);

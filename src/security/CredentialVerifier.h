@@ -2,16 +2,15 @@
  * @file CredentialVerifier.h
  * @brief What the server keeps of a login credential, and the known-device cookie.
  *
- * The client sends an Argon2id credential (MODERATE since protocol 53), salted with
- * the server's identity key, never the password. The server keeps a keyed BLAKE2b of
- * it, "k1:" + hex, under a key derived from the data key: a check costs microseconds,
- * so many addresses cannot fill the hash slots, and a copy of the database without
- * the key is no help in guessing. Accounts from before keep their "$argon2" hash of
- * the old credential until their next login converts them (see AuthHandler).
+ * The client sends a MODERATE Argon2id credential salted with the server's identity
+ * key, never the password. The server keeps a keyed BLAKE2b of it, "k1:" + hex, under
+ * a key derived from the data key: a check costs microseconds, so many addresses cannot
+ * fill the hash slots, and a database copy without the key does not help guessing.
+ * Older accounts keep a "$argon2" hash until their next login converts them (AuthHandler).
  *
- * A known-device cookie is handed to a device after a password login. It is not a
- * credential: it only lets that device's next password check skip the per-network
- * budget that strangers share, so a flood of them never locks a member out.
+ * A known-device cookie, handed out after a password login, is not a credential: it only
+ * lets that device's next password check skip the per-network budget strangers share,
+ * so a flood of them never locks a member out.
  */
 
 #pragma once
@@ -71,13 +70,10 @@ namespace synapsys::auth {
     /** @brief Whether @p stored is a keyed verifier. */
     inline bool isKeyedVerifier(const QString& stored) { return stored.startsWith(kVerifierPrefix); }
 
-    /** @brief Whether @p stored is an Argon2 hash from before protocol 53. */
+    /** @brief Whether @p stored is an older account's Argon2 hash. */
     inline bool isLegacyHash(const QString& stored) { return stored.startsWith(QLatin1String("$argon2")); }
 
-    /**
-     * @brief What is kept of @p credentialHex for the account @p accountId.
-     * @throws std::runtime_error without a data key.
-     */
+    /** @brief What is kept of @p credentialHex for the account @p accountId. @throws std::runtime_error without a data key. */
     inline QString keyedVerifier(const QString& accountId, const QString& credentialHex) {
         const QByteArray mac = verifier_detail::verifierKey().mac(
                                                       verifier_detail::verifierInput(accountId, credentialHex));
@@ -85,11 +81,7 @@ namespace synapsys::auth {
         return kVerifierPrefix + QString::fromLatin1(mac.toHex());
     }
 
-    /**
-     * @brief Whether @p credentialHex is what @p stored, a keyed verifier, was made from.
-     *
-     * The same work for every input, a match or not, and false for anything else stored.
-     */
+    /** @brief Whether @p credentialHex made the keyed verifier @p stored; the same work for every input, false for anything else stored. */
     inline bool keyedMatches(const QString& stored, const QString& accountId, const QString& credentialHex) {
         const QByteArray mac = verifier_detail::verifierKey().mac(
                                                       verifier_detail::verifierInput(accountId, credentialHex));
@@ -124,10 +116,8 @@ namespace synapsys::auth {
     }
 
     /**
-     * @brief A cookie for a device that has just logged in to @p userId with its password.
-     * @param storedPassword What the account keeps of its password now: a change, a
-     *        revocation or a recovery makes every cookie handed out before useless.
-     * @return Empty without a key.
+     * @brief A cookie for a device that just logged in to @p userId with its password; empty without a key.
+     * @p storedPassword: what the account keeps now, so a change, revocation or recovery voids every earlier cookie.
      */
     inline QString issueKnownDevice(uint64_t userId, const QString& storedPassword) {
         const QByteArray epoch = verifier_detail::epochOf(storedPassword);
@@ -161,10 +151,8 @@ namespace synapsys::auth {
 
     /**
      * @brief Reads @p cookie, if it is this server's and still honoured.
-     *
-     * Only a cookie with this server's MAC gets this far, so what it names is
-     * worth a look in the database; isFor() then says whether it is the account
-     * being logged in to, under its present password.
+     * Only a cookie with this server's MAC gets past, so what it names is worth a database look;
+     * isFor() then says whether it is the account being logged in to, under its present password.
      */
     inline std::optional<KnownDevice> readKnownDevice(const QString& cookie) {
         if (cookie.size() > 160 || !cookie.startsWith(QLatin1String("kd1."))) return std::nullopt;

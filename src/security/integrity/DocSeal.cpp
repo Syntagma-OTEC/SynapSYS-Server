@@ -95,11 +95,11 @@ namespace {
             { "hub_reactions",        { {}, {} } },
             { "hub_avatars",          { {}, { "data" } } },
             { "hub_cards",            { {}, {} } },
-            // Protocol 65: roles, bans and the opIds of acts on hubs (kept nine days against replays).
+            // Hub roles, bans and the opIds of acts on hubs (kept nine days against replays).
             { "hub_roles",            { {}, {} } },
             { "hub_bans",             { {}, {} } },
             { "hub_modacts",          { {}, {} } },
-            // Protocol 68: moves of hubs (both ends) and where a moved hub went (30 days).
+            // Hub moves (both ends) and where a moved hub went (30 days).
             { "hub_moves",            { {}, {} } },
             { "hub_pointers",         { {}, {} } },
         };
@@ -199,12 +199,7 @@ namespace {
 
     std::string sealOf(const Doc& d) { return binaryOf(d.root().field(kSeal)); }
 
-    /**
-     * @brief Tells the anchor whether a journaled write was written, when it goes out of scope.
-     *
-     * Declared after the WriteGuard, so it speaks before the guard goes; a
-     * write that threw counts as not written.
-     */
+    /** @brief On scope exit tells the anchor whether a journaled write landed (a throw: not); declared after the WriteGuard so it speaks first. */
     struct Said {
         std::vector<uint64_t> seqs;
         bool written = false;
@@ -346,31 +341,20 @@ namespace {
         return at;
     }
 
-    /** @brief The document an exception from mongocxx would have left: a duplicate key is worth trying again. */
+    /** @brief A duplicate key error, worth trying again. */
     bool duplicateKey(const mongocxx::operation_exception& e) {
         return e.code().value() == 11000 || e.code().value() == 11001;
     }
 
     std::string collectionName(mongocxx::collection& coll) { return std::string(coll.name()); }
 
-    /**
-     * @brief Waits a little, longer each time, before a write tries again.
-     *
-     * Several writers on one document (votes on a poll, reactions on a
-     * message) each try again after the one that got in: spread out at
-     * random, they stop meeting each other.
-     */
+    /** @brief Waits a random, growing time before a retry, so writers racing on one document (poll votes, reactions) stop meeting. */
     void backOff(int attempt) {
         const uint32_t ceilingUs = 200u << std::min(attempt, 6);  // 0.4 ms up to 12.8 ms
         ::usleep(randombytes_uniform(ceilingUs) + 50);
     }
 
-    /**
-     * @brief The fields of @p after that differ from @p before, as an update; nothing if they are alike.
-     *
-     * Top-level fields only, whole: a write that changed one reaction sets the
-     * reactions again, on the `_v` it read, so no other write is lost.
-     */
+    /** @brief The top-level fields of @p after that differ from @p before, whole, as an update on the `_v` read, so no other write is lost. */
     bool buildUpdate(const Doc& before, const Doc& after, bsoncxx::builder::core& set, bsoncxx::builder::core& unset,
                      bool* anySet, bool* anyUnset, bool* sealedChanged, const std::set<std::string>& loose) {
         *anySet = *anyUnset = *sealedChanged = false;
@@ -398,9 +382,7 @@ namespace {
     }
 }
 
-// ----------------------------------------------------------------------
-// Value
-// ----------------------------------------------------------------------
+// --- Value ---
 
 Value::Value() : scalar_(bsoncxx::types::bson_value::value(nullptr)) {}
 Value::Value(const bsoncxx::types::bson_value::view& scalar) {
@@ -516,9 +498,7 @@ bool Value::operator==(const Value& other) const {
     return a == b;
 }
 
-// ----------------------------------------------------------------------
-// Doc
-// ----------------------------------------------------------------------
+// --- Doc ---
 
 Doc Doc::from(const bsoncxx::document::view& view) {
     Doc d;
@@ -543,9 +523,8 @@ namespace {
                 b.close_array();
                 break;
             case Value::Kind::Scalar: {
-                // An empty string or binary copied into a bson value has no
-                // data pointer, and the C driver writes a string without one
-                // as null: given one, it stays what was sealed.
+                // An empty string or binary in a bson value has no data pointer, which the C driver
+                // writes as null: given one, it stays what was sealed.
                 const auto s = v.scalar();
                 static const uint8_t none = 0;
                 if (s.type() == bsoncxx::type::k_string && s.get_string().value.empty())
@@ -602,8 +581,7 @@ bool Doc::unset(std::string_view path) {
 void Doc::inc(std::string_view path, int64_t delta, bool narrowDelta) {
     Value* at = walk(root_, split(path), true);
     if (!at) return;
-    // An int32 stays one while the sum fits, and a missing field takes the
-    // width of what is added: readers that ask for an int32 still get one.
+    // An int32 stays one while the sum fits and a missing field takes the delta's width: int32 readers still get one.
     const bool narrow = at->scalar().type() == bsoncxx::type::k_int32 || (at->isNull() && narrowDelta);
     const int64_t sum = at->toInt(0) + delta;
     if (narrow && sum >= INT32_MIN && sum <= INT32_MAX)
@@ -642,15 +620,10 @@ int Doc::pullEqual(std::string_view path, const Value& v) {
     return pull(path, [&v](const Value& item) { return item == v; });
 }
 
-// ----------------------------------------------------------------------
-// applyUpdate
-// ----------------------------------------------------------------------
+// --- applyUpdate ---
 
 namespace {
-    /**
-     * @brief Whether @p item meets a $pull condition @p cond (a value, {$in}, or field conditions).
-     * @param unknown set if the condition uses an operator this does not apply.
-     */
+    /** @brief Whether @p item meets a $pull condition @p cond (a value, {$in}, or field conditions); @p unknown: set on an operator not applied. */
     bool pullMatches(const Value& item, const Value& cond, bool* unknown) {
         if (cond.isDocument() && !cond.fields().empty() && cond.fields().front().first.rfind('$', 0) == 0) {
             // Operators on the item itself.
@@ -756,9 +729,7 @@ Mutator applyUpdate(bsoncxx::document::view update) {
     };
 }
 
-// ----------------------------------------------------------------------
-// Keys and the seal
-// ----------------------------------------------------------------------
+// --- Keys and the seal ---
 
 namespace detail {
 
@@ -901,8 +872,7 @@ std::set<std::string> looseFields(std::string_view collection) {
 bool verify(std::string_view collection, bsoncxx::document::view doc, const std::set<std::string>& projectedAway) {
     const Policy* policy = policyOf(collection);
     if (!policy) {
-        // Only the two left out on purpose are read through here unsealed; any
-        // other name is a typo that would switch the check off, so it is said.
+        // Only the two left out on purpose come here unsealed; any other name is a typo switching the check off.
         static std::atomic<bool> said{false};
         if (collection != "attachment_chunks" && collection != "post_reminders" && !said.exchange(true))
             qWarning().noquote() << "docseal: verify on a collection that is not sealed:" << QString::fromUtf8(collection.data(), qsizetype(collection.size()));
@@ -910,7 +880,8 @@ bool verify(std::string_view collection, bsoncxx::document::view doc, const std:
     }
     const Doc d = Doc::from(doc);
     if (!holds(collection, d, policy->loose, policy->hashed, projectedAway, true)) return false;
-    // A document the server wrote at a later version, read back at an earlier one: put back from a copy.
+    // Read at a version below the one the server wrote: noted for the next checkpoint, which makes the part read-only
+    // if it still is; the read goes on.
     const Value* version = d.root().field(kVersion);
     const Value* id = d.root().field("_id");
     if (version && id && anchor::rolledBack(std::string(collection), bucketOf(d), idKey(*id), version->toInt())) return false;
@@ -935,9 +906,7 @@ bsoncxx::document::value sealNew(const std::string& collection, bsoncxx::documen
     return sealNew(collection, Doc::from(doc));
 }
 
-// ----------------------------------------------------------------------
-// Writes
-// ----------------------------------------------------------------------
+// --- Writes ---
 
 namespace {
     /** @brief A document an upsert would insert: the filter's plain equalities, as MongoDB takes them. */
@@ -981,9 +950,8 @@ namespace {
         appendValue(filter, *id);
         filter.key_owned(kVersion);
         filter.append(bsoncxx::types::b_int64{ version });
-        // Loose fields change without a new version (a follower added, a count
-        // raised): one this write changes too must still be what it read, or
-        // that other write would be lost.
+        // Loose fields change without a new version: one this write changes too must still be
+        // what it read, or that other write would be lost.
         for (const std::string& name : policy.loose) {
             const Value* old = before.root().field(name);
             const Value* now = after.root().field(name);
@@ -1012,8 +980,7 @@ namespace {
             update.concatenate(unset.extract_document().view());
             update.close_document();
         }
-        // The anchor hears of a new seal before the write, and no scrub of the
-        // collection runs between the two.
+        // The anchor hears of a new seal before the write; no scrub of the collection runs between.
         std::optional<anchor::WriteGuard> guard;
         Said said;
         if (sealedChanged) {
@@ -1098,8 +1065,7 @@ ManyResult updateMany(mongocxx::collection& coll, bsoncxx::document::view filter
         return result;
     }
     try {
-        // The ids first, then each document on its own: a cursor over documents
-        // this sweep changes could meet one twice, or miss one.
+        // Ids first, then each document alone: a cursor over documents this sweep changes could meet one twice or miss one.
         std::vector<Value> ids;
         mongocxx::options::find onlyIds;
         onlyIds.projection(make_document(kvp("_id", 1)));
@@ -1166,8 +1132,7 @@ ManyResult deleteMany(mongocxx::collection& coll, bsoncxx::document::view filter
             result.changed = r ? r->deleted_count() : 0;
             return result;
         }
-        // What goes is read first, its seals told to the anchor, then deleted by
-        // id: no scrub of the collection runs in between.
+        // Read first, seals told to the anchor, then deleted by id: no scrub of the collection runs in between.
         anchor::WriteGuard guard(name);
         mongocxx::options::find seals;
         seals.projection(make_document(kvp("_id", 1), kvp(std::string(kSeal), 1), kvp("channelId", 1)));
@@ -1337,9 +1302,7 @@ Outcome deleteOne(mongocxx::collection& coll, bsoncxx::document::view filter,
     return Outcome::Failed;
 }
 
-// ----------------------------------------------------------------------
-// Start
-// ----------------------------------------------------------------------
+// --- Start ---
 
 namespace {
     /** @brief What the flag file records: the database the seals belong to, and each collection's field lists. */
@@ -1369,7 +1332,7 @@ namespace {
         return out;
     }
 
-    /** @return false if the file is there but cannot be read or is not one this server wrote; *found says whether it is there. */
+    /** @return false if the file is there but unreadable or not this server's; *found says whether it is there. */
     bool readFlag(Flag* flag, bool* found) {
         std::vector<std::string> lines;
         if (!kFlagFile.read(&flag->instance, &lines, found)) return false;
@@ -1399,10 +1362,7 @@ namespace {
         return out;
     }
 
-    /**
-     * @brief Seals every document of @p collection again under the current lists.
-     * @param under the lists each document must hold under first; null to seal them as they stand.
-     */
+    /** @brief Seals every document of @p collection again under the current lists; @p under: lists each must hold under first, null for as they stand. */
     bool resealCollection(mongocxx::database& db, const std::string& collection, const Policy* under) {
         const Policy& now = *policyOf(collection);
         auto coll = db[collection];

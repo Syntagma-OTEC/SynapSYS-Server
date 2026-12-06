@@ -3,12 +3,10 @@
  * @brief The server's data key, kept on disk only wrapped under the operator's passphrase.
  * @author SashexSRB
  *
- * Everything the server stores encrypted is encrypted under one random data
- * key. On disk that key exists only in the key file, sealed with
- * XChaCha20-Poly1305 under a key derived from the server passphrase with
- * Argon2id. The passphrase itself is never stored anywhere: it is typed at
- * the console every time the server starts, so a copy of the disk, a backup
- * or a stolen machine holds nothing that opens the data.
+ * Everything stored encrypted is under one random data key. On disk it exists only
+ * in the key file, sealed with XChaCha20-Poly1305 under an Argon2id key from the
+ * passphrase. The passphrase is never stored: it is typed at every start, so a copy
+ * of the disk, a backup or a stolen machine holds nothing that opens the data.
  *
  * The file is 112 bytes:
  *
@@ -19,13 +17,10 @@
  *   nonce                      24 bytes
  *   sealed key                 32 bytes + 16 bytes of tag
  *
- * The first 40 bytes are bound into the seal as associated data, so the
- * Argon2 settings and the salt cannot be changed without the file failing to
- * open. A wrong passphrase and an altered file look the same, by design.
- *
- * Every write goes to a new file that is synced and then renamed over the
- * old one, so a crash leaves either the old key file or the new one, never
- * half of either.
+ * The first 40 bytes are the seal's associated data, so the Argon2 settings and salt
+ * cannot change without the file failing to open. A wrong passphrase and an altered
+ * file look the same, by design. Every write goes to a new synced file renamed over
+ * the old one, so a crash leaves the old key file or the new one, never half.
  */
 
 #pragma once
@@ -69,43 +64,19 @@ namespace synapsys::services::serverkey {
     /** @brief Where the server identity's sealed file is: SERVER_IDENTITY_FILE in the .env, or server.identity beside the key file. */
     std::string identityFilePath();
 
-    /**
-     * @brief Opens the key file.
-     * @param file The key file's path.
-     * @param passphrase What was typed.
-     * @param key Receives the data key; at least kKeyBytes of capacity. Cleared unless Ok.
-     */
+    /** @brief Opens the key file. @p key: at least kKeyBytes of capacity; cleared unless Ok. */
     Result unlock(const std::string& file, const utils::SecretBuffer& passphrase, utils::SecretBuffer& key);
 
-    /**
-     * @brief Writes a new key file, refusing to replace one that exists.
-     * @param file Where.
-     * @param passphrase The new passphrase.
-     * @param key The data key to wrap, kKeyBytes long.
-     */
+    /** @brief Writes a new key file wrapping @p key (kKeyBytes), refusing to replace one that exists. */
     Result create(const std::string& file, const utils::SecretBuffer& passphrase, const utils::SecretBuffer& key);
 
-    /**
-     * @brief Wraps the same data key under a new passphrase, in place.
-     *
-     * The data is not touched: only the 112 bytes of the key file change.
-     *
-     * @param file The key file.
-     * @param current The passphrase it opens with now.
-     * @param next The one it will open with.
-     */
+    /** @brief Wraps the same data key under the @p next passphrase, in place; only the key file's 112 bytes change. */
     Result rewrap(const std::string& file, const utils::SecretBuffer& current, const utils::SecretBuffer& next);
 
     /**
-     * @brief Destroys the key file: its bytes overwritten with random ones and synced, then the name removed.
-     *
-     * Second Apoptosis. Once it returns, no passphrase opens the data again.
-     * The name goes even when the overwrite fails, so the server never starts
-     * on this key again.
-     *
-     * @param file The key file.
-     * @return Ok, Missing when there was no file, or WriteFailed when the
-     *         bytes could not be overwritten or the name not removed.
+     * @brief Second Apoptosis: overwrites the key file with random bytes, syncs, then removes the name.
+     * After it no passphrase opens the data. The name goes even when the overwrite fails, so the server never
+     * starts on this key again. @return Ok, Missing, or WriteFailed when the overwrite or the removal failed.
      */
     Result erase(const std::string& file);
 
