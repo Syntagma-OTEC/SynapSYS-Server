@@ -1,7 +1,4 @@
-/**
- * @file BlockingHttp.h
- * @brief Waits for network replies on a thread that runs no event loop of its own.
- */
+/** @file BlockingHttp.h @brief Waits for network replies on a thread that runs no event loop of its own. */
 #pragma once
 
 #include <QEventLoop>

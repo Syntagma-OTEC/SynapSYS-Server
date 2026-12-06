@@ -25,10 +25,7 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
 
     if (path.isEmpty()) return;
 
-    // Create the directory rather than failing on a path the operator clearly
-    // meant, e.g. LOG_FILE=/var/log/synapsys/server.log on a fresh machine.
-    // The one made for the log is the owner's alone; the ones above it are
-    // ordinary directories.
+    // Create a missing directory rather than fail on a path clearly meant; only the log's own one is owner-only.
     const QString dir = QFileInfo(path).absolutePath();
     if (!dir.isEmpty() && !QDir(dir).exists()) {
         QDir().mkpath(QFileInfo(dir).absolutePath());
@@ -37,15 +34,13 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
 
     file_.setFileName(path);
     if (!openOwnerOnly()) {
-        // Straight to cerr: this runs before the console exists, and routing it
-        // through the log would be asking the thing that just failed to report
-        // its own failure.
+        // Straight to cerr: the console does not exist yet, and the log cannot report its own failure.
         std::cerr << "FileLogger: cannot open " << path.toStdString()
                   << " for appending - file logging is off\n";
         return;
     }
 
-    // One made before this server kept its logs owner-only.
+    // An existing file may have looser permissions.
     file_.setPermissions(kOwnerOnly);
 
     path_     = path;
@@ -58,8 +53,7 @@ void FileLogger::write(const std::string& line) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!enabled_) return;
 
-    // Full date, unlike the console's HH:mm:ss. A file outlives the day it was
-    // written on, which is the whole reason it exists.
+    // Full date, unlike the console's HH:mm:ss: a file outlives the day it was written on.
     const QByteArray stamped =
         QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8()
         + ' ' + QByteArray::fromStdString(line) + '\n';
@@ -95,10 +89,8 @@ void FileLogger::rotate() {
 }
 
 bool FileLogger::openOwnerOnly() {
-    // Made owner-only as it is created, not narrowed afterwards: in between,
-    // another user on the host could open it and read every later line
-    // through that descriptor. Rotation makes a new file at a time anyone
-    // can predict.
+    // Owner-only at creation, not narrowed after: in between, another user could open it and read every later
+    // line through that descriptor, and rotation makes new files at times anyone can predict.
     return file_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text, kOwnerOnly);
 }
 

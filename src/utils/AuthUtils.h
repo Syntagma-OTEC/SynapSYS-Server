@@ -1,18 +1,12 @@
 /**
  * @file AuthUtils.h
  * @brief Server-side authentication utilities.
- *
- * Receives login credentials from the client (see LoginCredential.h) and
- * applies Argon2 before storage. Verification re-applies Argon2 against the
- * stored hash. The server never sees the raw plaintext password.
- *
- * Every Argon2 computation costs MEMLIMIT_MODERATE of memory and a good
- * part of a second of one core, and a login attempt is something anyone
- * on the network can ask for before proving who they are. How many run at
- * once is therefore bounded here, across every connection: past the bound
- * a caller waits its turn, and one that waits too long is refused rather
- * than left holding a worker thread.
  * @author SashexSRB
+ *
+ * Argon2 for older accounts' "$argon2" hashes and their decoy; new ones keep a keyed verifier (CredentialVerifier.h).
+ * The server never sees the plaintext password (see LoginCredential.h).
+ * Each hash costs MEMLIMIT_MODERATE and much of a second of a core, and anyone can ask before signing in, so a gate
+ * bounds how many run across all connections; one that waits too long is refused, not left holding a worker thread.
  */
 
 #pragma once
@@ -46,12 +40,7 @@ namespace synapsys::auth_detail {
             return gate;
         }
 
-        /**
-         * @return The gate for what a signed-in member asks for: a password
-         *         change, a check before a destructive action. One slot, apart
-         *         from the login gate, so no member can keep the slots logins
-         *         wait for busy.
-         */
+        /** @return The gate for hashes on the signed-in members' pool (their current-password checks): one slot apart from logins, so no member starves them. */
         static HashGate& members() {
             static HashGate gate(1);
             return gate;
@@ -63,11 +52,7 @@ namespace synapsys::auth_detail {
         /** @return How many computations run at once: the size the login pool is made around. */
         static int concurrency() { return instance().limit_; }
 
-        /**
-         * @brief How long a hash on this thread waits for a slot, for as long as it lives.
-         *
-         * Set by whoever runs handlers, for the pool it runs them on.
-         */
+        /** @brief How long a hash on this thread waits for a slot, while it lives; set by whoever runs handlers, for their pool. */
         class WaitScope {
         public:
             /** @param member Whether the thread serves signed-in members: its hashes use the members' gate. */
@@ -127,21 +112,13 @@ namespace synapsys::auth_detail {
         int running_ = 0;
     };
 
-    /**
-     * @brief Thrown when no slot came free in time.
-     *
-     * Its own type so that a caller can answer "busy, try again", which it
-     * is, rather than "server error", which it is not.
-     */
+    /** @brief Thrown when no slot came free in time; its own type so a caller answers "busy, try again", not "server error". */
     class HashGateBusy : public std::runtime_error {
     public:
         HashGateBusy() : std::runtime_error("Password hashing is saturated; try again shortly") {}
     };
 
-    /**
-     * @brief Holds a gate slot for the life of one computation.
-     * @throws HashGateBusy if no slot came free in time.
-     */
+    /** @brief Holds a gate slot for the life of one computation. @throws HashGateBusy if no slot came free in time. */
     struct HashSlot {
         HashSlot() : gate_(HashGate::forThisThread()) {
             if (!gate_.acquire())
@@ -157,14 +134,7 @@ namespace synapsys::auth_detail {
 
 }
 
-/**
- * @brief Hashes a login credential using Argon2 for database storage.
- *        Call this on registration before inserting into the database.
- * @param transportHash The credential received from the client.
- * @return Argon2 hash string safe for database storage.
- * @throws HashGateBusy if too many hashes are already running.
- * @throws std::runtime_error if hashing fails.
- */
+/** @brief Argon2-hashes a credential as older accounts were stored; now only for the decoy. @throws HashGateBusy if too many run; std::runtime_error if hashing fails. */
 inline std::string hashPassword(const std::string& transportHash) {
     if (sodium_init() < 0)
         throw std::runtime_error("libsodium init failed");
@@ -182,14 +152,7 @@ inline std::string hashPassword(const std::string& transportHash) {
     return std::string(hash);
 }
 
-/**
- * @brief Verifies a login credential against a stored Argon2 hash.
- *        Call this on login.
- * @param transportHash The credential received from the client.
- * @param storedArgon2Hash The Argon2 hash retrieved from the database.
- * @return true if the password matches, false otherwise.
- * @throws HashGateBusy if too many verifications are already running.
- */
+/** @brief Verifies a credential against an older account's "$argon2" hash, at login or a member's password check. @throws HashGateBusy if too many run. */
 inline bool validateUser(const std::string& transportHash, const std::string& storedArgon2Hash) {
     if (sodium_init() < 0)
         throw std::runtime_error("libsodium init failed");

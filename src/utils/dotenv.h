@@ -15,34 +15,21 @@
 #include <algorithm>
 
 namespace dotenv {
-    /**
-     * @brief Loads and manages the settings in an .env file.
-     *
-     * Supports string retrieval, type conversion and default fallbacks. The
-     * values stay in here: none is put into the process environment, which
-     * other processes of the same user can read.
-     */
+    /** @brief Loads and manages the settings in an .env file. */
     class Config {
-        /** @brief Internal storage for key-value pairs. */
+        /** @brief The loaded values. */
         std::unordered_map<std::string, std::string> vars;
 
         /** @brief Keys given to forget(), which a later load() leaves out. */
         std::unordered_set<std::string> forgotten;
 
-        /**
-         * @brief Overwrites a string's characters before it is let go.
-         *
-         * Through a volatile pointer, so the compiler cannot decide that
-         * writes to memory about to be freed are not worth doing.
-         *
-         * @param s The string to blank.
-         */
+        /** @brief Overwrites a string's characters before it is let go, through a volatile pointer so the compiler cannot skip the writes. */
         static void wipe(std::string& s) {
             volatile char* p = s.data();
             for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
         }
 
-        /** @brief Trims whitespace from both ends of a string. @return Trimmed string. */
+        /** @brief Trims whitespace from both ends of a string. */
         static inline std::string trim(const std::string& s) {
             size_t start = s.find_first_not_of(" \t\r\n");
             size_t end = s.find_last_not_of(" \t\r\n");
@@ -51,14 +38,7 @@ namespace dotenv {
         }
 
     public:
-        /**
-         * @brief Loads a .env file.
-         * @param path Path to the .env file (default is ".env").
-         * @retval true File successfully loaded.
-         * @retval false File loading unsuccessful.
-         *
-         * @note Lines starting with '#' are ignored. Surrounding quotes on values are removed.
-         */
+        /** @brief Loads a .env file; '#' lines and lines without '=' are skipped, surrounding double quotes removed. @return false if it cannot be opened. */
         bool load(const std::string& path = ".env") {
             std::ifstream file(path);
             if (!file.is_open()) return false;
@@ -77,9 +57,8 @@ namespace dotenv {
                 if (!value.empty() && value.front() == '"' && value.back() == '"')
                     value = value.substr(1, value.size() - 2);
 
-                // Kept here and nowhere else. The environment is readable by
-                // every process of the same user and inherited by any child,
-                // and this file holds the identity seed and the data key.
+                // Never put into the environment: other processes of the same user can read it, every child
+                // inherits it, and this file holds the identity seed and the data key.
                 if (forgotten.count(key) == 0) vars[key] = value;
                 wipe(value);
                 wipe(line);
@@ -89,12 +68,7 @@ namespace dotenv {
 
         /**
          * @brief Blanks and drops a value, and keeps a later load() from reading it again.
-         *
-         * For secrets, once whatever needed them has derived its keys. Several
-         * services reload the file as they start, so erasing alone would not
-         * be enough.
-         *
-         * @param key Name of the variable.
+         * For secrets once their keys are derived; several services reload the file as they start.
          */
         void forget(const std::string& key) {
             auto it = vars.find(key);
@@ -105,27 +79,14 @@ namespace dotenv {
             forgotten.insert(key);
         }
 
-        /**
-         * @brief Returns the value of an environment variable as a string.
-         * @param key Name of the variable.
-         * @retval std::optional<std::string> Value is present.
-         * @retval std::nullopt No values present.
-         */
+        /** @brief Returns the value of a setting as a string, or nullopt when it is missing. */
         std::optional<std::string> get(const std::string& key) const {
             auto it = vars.find(key);
             if (it != vars.end()) return it->second;
             return std::nullopt;
         }
 
-        /**
-         * @brief Returns the value of an environment variable with type conversion and default fallback.
-         * @tparam T Desired type (e.g., int, double, bool, std::string).
-         * @param key Name of the variable.
-         * @param defaultValue Value to return if the variable is missing or cannot be parsed.
-         * @return Variable value converted to type T, or default value on failure.
-         *
-         * @note Supports bool parsing from "true"/"false"/"1"/"0".
-         */
+        /** @brief Returns a setting converted to T, or @p defaultValue when missing or unparsable; a bool takes true, false, 1 or 0 in any case. */
         template<typename T>
         T get(const std::string& key, T defaultValue) const {
             auto opt = get(key);
@@ -159,7 +120,7 @@ namespace dotenv {
         }
     };
 
-    /** @brief Singleton instance of Config for global access. */
+    /** @brief The process-wide settings. */
     inline Config config;
 
 } // namespace dotenv

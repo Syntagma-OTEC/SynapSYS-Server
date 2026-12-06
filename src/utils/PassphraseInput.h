@@ -3,10 +3,8 @@
  * @brief Reads the server passphrase at start, from the terminal or from standard input.
  * @author SashexSRB
  *
- * At a terminal the passphrase is typed with echo off and a dot drawn per
- * character. Without one (a service manager, a container, the tests) it is
- * read as the first line of standard input, and nothing is shown. Either way
- * it goes straight into a SecretBuffer and is never echoed, logged or copied.
+ * At a terminal: echo off, a dot per character. Otherwise (a service manager, a container, the tests) the first line
+ * of standard input, nothing shown. Either way straight into a SecretBuffer, never echoed, logged or copied.
  */
 
 #pragma once
@@ -26,11 +24,7 @@ namespace synapsys::utils::passphrase {
     /** @brief Whether a person is there to type: standard input is a terminal. */
     bool interactive();
 
-    /**
-     * @brief Reads one passphrase.
-     * @param prompt Shown before it at a terminal, never otherwise.
-     * @param out Receives it, cleared first.
-     */
+    /** @brief Reads one passphrase into @p out, cleared first; @p prompt is shown only at a terminal. */
     Read read(const char* prompt, SecretBuffer& out);
 
 }

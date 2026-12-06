@@ -9,12 +9,7 @@
 #include <chrono>
 #include <mutex>
 
-/**
- * @brief Generates a unique 64-bit snowflake ID.
- *
- * Combines the current timestamp (milliseconds), a counter, and random bits to ensure uniqueness.
- * @return A unique 64-bit unsigned integer ID.
- */
+/** @brief Generates a unique 64-bit snowflake ID: wall-clock milliseconds, then 12 counter bits and 10 random bits. */
 inline uint64_t generateSnowflake() {
     static std::mt19937_64 rng(std::random_device{}());
     static std::atomic<uint64_t> counter{0};

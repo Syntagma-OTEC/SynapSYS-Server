@@ -2,10 +2,8 @@
  * @file NetworkKeys.h
  * @brief Which network an address belongs to, for limits that count networks, not addresses.
  *
- * One host on IPv6 owns a whole /64, 2^64 addresses, so an IPv6 address is
- * counted by its /64 and, one tier up, by its /48. An IPv4 address is counted
- * as itself and, one tier up, by its /24. The server listens on IPv4 today;
- * the IPv6 rules are here for when it does not.
+ * One IPv6 host owns a whole /64, so IPv6 counts by /64 and, one tier up, /48; IPv4 by the address and its /24.
+ * The server listens on IPv4 only; the IPv6 rules are ready for when it does not.
  */
 
 #pragma once
@@ -21,12 +19,7 @@ namespace synapsys::net {
         QString net;  ///< Its neighbourhood: the IPv4 /24, or the IPv6 /48.
     };
 
-    /**
-     * @brief The keys for @p peerAddress, as the server writes peer addresses.
-     *
-     * Anything that does not parse is counted under itself in both tiers, so
-     * it shares a budget only with the same text.
-     */
+    /** @brief The keys for @p peerAddress; text that does not parse counts as itself in both tiers, sharing a budget only with the same text. */
     inline NetworkKeys networkKeysFor(const QString& peerAddress) {
         QHostAddress address(peerAddress);
         if (address.isNull()) return { peerAddress, QStringLiteral("net:") + peerAddress };

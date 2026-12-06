@@ -1,6 +1,6 @@
 /**
  * @file SocketUtils.h
- * @brief Utility functions for creating, configuring, and managing sockets.
+ * @brief Helpers for creating, configuring and closing sockets.
  * @author SashexSRB
  */
 
@@ -19,7 +19,7 @@ using SocketType = int;
 /** @brief Collection of helper functions for socket operations. */
 namespace SocketUtils {
 
-    /** @brief Creates a TCP socket. @return SocketType The file descriptor of the created socket, or -1 on error. */
+    /** @brief Creates an IPv4 TCP socket. @return Its descriptor, or -1 on error. */
     inline SocketType createSocket() {
         SocketType sock = socket(AF_INET, SOCK_STREAM, 0);
         if (sock == -1) {
@@ -28,7 +28,7 @@ namespace SocketUtils {
         return sock;
     }
 
-    /** @brief Sets SO_REUSEADDR on a socket. @return true on success, false on failure. */
+    /** @brief Sets SO_REUSEADDR on a socket. */
     inline bool setReuseAddr(SocketType sock) {
         int opt = 1;
         if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
@@ -38,14 +38,7 @@ namespace SocketUtils {
         return true;
     }
 
-    /**
-     * @brief Binds a socket to the specified port, on one address or on all of them.
-     * @param sock The socket descriptor.
-     * @param port The TCP port number to bind.
-     * @param address An IPv4 address to listen on only, such as 127.0.0.1
-     *        behind a proxy; empty for every interface.
-     * @return true on success, false on failure, a malformed address included.
-     */
+    /** @brief Binds to @p port on @p address alone (IPv4, such as 127.0.0.1 behind a proxy), or on every interface when it is empty. @return false on failure or a malformed address. */
     inline bool bindSocket(SocketType sock, int port, const std::string& address = {}) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -63,12 +56,7 @@ namespace SocketUtils {
         return true;
     }
 
-    /**
-     * @brief Puts the socket into listening mode.
-     * @param sock The socket descriptor.
-     * @param backlog Maximum number of pending connections (default SOMAXCONN).
-     * @return true on success, false on failure.
-     */
+    /** @brief Puts the socket into listening mode. @return false on failure. */
     inline bool listenSocket(SocketType sock, int backlog = SOMAXCONN) {
         if (listen(sock, backlog) == -1) {
             std::cerr << "Can't listen!\n";
@@ -79,17 +67,9 @@ namespace SocketUtils {
 
     /**
      * @brief Settings every accepted socket gets.
-     *
-     * Keepalive, so a peer that vanished without a FIN is noticed by the
-     * kernel within a couple of minutes instead of holding its slot until
-     * something is sent to it. No Nagle: every frame is written whole in one
-     * send, and a small one (a typing notice, a reaction) must not wait for
-     * the peer's delayed acknowledgement. And a bounded send buffer, so a
-     * peer that stops reading fills it quickly and is dropped by the send
-     * path's stall budget, rather than absorbing megabytes first.
-     *
-     * @param sock The accepted socket.
-     * @param sendBufferBytes Size to ask the kernel for; 0 leaves its default.
+     * Keepalive, so a peer gone without a FIN frees its slot within minutes. No Nagle: frames go out whole, and a small
+     * one must not wait for a delayed ACK. A bounded send buffer, so a peer that stops reading hits the send path's stall
+     * budget quickly instead of absorbing megabytes. @p sendBufferBytes: 0 keeps the kernel default.
      */
     inline void tuneAcceptedSocket(SocketType sock, int sendBufferBytes) {
         int on = 1;
@@ -107,11 +87,7 @@ namespace SocketUtils {
             setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sendBufferBytes, sizeof(sendBufferBytes));
     }
 
-    /**
-     * @brief The peer's address as text, for rate limiting and the per-address cap.
-     * @param addr What accept() filled in.
-     * @return Dotted quad, or "unknown".
-     */
+    /** @brief The peer's address as text, for rate limiting and the per-address cap. @return Dotted quad, or "unknown". */
     inline std::string peerAddressText(const sockaddr_in& addr) {
         char buf[INET_ADDRSTRLEN];
         if (!inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf))) return "unknown";

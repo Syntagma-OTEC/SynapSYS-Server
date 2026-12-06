@@ -38,64 +38,32 @@ constexpr qsizetype base64Size(qsizetype bytes) { return (bytes + 2) / 3 * 4; }
 /**
  * @brief Decodes an uploaded avatar under strict limits and re-encodes it.
  *
- * Only PNG is accepted, read by libpng with no other codec ever tried, and
- * refused before its pixels are allocated if either edge is over
- * kMaxAvatarSourceEdge. What comes out is a PNG the server itself produced,
- * at most kAvatarStoredEdge either way, and that is what every other client
- * is handed.
- *
- * @param base64In The upload, base64.
- * @param base64Out Receives the normalised PNG, base64, on success.
- * @return false if the bytes are not a PNG within limits.
+ * PNG only, read by libpng with no other codec tried, and refused before its pixels are allocated if an
+ * edge is over kMaxAvatarSourceEdge. Other clients get only the PNG this server made, at most
+ * kAvatarStoredEdge either way. @return false if the bytes are not a PNG within limits.
  */
 bool normalizeAvatarBase64(const QString& base64In, QString& base64Out);
 
 /**
  * @brief Decodes an uploaded banner under the same limits as an avatar and re-encodes it.
  *
- * The client crops to the banner's shape; here it is only bounded, so
- * whatever arrives fits kBannerStoredWidth by kBannerStoredHeight.
- *
- * @param base64In The upload, base64.
- * @param base64Out Receives the normalised PNG, base64, on success.
- * @return false if the bytes are not a PNG within limits.
+ * The client crops it to shape; here it is only bounded to kBannerStoredWidth by kBannerStoredHeight.
  */
 bool normalizeBannerBase64(const QString& base64In, QString& base64Out);
 
-/**
- * @brief Decodes an uploaded emoji or sticker under the avatar's limits and re-encodes it.
- *
- * PNG only, as for an avatar; what is stored is a PNG this server made, no
- * larger than @p edge either way.
- *
- * @param base64In The upload, base64.
- * @param edge The largest it may be, in pixels, either way.
- * @param base64Out Receives the PNG, base64, on success.
- * @return false if the bytes are not a PNG within limits.
- */
+/** @brief Re-encodes an uploaded emoji or sticker as an avatar is (PNG only, refused over kMaxAvatarSourceEdge), at most @p edge either way. */
 bool normalizeExpressionBase64(const QString& base64In, int edge, QString& base64Out);
 
 /**
  * @brief The owner's picture, made when the owner's account is: the client's accent red, a white crown on it.
  *
- * Drawn here, pixel by pixel, and encoded as every avatar is: no asset, no
- * graphics library. Nobody else is given a picture; the client makes one
- * of their initial.
- *
- * @return The picture, base64 PNG, kAvatarStoredEdge square; empty if it could not be encoded.
+ * Drawn pixel by pixel, no asset or graphics library. Nobody else gets one; the client draws their initial.
+ * @return Base64 PNG, kAvatarStoredEdge square; empty if it could not be encoded.
  */
 QString ownerAvatarBase64();
 
-/**
- * @brief A picture as eight by eight: its grey and alpha, as hex.
- * @return Empty for one that is not a square PNG within the avatar's limits.
- */
+/** @brief A picture as eight by eight: its grey and alpha, as hex; empty unless a square PNG within the avatar's limits. */
 QString pictureFingerprint(const QString& base64);
 
-/**
- * @brief Whether @p base64 is the picture every account was once given, at whatever size it was stored.
- *
- * Read by its pixels, not its bytes: the same picture compressed by another
- * libpng is still it.
- */
+/** @brief Whether @p base64 is the picture every account was once given, at any square size; compared by pixels within kFormerDefaultSlack, not by bytes. */
 bool isFormerDefaultAvatar(const QString& base64);

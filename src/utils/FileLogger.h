@@ -3,15 +3,8 @@
  * @brief Appends the server log to a file, with size-based rotation.
  * @author SashexSRB
  *
- * Everything the server logs already funnels through ConsoleController::log -
- * qDebug and friends via the installed message handler, std::cout and std::cerr
- * via LogStreamBuf, and direct calls. That made the console the only place it
- * existed: a 1000-line ring buffer in memory that goes with the process, so
- * anything a deployment wanted to keep had to be captured by whatever started
- * it, and a server run from a terminal kept nothing at all.
- *
- * This tees the same stream to disk. Off unless LOG_FILE is set, so an existing
- * deployment behaves exactly as before until it opts in.
+ * A copy of every line ConsoleController::log takes, with a full date; logSensitive lines never reach it. Off unless
+ * LOG_FILE is set.
  */
 
 #pragma once
@@ -27,30 +20,20 @@ namespace synapsys::utils {
     /** @brief Appends log lines to a file, rotating it by size. */
     class FileLogger {
     public:
-        /** @brief The process-wide logger. @return The single instance. */
+        /** @brief The process-wide logger. */
         static FileLogger& instance();
 
         /**
          * @brief Opens @p path for appending and sets the rotation policy.
-         *
-         * An empty @p path disables logging, which is the default. A path that
-         * cannot be opened is reported once and also disables it - a server
-         * that cannot write its log should still run.
-         *
-         * @param maxBytes Rotate once the file reaches this size. 0 never rotates.
-         * @param keep     How many rotated files to keep. 0 discards on rotation.
+         * An empty @p path, or one that cannot be opened (reported once), turns logging off: a server that cannot
+         * write its log should still run. @p maxBytes: 0 never rotates. @p keep: 0 discards on rotation.
          */
         void configure(const QString& path, qint64 maxBytes, int keep);
 
         /**
          * @brief Appends one line, timestamped, and flushes it.
-         *
-         * Called from the accept thread, every client task, the Qt message
-         * handler and LogStreamBuf, so it takes its own lock rather than
-         * relying on the console's.
-         *
-         * Flushed per line on purpose: a log whose last seconds are missing is
-         * a log that is useless for exactly the crash it was kept for.
+         * Takes its own lock, not the console's: the accept thread, client tasks, the Qt message handler and
+         * LogStreamBuf all call it. Flushed per line so the last seconds before a crash are not lost.
          */
         void write(const std::string& line);
 
@@ -60,7 +43,7 @@ namespace synapsys::utils {
         /** @brief Shifts foo.log to foo.log.1, .1 to .2, and so on. Call with the lock held. */
         void rotate();
 
-        /** @brief Opens path_ (file_'s name) for appending, created readable by the owner only. Call with the lock held. */
+        /** @brief Opens file_ for appending, created readable by the owner only. Call with the lock held. */
         bool openOwnerOnly();
 
         std::mutex mutex_;

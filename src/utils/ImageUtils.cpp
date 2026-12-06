@@ -27,8 +27,7 @@ namespace {
     /**
      * @brief Decodes a PNG, refusing it before its pixels are allocated if it is too large.
      *
-     * Every PNG colour type and depth comes out as 8-bit RGBA; a damaged
-     * critical chunk, a bad CRC or truncated data fails the whole read.
+     * Any colour type or depth comes out as 8-bit RGBA; a damaged critical chunk, bad CRC or truncation fails the read.
      */
     bool decodePng(const QByteArray& bytes, int maxEdge, Picture& out) {
         png_image image{};
@@ -48,7 +47,7 @@ namespace {
         out.height = static_cast<int>(image.height);
         out.rgba.assign(PNG_IMAGE_SIZE(image), 0);
 
-        // Frees the image's state, whether it succeeds or not.
+        // Frees the image's state, success or not.
         const bool read = png_image_finish_read(&image, nullptr, out.rgba.data(), 0, nullptr) != 0;
         png_image_free(&image);
         return read && (image.warning_or_error & PNG_IMAGE_ERROR) == 0;
@@ -82,12 +81,7 @@ namespace {
         float weight;
     };
 
-    /**
-     * @brief For each of @p outSize destination pixels, the source pixels it covers and how much.
-     *
-     * Area averaging: a destination pixel is the mean of the stretch of source
-     * it stands for, edge pixels counted by the part of them inside it.
-     */
+    /** @brief Per destination pixel, the source pixels it covers and their share: area averaging, edge pixels by the part inside. */
     std::vector<std::vector<Tap>> tapsFor(int inSize, int outSize) {
         std::vector<std::vector<Tap>> taps(static_cast<size_t>(outSize));
         const double scale = static_cast<double>(inSize) / outSize;
@@ -105,12 +99,7 @@ namespace {
         return taps;
     }
 
-    /**
-     * @brief The size @p width by @p height takes to fit @p boxWidth by @p boxHeight, keeping its shape.
-     *
-     * Rounded as Qt's QSize::scaled(Qt::KeepAspectRatio) rounds, so stored
-     * pictures keep the sizes they had before.
-     */
+    /** @brief The size that fits the box, keeping its shape; truncated as QSize::scaled(Qt::KeepAspectRatio) does, so pictures keep the sizes Qt's scaling gave them; never below 1. */
     void fitInto(int width, int height, int boxWidth, int boxHeight, int& outWidth, int& outHeight) {
         const qint64 byHeight = static_cast<qint64>(boxHeight) * width / height;
 
@@ -126,12 +115,7 @@ namespace {
         outHeight = std::max(outHeight, 1);
     }
 
-    /**
-     * @brief Shrinks @p in to fit @p boxWidth by @p boxHeight; one that already fits is left as it is.
-     *
-     * Averages with colour weighted by alpha, so a transparent pixel's colour,
-     * which nobody sees, does not bleed into the visible ones beside it.
-     */
+    /** @brief Shrinks @p in to fit the box if it does not; alpha-weighted, so unseen colour does not bleed into visible pixels. */
     Picture shrinkToFit(Picture in, int boxWidth, int boxHeight) {
         if (in.width <= boxWidth && in.height <= boxHeight) return in;
 
@@ -165,7 +149,7 @@ namespace {
             }
         }
 
-        // Then down each column, and the colour taken back out of the alpha.
+        // Then down each column, the colour taken back out of the alpha.
         Picture out;
         out.width = outWidth;
         out.height = outHeight;
@@ -279,11 +263,7 @@ namespace {
     /** @brief How finely each pixel is sampled, across and down, for the crown's edges. */
     constexpr int kSamples = 4;
 
-    /**
-     * @brief The picture every account was once given, as eight by eight: grey and alpha, each two hex digits.
-     *        Made from the old assets/user.png through this file's own shrinking, so a copy stored at any size
-     *        and compressed by any libpng comes to nearly the same.
-     */
+    /** @brief pictureFingerprint() of the picture every account was once given, so a copy at any size or from any libpng comes close. */
     constexpr const char* kFormerDefault =
         "18ff1bff28ff28ff29ff29ff1bff18ff1aff29ff1cff24ff24ff1cff2aff1aff26ff1cff29ffe0ffdfff28ff1cff27ff27ff1cff2effeaffe9ff2cff1cff"
         "27ff27ff1cff38ffa3ffa2ff37ff1cff27ff27ff1effd6fff1fff1ffd4ff1dff27ff1bff2effbcfff1fff1ffbaff2dff1bff18ff1bff27ff38ff37ff27ff1bff18ff";

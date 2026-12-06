@@ -29,14 +29,8 @@ namespace synapsys::controller::picture {
     /**
      * @brief Replaces an upload with what may be stored in its place.
      *
-     * A still picture becomes a PNG this server produced; an animated one,
-     * a GIF it put back together without decoding a frame (see
-     * GifSanitizer.h). Either way, never the bytes as they came.
-     *
-     * @param base64 The upload; replaced on success.
-     * @param limits Which kind of picture it is.
-     * @param animated Set to whether it is a GIF, when given.
-     * @return Ok, or why it was refused.
+     * A still becomes a PNG this server made, a GIF is rebuilt without decoding a frame (see GifSanitizer.h);
+     * never the bytes as they came. @p base64: replaced only on success. @p animated: set to whether it is a GIF.
      */
     inline Result normalize(QString& base64, const Limits& limits, bool* animated = nullptr) {
         // The larger of the two bounds first, before anything is decoded.

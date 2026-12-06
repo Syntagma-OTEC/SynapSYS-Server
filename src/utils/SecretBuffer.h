@@ -3,10 +3,8 @@
  * @brief A few bytes of secret in memory that never swaps, never moves and is zeroed when done.
  * @author SashexSRB
  *
- * For the server passphrase and the keys it opens. The bytes live in a page of
- * their own from sodium_malloc: locked out of swap, fenced by guard pages, and
- * wiped when the buffer goes. Nothing is ever copied out into a std::string or
- * a QString, whose old storage would linger wherever the allocator left it.
+ * For the server passphrase and the keys it opens: a sodium_malloc page, locked out of swap, fenced by guard pages
+ * and wiped on destruction. Never copied out into a std::string or QString, whose old storage would linger.
  */
 
 #pragma once
@@ -22,10 +20,7 @@ namespace synapsys::utils {
     /** @brief A fixed-capacity, locked buffer of secret bytes. */
     class SecretBuffer {
     public:
-        /**
-         * @param capacity The most bytes it will ever hold.
-         * @throws std::bad_alloc if the locked page cannot be had.
-         */
+        /** @brief Allocates a zeroed, locked page for @p capacity bytes. @throws std::bad_alloc if it cannot be had. */
         explicit SecretBuffer(std::size_t capacity) : capacity_(capacity) {
             data_ = static_cast<unsigned char*>(sodium_malloc(capacity_ == 0 ? 1 : capacity_));
             if (!data_) throw std::bad_alloc();
@@ -49,17 +44,14 @@ namespace synapsys::utils {
 
         bool empty() const { return size_ == 0; }
 
-        /**
-         * @brief Says how many bytes are held, after writing into data() directly.
-         * @return false, holding nothing, if @p size is more than fits.
-         */
+        /** @brief Says how many bytes are held, after writing into data() directly. @return false, holding nothing, if @p size does not fit. */
         bool setSize(std::size_t size) {
             if (size > capacity_) { clear(); return false; }
             size_ = size;
             return true;
         }
 
-        /** @return false, unchanged, when it is full. */
+        /** @brief Appends a byte. @return false, unchanged, when it is full. */
         bool push(unsigned char byte) {
             if (size_ >= capacity_) return false;
             data_[size_++] = byte;

@@ -53,8 +53,7 @@ namespace {
         termios saved{};
         if (::tcgetattr(STDIN_FILENO, &saved) != 0) return readLine(out);
 
-        // Signals off as well: Ctrl+C is handled here, so the terminal is
-        // never left without echo by a process that died in the middle.
+        // Signals off too: Ctrl+C arrives as a byte and is handled here, so it cannot kill the process with echo still off.
         termios raw = saved;
         raw.c_lflag &= static_cast<tcflag_t>(~(ECHO | ICANON | ISIG | IEXTEN));
         raw.c_cc[VMIN] = 1;

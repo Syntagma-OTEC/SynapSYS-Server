@@ -3,17 +3,9 @@
  * @brief Rebuilds an uploaded GIF from the blocks a picture needs, without decoding it.
  * @author SashexSRB
  *
- * An animated avatar or banner cannot be re-encoded here the way a still
- * one is: there is no GIF encoder to hand, and running a decoder over bytes
- * a user chose is what the still path avoids by accepting PNG alone. So a
- * GIF is never decoded. It is walked block by block, every length checked
- * against what is left, and written out again from the blocks it is allowed
- * to have: its header, colour tables, frame timing, the loop count and the
- * frames' compressed data. Comments, plain text and every other
- * application block are left behind, and anything after the trailer with
- * them. What every other client is handed is what this assembled, within
- * dimensions and a frame count fixed here; the clients still decode it
- * under limits of their own.
+ * Never decoded: there is no GIF encoder here, and decoding bytes a user chose is what PNG-only stills avoid.
+ * Walked block by block, every length checked against what is left; only the header, colour tables, frame timing,
+ * loop count and frame data are kept, within a dimension and frame cap. Clients still decode it under their own limits.
  */
 
 #pragma once
@@ -34,10 +26,7 @@ namespace synapsys::gif {
         inline int u8(const QByteArray& d, qsizetype i) { return static_cast<unsigned char>(d[i]); }
         inline int le16(const QByteArray& d, qsizetype i) { return u8(d, i) | (u8(d, i + 1) << 8); }
 
-        /**
-         * @brief Steps over a chain of data sub-blocks from @p pos, copying them to @p out if given.
-         * @return false if the chain runs past the end before its zero-length terminator.
-         */
+        /** @brief Steps over a sub-block chain from @p pos, copying it to @p out if given; false if it runs past the end unterminated. */
         inline bool subBlocks(const QByteArray& d, qsizetype& pos, QByteArray* out) {
             while (true) {
                 if (pos >= d.size()) return false;
@@ -56,11 +45,7 @@ namespace synapsys::gif {
 
     /**
      * @brief Checks a GIF and writes it out again from the blocks it is allowed to keep.
-     * @param in The upload.
-     * @param maxWidth Widest the logical screen may be.
-     * @param maxHeight Tallest the logical screen may be.
-     * @param out Receives the rebuilt file on success; left alone otherwise.
-     * @return false if @p in is not a whole, well-formed GIF within the limits.
+     * @p out: left alone on failure. @return false unless @p in is a whole, well-formed GIF within @p maxWidth by @p maxHeight.
      */
     inline bool sanitize(const QByteArray& in, int maxWidth, int maxHeight, QByteArray& out) {
         using namespace detail;
@@ -73,7 +58,7 @@ namespace synapsys::gif {
         result.reserve(in.size());
         result.append("GIF89a", 6);
 
-        // The logical screen: its size, the global colour table's, its background and aspect.
+        // Logical screen: size, flags, background, aspect; then the global colour table.
         const int screenFlags = u8(in, 10);
         qsizetype pos = 13;
         result.append(in.constData() + 6, 7);
@@ -91,7 +76,7 @@ namespace synapsys::gif {
             if (pos >= in.size()) return false;            // no trailer
             const int introducer = u8(in, pos);
 
-            if (introducer == 0x3B) {                      // trailer
+            if (introducer == 0x3B) {                      // trailer: anything after it is dropped
                 if (frames == 0) return false;
                 result.append('\x3B');
                 out = result;
@@ -115,8 +100,7 @@ namespace synapsys::gif {
                     const QByteArray id = in.mid(pos + 1, 11);
                     pos += 12;
 
-                    // The loop count alone, rewritten in its one form: a sub-block
-                    // of three bytes, 1 and a little-endian count.
+                    // Only the loop count is kept, rewritten in its one form: a 3-byte sub-block, 1, little-endian count.
                     if ((id == "NETSCAPE2.0" || id == "ANIMEXTS1.0") && !loopWritten
                         && pos + 5 <= in.size() && u8(in, pos) == 3 && u8(in, pos + 1) == 1) {
                         result.append("\x21\xFF\x0BNETSCAPE2.0\x03\x01", 16);
