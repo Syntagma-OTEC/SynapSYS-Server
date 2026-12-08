@@ -36,9 +36,9 @@ namespace {
 
             const services::GifSearch::Media& m = all->at(i);
             if (!m.error.isEmpty())
-                secureLayer->sendSecure(clientSocket, MAGIC_GIF_MEDIA_RESPONSE, 1, {{"id", m.id}, {"full", full}, {"error", m.error}});
+                secureLayer->sendSecure(clientSocket, Magic::GifMediaResponse, 1, {{"id", m.id}, {"full", full}, {"error", m.error}});
             else
-                secureLayer->sendSecure(clientSocket, MAGIC_GIF_MEDIA_RESPONSE, 0,
+                secureLayer->sendSecure(clientSocket, Magic::GifMediaResponse, 0,
                                         {{"id", m.id}, {"full", full}, {"data", QString::fromLatin1(m.bytes.toBase64())}});
         }
     }
@@ -76,7 +76,7 @@ void GifHandler::handleSearch(ClientRequest& r) {
 }
 
 void GifHandler::handleMedia(ClientRequest& r) {
-    r.answersOn(MAGIC_GIF_MEDIA_RESPONSE);
+    r.answersOn(Magic::GifMediaResponse);
     if (!r.loggedIn()) return;
 
     const bool full = r.body["full"].toBool();

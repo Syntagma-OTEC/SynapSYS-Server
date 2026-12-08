@@ -396,7 +396,7 @@ namespace synapsys::controller {
     void ReflexEngine::pushPostState(uint64_t channelId, uint64_t messageId, const QJsonObject& state) {
         ctx_.messageController.broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)},
                                                                {"messageId", QString::number(messageId)}, {"card", state} },
-                                                  MAGIC_REFLEX_POST_UPDATE, channelId);
+                                                  Magic::ReflexPostUpdate, channelId);
     }
 
     void ReflexEngine::undecide(uint64_t channelId, uint64_t messageId) {
@@ -822,7 +822,7 @@ namespace synapsys::controller {
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event, whom);
                 putByWaiting(std::move(row));
-                sendToUser(ctx_, whom, MAGIC_REFLEX_FORM,
+                sendToUser(ctx_, whom, Magic::ReflexForm,
                            QJsonObject{ {"runId", QString::number(r.runId)},
                                         {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
                                         {"form", step.form}, {"until", static_cast<double>(r.dueMs)} });

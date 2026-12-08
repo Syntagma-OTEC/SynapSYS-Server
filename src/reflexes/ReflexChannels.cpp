@@ -132,7 +132,7 @@ namespace synapsys::controller {
                                   {"notice", reason}, {"text", words.value(reason, QStringLiteral("It could not be opened."))},
                                   {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
                 if (args.contains("channel")) body["channel"] = args.value("channel");
-                sendToUser(ctx_, member, MAGIC_REFLEX_EPHEMERAL, body);
+                sendToUser(ctx_, member, Magic::ReflexEphemeral, body);
             }
             return Flow::Stop;
         };

@@ -203,7 +203,7 @@ void RoleMenuHandler::handleSave(ClientRequest& r) {
                   {"roles", static_cast<int>(menu.roleIds().size())}, {"added", added}, {"removed", removed} });
 
     // Everyone looking asks for the page again.
-    ctx.messageController.broadcastToChannel(QJsonObject{ {"channelId", QString::number(channel)} }, MAGIC_ROLEMENU_UPDATE, channel);
+    ctx.messageController.broadcastToChannel(QJsonObject{ {"channelId", QString::number(channel)} }, Magic::RolemenuUpdate, channel);
 }
 
 void RoleMenuHandler::handlePick(ClientRequest& r) {
@@ -291,7 +291,7 @@ void RoleMenuHandler::handlePick(ClientRequest& r) {
     QVector<quint64> changed = dropped;
     changed.append(roleId);
     ctx.messageController.broadcastToChannel(QJsonObject{ {"channelId", QString::number(channel)}, {"counts", countsOf(ctx, changed)} },
-                                             MAGIC_ROLEMENU_UPDATE, channel);
+                                             Magic::RolemenuUpdate, channel);
 }
 
 }

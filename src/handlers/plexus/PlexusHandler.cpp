@@ -220,7 +220,7 @@ void plexusLinksChanged(ServerContext& ctx) {
         auto it = sees.find(userId);
         if (it == sees.end())
             it = sees.insert(userId, ctx.roles.isOwner(userId) || hasServerPermission(ctx, userId, Administrator));
-        if (*it) channel->layer->sendSecure(channel->socket(), MAGIC_PLEXUS_LINKS_CHANGED, 0, QJsonObject{});
+        if (*it) channel->layer->sendSecure(channel->socket(), Magic::PlexusLinksChanged, 0, QJsonObject{});
     }
 }
 

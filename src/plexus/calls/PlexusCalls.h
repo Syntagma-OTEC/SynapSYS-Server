@@ -70,7 +70,7 @@ namespace synapsys::services {
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
         struct Host {
             /** @brief Sends a frame to one device's connection; false when it has none. */
-            std::function<bool(uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload)> toDevice;
+            std::function<bool(uint64_t userId, const QString& deviceId, Magic magic, quint8 status, const QJsonObject& payload)> toDevice;
 
             /** @brief Records an audit entry as the console. */
             std::function<void(model::AuditAction action, const QJsonObject& details)> audit;

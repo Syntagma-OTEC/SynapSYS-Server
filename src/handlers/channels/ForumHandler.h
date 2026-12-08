@@ -58,18 +58,18 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A forum, an order, a tag and words; a post and a reply, a vote or five tags; a title being typed.
-            { MAGIC_FORUM_LIST,          MAGIC_FORUM_LIST_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleList> },
-            { MAGIC_FORUM_POST,          MAGIC_FORUM_POST_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handlePost> },
-            { MAGIC_FORUM_SOLVE,         MAGIC_FORUM_SOLVE_RESPONSE,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSolve> },
-            { MAGIC_FORUM_TAGS,          MAGIC_FORUM_TAGS_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleTags> },
-            { MAGIC_FORUM_SETTINGS_GET,  MAGIC_FORUM_SETTINGS_GET_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSettingsGet> },
-            { MAGIC_FORUM_VOTE,          MAGIC_FORUM_VOTE_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleVote> },
-            { MAGIC_FORUM_LOCK,          MAGIC_FORUM_LOCK_RESPONSE,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleLock> },
-            { MAGIC_FORUM_DUPLICATE,     MAGIC_FORUM_DUPLICATE_RESPONSE,     4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleDuplicate> },
-            { MAGIC_FORUM_MERGE,         MAGIC_FORUM_MERGE_RESPONSE,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleMerge> },
-            { MAGIC_FORUM_SIMILAR,       MAGIC_FORUM_SIMILAR_RESPONSE,       4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSimilar> },
+            { Magic::ForumList,          Magic::ForumListResponse,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleList> },
+            { Magic::ForumPost,          Magic::ForumPostResponse,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handlePost> },
+            { Magic::ForumSolve,         Magic::ForumSolveResponse,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSolve> },
+            { Magic::ForumTags,          Magic::ForumTagsResponse,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleTags> },
+            { Magic::ForumSettingsGet,  Magic::ForumSettingsGetResponse,  4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSettingsGet> },
+            { Magic::ForumVote,          Magic::ForumVoteResponse,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleVote> },
+            { Magic::ForumLock,          Magic::ForumLockResponse,          4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleLock> },
+            { Magic::ForumDuplicate,     Magic::ForumDuplicateResponse,     4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleDuplicate> },
+            { Magic::ForumMerge,         Magic::ForumMergeResponse,         4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleMerge> },
+            { Magic::ForumSimilar,       Magic::ForumSimilarResponse,       4 * KiB,   Access::LoggedIn, on<&ForumHandler::handleSimilar> },
             // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
-            { MAGIC_FORUM_SETTINGS_SAVE, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn, on<&ForumHandler::handleSettingsSave> },
+            { Magic::ForumSettingsSave, Magic::ForumSettingsSaveResponse, 128 * KiB, Access::LoggedIn, on<&ForumHandler::handleSettingsSave> },
         };
     };
 }

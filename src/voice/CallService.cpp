@@ -326,7 +326,7 @@ void CallService::sendAnnounce(uint64_t channelId) {
     ctx_.messageController.broadcastToChannel({
         { "channelId", QString::number(channelId) },
         { "members", membersJson(channelId) },
-    }, MAGIC_CALL_UPDATE, channelId);
+    }, Magic::CallUpdate, channelId);
     sendRoutes(channelId);
 
     // A temporary room's time starts once nobody is in it.
@@ -357,7 +357,7 @@ void CallService::sendRoutes(uint64_t channelId) {
             { "priority", ids(route.priority) },
         });
     }
-    sendToUsers(ctx_, MAGIC_CALL_ROUTE, routes);
+    sendToUsers(ctx_, Magic::CallRoute, routes);
 }
 
 QJsonObject CallService::roomsJson(uint64_t channelId) const {
@@ -402,7 +402,7 @@ QJsonObject CallService::roomsJson(uint64_t channelId) const {
 void CallService::announceRooms(uint64_t channelId) {
     QJsonObject body = roomsJson(channelId);
     body["channelId"] = QString::number(channelId);
-    ctx_.messageController.broadcastToChannel(body, MAGIC_CALL_ROOMS_UPDATE, channelId);
+    ctx_.messageController.broadcastToChannel(body, Magic::CallRoomsUpdate, channelId);
 }
 
 bool CallService::mayEnter(uint64_t userId, const VoiceRooms::Room& room, quint64 perms) const {
@@ -555,7 +555,7 @@ void CallService::sendKey(uint64_t channelId, const CallRegistry::Key& key, cons
     std::vector<std::pair<uint64_t, QJsonObject>> bodies;
     bodies.reserve(to.size());
     for (uint64_t userId : to) bodies.emplace_back(userId, body);
-    sendToUsers(ctx_, MAGIC_CALL_KEY, bodies);
+    sendToUsers(ctx_, Magic::CallKey, bodies);
 }
 
 void CallService::afterDeparture(const CallRegistry::Departure& left, uint64_t userId) {
@@ -577,7 +577,7 @@ uint64_t CallService::takeOut(uint64_t userId, SocketType onlySocket, const QStr
         qWarning() << "Calls: LiveKit did not confirm taking someone out of a call.";
 
     if (!reason.isEmpty())
-        sendToUser(ctx_, userId, MAGIC_CALL_ENDED, { { "channelId", QString::number(left.channelId) }, { "reason", reason } });
+        sendToUser(ctx_, userId, Magic::CallEnded, { { "channelId", QString::number(left.channelId) }, { "reason", reason } });
 
     afterDeparture(left, userId);
     return left.channelId;

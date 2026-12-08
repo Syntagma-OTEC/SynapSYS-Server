@@ -30,8 +30,8 @@ namespace synapsys::controller {
     class ConsoleController;
     struct ClientRequest;
 
-    inline constexpr quint32 kTestConsoleLine = 0x001C00F5;          ///< Test hook: runs one console line.
-    inline constexpr quint32 kTestConsoleLineResponse = 0x101C00F5;  ///< Its answer.
+    inline constexpr Magic kTestConsoleLine = static_cast<Magic>(0x001C00F5);          ///< Test hook: runs one console line.
+    inline constexpr Magic kTestConsoleLineResponse = static_cast<Magic>(0x101C00F5);  ///< Its answer.
 
     /** @brief The live console, for the Qt message handler; null before it is built and after it is gone, so check it. */
     extern ConsoleController* g_console;
@@ -161,7 +161,7 @@ namespace synapsys::controller {
         /** @brief Any account, active or banned, by username or account id; userId 0, said on the screen, if there is none. */
         model::User resolveUser(const QString& name);
         /** @brief Sends one frame to every signed-in session. */
-        void sendToAll(quint32 magic, const QJsonObject& payload);
+        void sendToAll(Magic magic, const QJsonObject& payload);
 
         /** @brief Warns every client, closes the sockets and stops; @p reason is appended to the notice. */
         void poweroff(const QString& reason = {});

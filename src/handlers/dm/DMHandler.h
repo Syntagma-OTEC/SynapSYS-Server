@@ -53,7 +53,7 @@ namespace synapsys::controller {
         /** @brief Relays an opening DM request to the recipient. */
         void handleDmRequest(ClientRequest& r);
 
-        /** @brief Relays an acceptance to whoever asked; no request left: MAGIC_ERROR NO_REQUEST; accepted already by another device of theirs: no answer. */
+        /** @brief Relays an acceptance to whoever asked; no request left: Magic::Error NO_REQUEST; accepted already by another device of theirs: no answer. */
         void handleDmRequestAccept(ClientRequest& r);
 
         /** @brief Relays a refusal back to whoever asked. */
@@ -80,7 +80,7 @@ namespace synapsys::controller {
          * @p kind: mailbox kind, picks the magic on delivery. @p alwaysHold: held whatever the mailbox switch says, for the sender's own devices.
          */
         void relayOrQueueDmControl(uint64_t toUserId, const QString& toDeviceId, uint64_t fromUserId,
-                                   const QString& fromDeviceId, const QString& kind, quint32 liveMagic,
+                                   const QString& fromDeviceId, const QString& kind, Magic liveMagic,
                                    const QJsonObject& relayPayload, bool alwaysHold = false);
 
         /** @brief A send or an edit (@p edit: carries messageId, goes through the control mailbox): validated, then to each device. */
@@ -102,21 +102,21 @@ namespace synapsys::controller {
 
     public:
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_DM_KEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityUpload>, Remote::Refused },
-            { MAGIC_PREKEY_UPLOAD,          0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyUpload>, Remote::Refused },
-            { MAGIC_DM_IDENTITY_REQUEST,    MAGIC_DM_IDENTITY_RESPONSE,     kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityRequest>, Remote::Taken },
-            { MAGIC_PREKEY_BUNDLE_REQUEST,  MAGIC_PREKEY_BUNDLE_RESPONSE,   kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyBundleRequest>, Remote::Taken },
-            { MAGIC_DM_MAILBOX_PREF_UPDATE, 0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmMailboxPrefUpdate>, Remote::Refused },
-            { MAGIC_DM_REQUEST,             0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequest>, Remote::Taken },
-            { MAGIC_DM_REQUEST_ACCEPT,      0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestAccept>, Remote::Taken },
-            { MAGIC_DM_REQUEST_REJECT,      0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestReject>, Remote::Taken },
-            { MAGIC_BLOCK_SET,              MAGIC_BLOCK_SET_RESPONSE,       kAnyBody,  Access::LoggedIn, on<&DMHandler::handleBlockSet>, Remote::Taken },
-            { MAGIC_DM_SESSION_END,         0,                              kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmSessionEnd>, Remote::Taken },
+            { Magic::DmKeyUpload,          Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityUpload>, Remote::Refused },
+            { Magic::PrekeyUpload,          Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyUpload>, Remote::Refused },
+            { Magic::DmIdentityRequest,    Magic::DmIdentityResponse,     kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmIdentityRequest>, Remote::Taken },
+            { Magic::PrekeyBundleRequest,  Magic::PrekeyBundleResponse,   kAnyBody,  Access::LoggedIn, on<&DMHandler::handlePrekeyBundleRequest>, Remote::Taken },
+            { Magic::DmMailboxPrefUpdate, Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmMailboxPrefUpdate>, Remote::Refused },
+            { Magic::DmRequest,             Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequest>, Remote::Taken },
+            { Magic::DmRequestAccept,      Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestAccept>, Remote::Taken },
+            { Magic::DmRequestReject,      Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmRequestReject>, Remote::Taken },
+            { Magic::BlockSet,              Magic::BlockSetResponse,       kAnyBody,  Access::LoggedIn, on<&DMHandler::handleBlockSet>, Remote::Taken },
+            { Magic::DmSessionEnd,         Magic::None,                   kAnyBody,  Access::LoggedIn, on<&DMHandler::handleDmSessionEnd>, Remote::Taken },
             // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
-            { MAGIC_DM_MESSAGE_SEND,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageSend>, Remote::Taken },
-            { MAGIC_DM_MESSAGE_EDIT,        MAGIC_DM_MESSAGE_SEND_RESPONSE, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageEdit>, Remote::Taken },
+            { Magic::DmMessageSend,        Magic::DmMessageSendResponse, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageSend>, Remote::Taken },
+            { Magic::DmMessageEdit,        Magic::DmMessageSendResponse, 160 * KiB, Access::LoggedIn, on<&DMHandler::handleDmMessageEdit>, Remote::Taken },
             // Two row ids.
-            { MAGIC_DM_MAILBOX_ACK,         0,                              4 * KiB,   Access::LoggedIn, on<&DMHandler::handleDmMailboxAck>, Remote::Refused },
+            { Magic::DmMailboxAck,         Magic::None,                   4 * KiB,   Access::LoggedIn, on<&DMHandler::handleDmMailboxAck>, Remote::Refused },
         };
     };
 

@@ -1,6 +1,6 @@
 /**
  * @file WatchHandler.h
- * @brief Watch together in a streaming channel's call: MAGIC_WATCH_*.
+ * @brief Watch together in a streaming channel's call: Magic::Watch*.
  * @author SashexSRB
  *
  * The server never has the video: it checks the pick is a video the host sees and keeps the position. Each viewer
@@ -32,12 +32,12 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // Watch together: a channel, an item and a position or a word.
-            { MAGIC_WATCH_START,    MAGIC_WATCH_START_RESPONSE,    4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStart> },
-            { MAGIC_WATCH_CONTROL,  MAGIC_WATCH_CONTROL_RESPONSE,  4 * KiB, Access::LoggedIn, on<&WatchHandler::handleControl> },
-            { MAGIC_WATCH_SETTINGS, MAGIC_WATCH_SETTINGS_RESPONSE, 4 * KiB, Access::LoggedIn, on<&WatchHandler::handleSettings> },
-            { MAGIC_WATCH_STATUS,   MAGIC_WATCH_STATUS_RESPONSE,   4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStatus> },
-            { MAGIC_WATCH_STOP,     MAGIC_WATCH_STOP_RESPONSE,     4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStop> },
-            { MAGIC_WATCH_GET,      MAGIC_WATCH_GET_RESPONSE,      4 * KiB, Access::LoggedIn, on<&WatchHandler::handleGet> },
+            { Magic::WatchStart,    Magic::WatchStartResponse,    4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStart> },
+            { Magic::WatchControl,  Magic::WatchControlResponse,  4 * KiB, Access::LoggedIn, on<&WatchHandler::handleControl> },
+            { Magic::WatchSettings, Magic::WatchSettingsResponse, 4 * KiB, Access::LoggedIn, on<&WatchHandler::handleSettings> },
+            { Magic::WatchStatus,   Magic::WatchStatusResponse,   4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStatus> },
+            { Magic::WatchStop,     Magic::WatchStopResponse,     4 * KiB, Access::LoggedIn, on<&WatchHandler::handleStop> },
+            { Magic::WatchGet,      Magic::WatchGetResponse,      4 * KiB, Access::LoggedIn, on<&WatchHandler::handleGet> },
         };
     };
 

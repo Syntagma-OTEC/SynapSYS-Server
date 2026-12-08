@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_POST_ACK, MAGIC_POST_ACKS and MAGIC_POST_REMIND. */
+    /** @brief Magic::PostAck, Magic::PostAcks and Magic::PostRemind. */
     class PostAckHandler : public FramesOf<PostAckHandler> {
     public:
         using FramesOf::FramesOf;
@@ -34,9 +34,9 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // Ids, a version, an index, a flag.
-            { MAGIC_POST_ACK,    MAGIC_POST_ACK_RESPONSE,    4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAck> },
-            { MAGIC_POST_ACKS,   MAGIC_POST_ACKS_RESPONSE,   4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAcks> },
-            { MAGIC_POST_REMIND, MAGIC_POST_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleRemind> },
+            { Magic::PostAck,    Magic::PostAckResponse,    4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAck> },
+            { Magic::PostAcks,   Magic::PostAcksResponse,   4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleAcks> },
+            { Magic::PostRemind, Magic::PostRemindResponse, 4 * KiB, Access::LoggedIn, on<&PostAckHandler::handleRemind> },
         };
     };
 }

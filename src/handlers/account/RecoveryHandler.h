@@ -39,9 +39,9 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
-            { MAGIC_RECOVERY_REQUEST, MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryRequest> },
-            { MAGIC_RECOVERY_VERIFY,  MAGIC_RECOVERY_RESPONSE,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryVerify> },
-            { MAGIC_BACKUP_RECOVERY,  MAGIC_BACKUP_RECOVERY_RESPONSE, 16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleBackupCodeRecovery> },
+            { Magic::RecoveryRequest, Magic::RecoveryResponse,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryRequest> },
+            { Magic::RecoveryVerify,  Magic::RecoveryResponse,        16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleRecoveryVerify> },
+            { Magic::BackupRecovery,  Magic::BackupRecoveryResponse, 16 * KiB, Access::PreLogin, on<&RecoveryHandler::handleBackupCodeRecovery> },
         };
     };
 

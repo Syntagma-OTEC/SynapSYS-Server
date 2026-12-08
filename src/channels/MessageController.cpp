@@ -151,7 +151,7 @@ void MessageController::broadcastIntegrityReadOnly(const QStringList& channelIds
     payload["channels"] = QJsonArray::fromStringList(channelIds);
     payload["message"] = QStringLiteral("Part of this server's stored data was changed outside the server. Until its operator "
                                         "looks at it, that part is read-only.");
-    broadcastPayload(payload, MAGIC_SYSTEM_MESSAGE);
+    broadcastPayload(payload, Magic::SystemMessage);
 }
 
 bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId,
@@ -190,7 +190,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
-    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
+    broadcastToChannel(payload, Magic::ChatMessage, channel);
     if (madeId) *madeId = msgId;
     return true;
 }
@@ -210,14 +210,14 @@ bool MessageController::publishPost(const Message& incoming, uint64_t heldBy, ui
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
-    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
+    broadcastToChannel(payload, Magic::ChatMessage, channel);
     if (madeId) *madeId = msgId;
     return true;
 }
 
 void MessageController::announcePostAck(uint64_t channelId, uint64_t messageId, int count) {
     broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)}, {"messageId", QString::number(messageId)}, {"count", count} },
-                       MAGIC_POST_ACK_UPDATE, channelId);
+                       Magic::PostAckUpdate, channelId);
 }
 
 void MessageController::cancelScheduledGroup(uint64_t groupId) {
@@ -227,7 +227,7 @@ void MessageController::cancelScheduledGroup(uint64_t groupId) {
 
 void MessageController::announceScheduled(uint64_t channelId) {
     const QJsonObject payload{ {"channelId", QString::number(channelId)} };
-    broadcastToSome(payload, MAGIC_POST_SCHEDULED_UPDATE, [this, channelId](const std::vector<uint64_t>& users) {
+    broadcastToSome(payload, Magic::PostScheduledUpdate, [this, channelId](const std::vector<uint64_t>& users) {
         QSet<uint64_t> wanted;
         if (!roles_) return wanted;
         for (uint64_t user : directory_.whoSees(users, channelId)) {
@@ -381,7 +381,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     if (!result.isEmpty()) { error = result; return false; }
 
     // A role members could pick, allowed more here: everyone's list shows it can be picked no more.
-    if (pickDropped) broadcastToChannel(QJsonObject{ {"roles", roles_->rolesJson()} }, MAGIC_ROLE_LIST, 0);
+    if (pickDropped) broadcastToChannel(QJsonObject{ {"roles", roles_->rolesJson()} }, Magic::RoleList, 0);
 
     // A clear of nothing on a synced channel leaves it synced and is not an entry.
     if (clear && before.empty()) return true;
@@ -699,7 +699,7 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
     return true;
 }
 
-bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, quint8 status, const QJsonObject& payload) {
+bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureLayer, Magic magic, quint8 status, const QJsonObject& payload) {
     if (!secureLayer) {
         qWarning() << "No SecureLayer for socket" << clientSocket << "- skipping send";
         return false;
@@ -707,11 +707,11 @@ bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureL
     return secureLayer->sendSecure(clientSocket, magic, status, payload);
 }
 
-void MessageController::broadcastPayload(const QJsonObject& payload, quint32 magic) {
+void MessageController::broadcastPayload(const QJsonObject& payload, Magic magic) {
     broadcastWhere(payload, magic, nullptr);
 }
 
-void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted) {
+void MessageController::broadcastWhere(const QJsonObject& payload, Magic magic, const std::function<bool(uint64_t)>& wanted) {
     // Shared ClientChannel handles, not raw pointers: the send runs after ServerState::mutex is dropped, and a
     // connection ending in between would free its SecureLayer and close its descriptor.
     const auto targets = context.signedInSessions(model::everyone());
@@ -730,7 +730,7 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
     }
 }
 
-void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magic,
+void MessageController::broadcastToSome(const QJsonObject& payload, Magic magic,
                                         const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide) {
     const auto targets = context.signedInSessions(model::everyone());
     std::vector<uint64_t> users;
@@ -746,7 +746,7 @@ void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magi
     }
 }
 
-void MessageController::broadcastToEach(quint32 magic,
+void MessageController::broadcastToEach(Magic magic,
                                         const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide) {
     const auto targets = context.signedInSessions(model::everyone());
     std::vector<uint64_t> users;
@@ -762,7 +762,7 @@ void MessageController::broadcastToEach(quint32 magic,
     }
 }
 
-void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId) {
+void MessageController::broadcastToChannel(const QJsonObject& payload, Magic magic, uint64_t channelId) {
     if (channelId == 0) { broadcastPayload(payload, magic); return; }
 
     // All recipients decided in one step from the sets each sees: users times messages is the server's hot path.
@@ -770,7 +770,7 @@ void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 m
 }
 
 void MessageController::sendChannelStructureTo(SocketType clientSocket, SecureLayer* secureLayer, uint64_t userId) {
-    sendSecure(clientSocket, secureLayer, MAGIC_CHANNEL_STRUCTURE, 0, QJsonObject{ {"channels", directory_.structureFor(userId)} });
+    sendSecure(clientSocket, secureLayer, Magic::ChannelStructure, 0, QJsonObject{ {"channels", directory_.structureFor(userId)} });
 }
 
 bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete, const QString& knownChannel) {
@@ -838,10 +838,10 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
     // A new thread has one follower, its maker, so its list is safe to send. A private one goes to those let in;
     // others who see its starter message learn only that a thread is there.
     if (op == QLatin1String("created")) {
-        broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.id);
+        broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, Magic::ThreadUpdate, thread.id);
         if (thread.isPrivate && thread.starterMessageId != 0) {
             const uint64_t id = thread.id, channel = thread.channelId;
-            broadcastToSome(QJsonObject{ {"op", op}, {"thread", thread.hiddenJson()} }, MAGIC_THREAD_UPDATE,
+            broadcastToSome(QJsonObject{ {"op", op}, {"thread", thread.hiddenJson()} }, Magic::ThreadUpdate,
                             [this, id, channel](const std::vector<uint64_t>& users) {
                                 return directory_.whoSees(users, channel).subtract(directory_.whoSees(users, id));
                             });
@@ -857,11 +857,11 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
 
     // Whoever followed or stopped is told the list as it stands, on every device of theirs.
     if (op == QLatin1String("updated") && actor != 0) {
-        broadcastWhere(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE,
+        broadcastWhere(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, Magic::ThreadUpdate,
                        [actor](uint64_t user) { return user == actor; });
 
         const uint64_t id = thread.id;
-        broadcastToSome(news, MAGIC_THREAD_UPDATE, [this, id, actor](const std::vector<uint64_t>& users) {
+        broadcastToSome(news, Magic::ThreadUpdate, [this, id, actor](const std::vector<uint64_t>& users) {
             QSet<uint64_t> to = directory_.whoSees(users, id);
             to.remove(actor);
             return to;
@@ -870,7 +870,7 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
     }
 
     // Asked of the thread, not its channel: a private one is told to those let in.
-    broadcastToChannel(news, MAGIC_THREAD_UPDATE, thread.id);
+    broadcastToChannel(news, Magic::ThreadUpdate, thread.id);
 }
 
 std::optional<model::Thread> MessageController::setThreadAudience(const model::Thread& before, const QVector<quint64>& roles,
@@ -895,13 +895,13 @@ std::optional<model::Thread> MessageController::setThreadAudience(const model::T
 
     // Whoever is let in now gets it whole, followers and all: it is theirs to show.
     const model::Thread now = *after;
-    broadcastToChannel(QJsonObject{ {"op", "created"}, {"thread", now.toJson()} }, MAGIC_THREAD_UPDATE, now.id);
+    broadcastToChannel(QJsonObject{ {"op", "created"}, {"thread", now.toJson()} }, Magic::ThreadUpdate, now.id);
 
     // Whoever was let in and is not now loses it as if gone; its starter message still shows a thread.
     if (was) {
         const uint64_t id = now.id, channel = now.channelId, category = directory_.categoryOf(now.channelId);
         const QJsonObject gone{ {"op", "removed"}, {"thread", now.hiddenJson()} };
-        broadcastToSome(gone, MAGIC_THREAD_UPDATE, [this, id, channel, category, was](const std::vector<uint64_t>& users) {
+        broadcastToSome(gone, Magic::ThreadUpdate, [this, id, channel, category, was](const std::vector<uint64_t>& users) {
             QSet<uint64_t> to;
             const QSet<uint64_t> seeing = directory_.whoSees(users, channel);
             const QSet<uint64_t> still = directory_.whoSees(users, id);
@@ -1021,7 +1021,7 @@ MessageController::ThreadMoveResult MessageController::moveThreadToForum(const m
 void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId, const model::Thread* gone) {
     const QJsonObject news{ {"op", "deleted"}, {"threadId", QString::number(id)}, {"channelId", QString::number(channelId)} };
     if (!gone || !gone->isPrivate) {
-        broadcastToChannel(news, MAGIC_THREAD_UPDATE, channelId);
+        broadcastToChannel(news, Magic::ThreadUpdate, channelId);
         return;
     }
 
@@ -1030,7 +1030,7 @@ void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId, 
     const services::MessageDatabase::ThreadAudience audience{ gone->createdBy, gone->roles, gone->members };
     const uint64_t category = directory_.categoryOf(channelId);
     const bool stubShown = gone->starterMessageId != 0;
-    broadcastToSome(news, MAGIC_THREAD_UPDATE, [this, channelId, category, audience, stubShown](const std::vector<uint64_t>& users) {
+    broadcastToSome(news, Magic::ThreadUpdate, [this, channelId, category, audience, stubShown](const std::vector<uint64_t>& users) {
         QSet<uint64_t> to;
         for (uint64_t user : directory_.whoSees(users, channelId))
             if (stubShown || directory_.admits(user, audience, channelId, category)) to.insert(user);
@@ -1047,7 +1047,7 @@ void MessageController::postPinNotice(const QString& channelId, uint64_t pinner,
     const uint64_t id = generateSnowflake();
     notice.setId(QString::number(id));
     if (!msgDb.insertMessageWithId(notice, id)) return;
-    broadcastToChannel(QJsonObject{ {"message", notice.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channelId.toULongLong());
+    broadcastToChannel(QJsonObject{ {"message", notice.toJsonObject()} }, Magic::ChatMessage, channelId.toULongLong());
 }
 
 QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete) {
@@ -1092,7 +1092,7 @@ uint64_t MessageController::createCard(Message message, const QJsonObject& spec,
     // As a message is: brings a thread back to the list, then reaches the channel.
     const uint64_t channel = message.channelId().toULongLong();
     noteThreadActivity(channel, message.userId());
-    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channel);
+    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, Magic::ChatMessage, channel);
     return id;
 }
 
@@ -1100,16 +1100,16 @@ void MessageController::broadcastCardUpdate(uint64_t messageId, uint64_t channel
     const QJsonObject state = msgDb.cardStates({ messageId }, 0).value(messageId);
     if (state.isEmpty()) return;
     broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)}, {"messageId", QString::number(messageId)},
-                                    {"card", state} }, MAGIC_CARD_UPDATE, channelId);
+                                    {"card", state} }, Magic::CardUpdate, channelId);
 }
 
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
-    broadcastToChannel(payload, MAGIC_MSG_EDIT_BROADCAST, payload["channelId"].toString().toULongLong());
+    broadcastToChannel(payload, Magic::MsgEditBroadcast, payload["channelId"].toString().toULongLong());
 }
 
 void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
     const uint64_t channel = payload["channelId"].toString().toULongLong();
-    broadcastToChannel(payload, MAGIC_MSG_DELETE_BROADCAST, channel);
+    broadcastToChannel(payload, Magic::MsgDeleteBroadcast, channel);
     // A thread's count goes down with it, as it went up with each message.
     if (channel != 0 && directory_.parentOf(channel) != 0)
         if (const auto thread = msgDb.thread(channel)) broadcastThread(*thread, QStringLiteral("activity"));
@@ -1127,12 +1127,12 @@ void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
     const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     for (const auto& t : targets) {
         if (!directory_.canView(t.userId, channelId) || !t.channel->layer) continue;
-        t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_TYPING_INDICATOR, 0, json);
+        t.channel->layer->sendSecureJson(t.channel->socket(), Magic::TypingIndicator, 0, json);
     }
 }
 
 void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
-    broadcastToChannel(payload, MAGIC_MSG_BULK_DELETE_BROADCAST, payload["channelId"].toString().toULongLong());
+    broadcastToChannel(payload, Magic::MsgBulkDeleteBroadcast, payload["channelId"].toString().toULongLong());
 }
 
 void MessageController::broadcastBulkMove(const QJsonObject& payload) {
@@ -1146,13 +1146,13 @@ void MessageController::broadcastBulkMove(const QJsonObject& payload) {
     QJsonObject onlyTo = payload;
     onlyTo.remove(QStringLiteral("sourceChannelId"));
 
-    broadcastWhere(payload, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+    broadcastWhere(payload, Magic::MsgBulkMoveBroadcast, [this, from, to](uint64_t userId) {
         return directory_.canView(userId, from) && directory_.canView(userId, to);
     });
-    broadcastWhere(onlyFrom, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+    broadcastWhere(onlyFrom, Magic::MsgBulkMoveBroadcast, [this, from, to](uint64_t userId) {
         return directory_.canView(userId, from) && !directory_.canView(userId, to);
     });
-    broadcastWhere(onlyTo, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+    broadcastWhere(onlyTo, Magic::MsgBulkMoveBroadcast, [this, from, to](uint64_t userId) {
         return !directory_.canView(userId, from) && directory_.canView(userId, to);
     });
 }
@@ -1170,8 +1170,8 @@ void MessageController::broadcastRulesUpdate() {
     unnamed["channelId"] = QStringLiteral("0");
 
     const uint64_t channel = state.channel;
-    broadcastWhere(named, MAGIC_RULES_UPDATE, [this, channel](uint64_t userId) { return channel != 0 && directory_.canView(userId, channel); });
-    broadcastWhere(unnamed, MAGIC_RULES_UPDATE, [this, channel](uint64_t userId) { return channel == 0 || !directory_.canView(userId, channel); });
+    broadcastWhere(named, Magic::RulesUpdate, [this, channel](uint64_t userId) { return channel != 0 && directory_.canView(userId, channel); });
+    broadcastWhere(unnamed, Magic::RulesUpdate, [this, channel](uint64_t userId) { return channel == 0 || !directory_.canView(userId, channel); });
 }
 
 void MessageController::sendChannelStructureToUser(uint64_t userId) {
@@ -1260,7 +1260,7 @@ void MessageController::forgetMediaItems(const std::vector<uint64_t>& ids, uint6
     if (mediaAlbums_)
         for (const services::MediaAlbums::Album& a : mediaAlbums_->removeItems(ids))
             broadcastToChannel(QJsonObject{ {"channelId", QString::number(a.channelId)}, {"albumId", QString::number(a.id)} },
-                               MAGIC_MEDIA_ALBUM_UPDATE, a.channelId);
+                               Magic::MediaAlbumUpdate, a.channelId);
 
     for (const model::Thread& t : msgDb.threadsStartedFrom(ids)) {
         if (directory_.parentOf(t.channelId) != 0 || directory_.channelType(t.channelId) != model::ChannelType::Media) continue;
@@ -1300,7 +1300,7 @@ MessageController::ForumPostResult MessageController::createForumPost(Message me
     broadcastThread(made, QStringLiteral("created"));
     message.setThreadId(QString::number(made.id));
     message.setCard(msgDb.forumStates({ msgId }).value(msgId));
-    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channel);
+    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, Magic::ChatMessage, channel);
     return ForumPostResult::Done;
 }
 
@@ -1318,7 +1318,7 @@ bool MessageController::setForumTags(uint64_t postId, const QStringList& tags) {
 
 void MessageController::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by) {
     msgDb.saveForumSettings(channelId, content, tagIds, qa, by);
-    broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)} }, MAGIC_FORUM_SETTINGS_UPDATE, channelId);
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)} }, Magic::ForumSettingsUpdate, channelId);
 }
 
 bool MessageController::forumQa(uint64_t channelId) {
@@ -1339,7 +1339,7 @@ std::optional<int> MessageController::setForumVote(const services::MessageDataba
 
     // Only the count: who gave them is nobody's business.
     broadcastToChannel(QJsonObject{ {"channelId", QString::number(post.channelId)}, {"postId", QString::number(post.id)},
-                                    {"replyId", QString::number(replyId)}, {"votes", *votes} }, MAGIC_FORUM_VOTES, post.channelId);
+                                    {"replyId", QString::number(replyId)}, {"votes", *votes} }, Magic::ForumVotes, post.channelId);
     return votes;
 }
 
@@ -1436,7 +1436,7 @@ void MessageController::broadcastForumUpdate(uint64_t postId) {
 
 void MessageController::broadcastForumState(const services::MessageDatabase::ForumPostRecord& post) {
     broadcastToChannel(QJsonObject{ {"channelId", QString::number(post.channelId)}, {"postId", QString::number(post.id)},
-                                    {"card", post.state.toJson()} }, MAGIC_FORUM_UPDATE, post.channelId);
+                                    {"card", post.state.toJson()} }, Magic::ForumUpdate, post.channelId);
 }
 
 // --- Docs ---
@@ -1920,20 +1920,20 @@ void MessageController::broadcastDocs(uint64_t channelId, const QString& change,
                                                     : payload["pageId"].toString().toULongLong();
     const bool listed = payload.contains("places") || payload.contains("pageIds");
     if (pageId == 0 && !listed) {
-        broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
+        broadcastToChannel(payload, Magic::DocsUpdate, channelId);
         return;
     }
 
     const bool narrowed = !given.empty() ? std::any_of(given.begin(), given.end(), [](const model::docs::PageInfo& p) { return !p.access.isEmpty(); })
                                          : docsNarrowed(channelId);
     if (!narrowed) {
-        broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
+        broadcastToChannel(payload, Magic::DocsUpdate, channelId);
         return;
     }
 
     const std::vector<model::docs::PageInfo> pages = !given.empty() ? given : msgDb.docPages(channelId, false);
 
-    broadcastToEach(MAGIC_DOCS_UPDATE, [this, channelId, pageId, listed, &payload, &pages](const std::vector<uint64_t>& users) {
+    broadcastToEach(Magic::DocsUpdate, [this, channelId, pageId, listed, &payload, &pages](const std::vector<uint64_t>& users) {
         // What a member may read depends only on held roles and three permissions: worked out once per such set.
         QHash<QByteArray, QByteArray> answers;
         QHash<uint64_t, QByteArray> out;
@@ -2357,7 +2357,7 @@ void MessageController::detachEventThread(uint64_t threadId) {
 void MessageController::broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload) {
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
-    broadcastToChannel(payload, MAGIC_EVENT_UPDATE, channelId);
+    broadcastToChannel(payload, Magic::EventUpdate, channelId);
 }
 
 void MessageController::broadcastEvent(const model::events::EventInfo& info) {
@@ -2374,10 +2374,10 @@ void MessageController::broadcastEvent(const model::events::EventInfo& info) {
     event.remove(QStringLiteral("placeRoomId"));
     const QJsonObject unnamed{ {"channelId", QString::number(channel)}, {"change", QStringLiteral("event")}, {"event", event} };
 
-    broadcastToSome(named, MAGIC_EVENT_UPDATE, [this, channel, place](const std::vector<uint64_t>& users) {
+    broadcastToSome(named, Magic::EventUpdate, [this, channel, place](const std::vector<uint64_t>& users) {
         return directory_.whoSees(users, channel).intersect(directory_.whoSees(users, place));
     });
-    broadcastToSome(unnamed, MAGIC_EVENT_UPDATE, [this, channel, place](const std::vector<uint64_t>& users) {
+    broadcastToSome(unnamed, Magic::EventUpdate, [this, channel, place](const std::vector<uint64_t>& users) {
         return directory_.whoSees(users, channel).subtract(directory_.whoSees(users, place));
     });
 }
@@ -2413,12 +2413,12 @@ uint64_t MessageController::startPoll(model::scheduling::PollInfo poll,
 void MessageController::broadcastScheduling(uint64_t channelId, const QString& change, QJsonObject payload) {
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
-    broadcastToChannel(payload, MAGIC_SCHED_UPDATE, channelId);
+    broadcastToChannel(payload, Magic::SchedUpdate, channelId);
 }
 
 void MessageController::remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered) {
     QHash<uint64_t, bool> decided;
-    broadcastWhere(payload, MAGIC_SCHED_REMINDED, [this, channelId, &answered, &decided](uint64_t userId) {
+    broadcastWhere(payload, Magic::SchedReminded, [this, channelId, &answered, &decided](uint64_t userId) {
         auto it = decided.constFind(userId);
         if (it != decided.constEnd()) return *it;
         const bool wanted = !answered.contains(userId) && directory_.canSendIn(userId, channelId);
@@ -2430,7 +2430,7 @@ void MessageController::remindAboutPoll(uint64_t channelId, const QJsonObject& p
 void MessageController::broadcastList(uint64_t channelId, const QString& change, QJsonObject payload) {
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
-    broadcastToChannel(payload, MAGIC_LIST_UPDATE, channelId);
+    broadcastToChannel(payload, Magic::ListUpdate, channelId);
 }
 
 void MessageController::broadcastListItem(uint64_t itemId) {

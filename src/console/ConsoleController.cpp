@@ -724,7 +724,7 @@ void ConsoleController::poweroff(const QString& reason) {
     msg["message"] = reason.isEmpty() ? QStringLiteral("Server is shutting down.")
                                       : QStringLiteral("Server is shutting down: ") + reason;
     for (auto& channel : clientsSnapshot) {
-        channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, msg);
+        channel->layer->sendSecure(channel->socket(), Magic::SystemMessage, 0, msg);
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -792,7 +792,7 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
 
     QJsonObject payload;
     payload["message"] = msg;
-    sendToAll(MAGIC_SERVER_BROADCAST, payload);
+    sendToAll(Magic::ServerBroadcast, payload);
 
     log("[INFO] Broadcast sent");
     logSensitive("[INFO] Broadcast: " + msg.toStdString());
@@ -861,7 +861,7 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
             if (!reason.isEmpty()) text += " " + reason;
             QJsonObject payload;
             payload["message"] = text;
-            sendToAll(MAGIC_SERVER_BROADCAST, payload);
+            sendToAll(Magic::ServerBroadcast, payload);
             log("[INFO] Shutdown in " + std::to_string(left) + "s");
         };
 
@@ -877,7 +877,7 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
                 if (!stopping) {
                     QJsonObject payload;
                     payload["message"] = QStringLiteral("The planned shutdown was cancelled.");
-                    sendToAll(MAGIC_SERVER_BROADCAST, payload);
+                    sendToAll(Magic::ServerBroadcast, payload);
                     log("[INFO] Shutdown cancelled");
                 }
                 return;
@@ -892,7 +892,7 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
     });
 }
 
-void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
+void ConsoleController::sendToAll(Magic magic, const QJsonObject& payload) {
     // For the people signed in, not connections that only completed the handshake.
     for (const auto& t : context.signedInSessions(model::everyone()))
         t.channel->layer->sendSecure(t.channel->socket(), magic, 0, payload);
@@ -1086,7 +1086,7 @@ void ConsoleController::messageUser(const QStringList& args) {
     QJsonObject payload;
     payload["message"] = "[SERVER]: " + text;
     for (const auto& t : targets)
-        t.channel->layer->sendSecure(t.channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, payload);
+        t.channel->layer->sendSecure(t.channel->socket(), Magic::SystemMessage, 0, payload);
 
     log("[INFO] Sent a notice to a user");
     logSensitive("[INFO] Sent to " + target.toStdString() + ": " + text.toStdString());

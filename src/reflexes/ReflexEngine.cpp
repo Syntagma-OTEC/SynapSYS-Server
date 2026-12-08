@@ -1044,7 +1044,7 @@ namespace synapsys::controller {
         if (untilMs > 0) details["until"] = QString::number(untilMs);
         recordAudit(ctx_, saver, AuditAction::ReflexPaused, AuditTarget::None, 0, details);
 
-        sendToManagers(MAGIC_REFLEX_NOTICE, QJsonObject{ {"id", QString::number(id)}, {"name", name}, {"reason", reason},
+        sendToManagers(Magic::ReflexNotice, QJsonObject{ {"id", QString::number(id)}, {"name", name}, {"reason", reason},
                                                          {"args", args} }, channel);
         broadcastChanged();
 
@@ -1862,7 +1862,7 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::broadcastNow() {
-        sendToManagers(MAGIC_REFLEX_CHANGED, QJsonObject{ {"reflexes", summaries()}, {"pausedAll", pausedAll_.load()},
+        sendToManagers(Magic::ReflexChanged, QJsonObject{ {"reflexes", summaries()}, {"pausedAll", pausedAll_.load()},
                                                           {"limit", rx::kMaxReflexes} });
 
         // What anyone may use may have changed too: each is told their own, and asks for commands afresh.
@@ -1907,11 +1907,11 @@ namespace synapsys::controller {
                 const QJsonObject body{ {"messages", messages}, {"members", members}, {"status", QStringLiteral("success")} };
                 answer = answers.insert(key, QJsonDocument(body).toJson(QJsonDocument::Compact));
             }
-            if (channel->layer) channel->layer->sendSecureJson(channel->socket(), MAGIC_REFLEX_ACTIONS_RESPONSE, 0, *answer);
+            if (channel->layer) channel->layer->sendSecureJson(channel->socket(), Magic::ReflexActionsResponse, 0, *answer);
         }
     }
 
-    void ReflexEngine::sendToManagers(quint32 magic, const QJsonObject& body, uint64_t channelId) {
+    void ReflexEngine::sendToManagers(Magic magic, const QJsonObject& body, uint64_t channelId) {
         const auto targets = ctx_.state.signedInSessions(model::everyone());
 
         // Written out once; for a channel some may not see, once more without it.

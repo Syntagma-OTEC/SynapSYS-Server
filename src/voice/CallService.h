@@ -134,7 +134,7 @@ namespace synapsys::controller {
 
         /**
          * @brief Takes @p userId out of their call, here and at LiveKit.
-         * @p onlySocket: only if they joined from this connection; -1 for any. @p reason: sent in MAGIC_CALL_ENDED,
+         * @p onlySocket: only if they joined from this connection; -1 for any. @p reason: sent in Magic::CallEnded,
          * empty when they asked to leave. @return The channel they were in, or 0.
          */
         uint64_t takeOut(uint64_t userId, SocketType onlySocket, const QString& reason);

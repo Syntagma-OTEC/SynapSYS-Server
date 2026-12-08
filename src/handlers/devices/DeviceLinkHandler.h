@@ -19,7 +19,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_LINK_WAIT, _JOIN, _MSG and _END. */
+    /** @brief Magic::LinkWait, _JOIN, _MSG and _END. */
     class DeviceLinkHandler : public FramesOf<DeviceLinkHandler> {
     public:
         using FramesOf::FramesOf;
@@ -27,7 +27,7 @@ namespace synapsys::controller {
         /** @brief Opens the account's pending link {sid, platform} from a device its list does not hold; ends an older one. */
         void handleWait(ClientRequest& r);
 
-        /** @brief Pairs a linked device with its account's pending link, five tries an hour; both are sent MAGIC_LINK_PAIRED. */
+        /** @brief Pairs a linked device with its account's pending link, five tries an hour; both are sent Magic::LinkPaired. */
         void handleJoin(ClientRequest& r);
 
         /** @brief Relays one {payload} or {ack} to the paired device: eight unacknowledged each way, 192 KiB each, 4 GiB in all. */
@@ -38,11 +38,11 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A device id; an account id; nothing; a reason; a link's id and platform.
-            { MAGIC_LINK_WAIT, MAGIC_LINK_WAIT_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleWait> },
-            { MAGIC_LINK_JOIN, MAGIC_LINK_JOIN_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleJoin> },
-            { MAGIC_LINK_END,  0,                        4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleEnd> },
+            { Magic::LinkWait, Magic::LinkWaitResponse, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleWait> },
+            { Magic::LinkJoin, Magic::LinkJoinResponse, 4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleJoin> },
+            { Magic::LinkEnd,  Magic::None,             4 * KiB,   Access::LoggedIn, on<&DeviceLinkHandler::handleEnd> },
             // One payload of a device link: 192 KiB, in base64.
-            { MAGIC_LINK_MSG,  0,                        260 * KiB, Access::LoggedIn, on<&DeviceLinkHandler::handleMessage> },
+            { Magic::LinkMsg,  Magic::None,             260 * KiB, Access::LoggedIn, on<&DeviceLinkHandler::handleMessage> },
         };
     };
 

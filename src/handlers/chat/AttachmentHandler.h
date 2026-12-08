@@ -133,11 +133,11 @@ namespace synapsys::controller {
 
     public:
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_ATTACH_BEGIN,   MAGIC_ATTACH_BEGIN_RESPONSE, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleBegin> },
-            { MAGIC_ATTACH_FETCH,   MAGIC_ATTACH_FETCH_RESPONSE, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleFetch> },
-            { MAGIC_ATTACH_RELEASE, 0,                           kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleRelease> },
+            { Magic::AttachBegin,   Magic::AttachBeginResponse, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleBegin> },
+            { Magic::AttachFetch,   Magic::AttachFetchResponse, kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleFetch> },
+            { Magic::AttachRelease, Magic::None,                kAnyBody,  Access::LoggedIn, on<&AttachmentHandler::handleRelease> },
             // One kAttachmentChunkBytes chunk, in base64, and its id and index.
-            { MAGIC_ATTACH_CHUNK,   MAGIC_ATTACH_CHUNK_RESPONSE, 512 * KiB, Access::LoggedIn, on<&AttachmentHandler::handleChunk> },
+            { Magic::AttachChunk,   Magic::AttachChunkResponse, 512 * KiB, Access::LoggedIn, on<&AttachmentHandler::handleChunk> },
         };
     };
 

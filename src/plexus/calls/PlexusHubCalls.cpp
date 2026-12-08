@@ -860,7 +860,7 @@ void PlexusHubCalls::sendKeys(const CallKey& key, const QSet<QString>& only) {
             byLink[p.linkId].append(QJsonObject{ {"userId", QString::number(p.state.userId)}, {"callId", p.callId}, {"sealedKey", b64(s)},
                                                  {"keySig", sig} });
         } else if (host_.toDevice) {
-            host_.toDevice(p.state.userId, p.deviceId, MAGIC_HUB_CALL_KEY, 0,
+            host_.toDevice(p.state.userId, p.deviceId, Magic::HubCallKey, 0,
                            { {"hostFp", QString()}, {"hub", key.first}, {"channel", key.second}, {"callId", p.callId}, {"sealedKey", b64(s)},
                              {"keyIndex", keyIndex}, {"keySig", sig} });
         }
@@ -883,7 +883,7 @@ void PlexusHubCalls::sendUpdate(const CallKey& key) {
         QSet<uint64_t> joined;
         for (const uint64_t u : store.memberIdsOf(hub, hubs_.ownFp())) joined.insert(u);
         if (!joined.isEmpty())
-            host_.toAccounts(joined, MAGIC_HUB_CALL_UPDATE, { {"hostFp", QString()}, {"hub", hub}, {"channel", key.second}, {"members", members} });
+            host_.toAccounts(joined, Magic::HubCallUpdate, { {"hostFp", QString()}, {"hub", hub}, {"channel", key.second}, {"members", members} });
     }
     const QJsonObject live{ {"hub", hub}, {"op", "callUpdate"}, {"channel", key.second}, {"members", members} };
     for (const plexushub::ServerRow& r : store.servers(hub)) {
@@ -901,7 +901,7 @@ void PlexusHubCalls::sendEnded(const QString& hub, const QString& channel, const
         return;
     }
     if (host_.toDevice)
-        host_.toDevice(person.state.userId, person.deviceId, MAGIC_HUB_CALL_ENDED, 0,
+        host_.toDevice(person.state.userId, person.deviceId, Magic::HubCallEnded, 0,
                        { {"hostFp", QString()}, {"hub", hub}, {"channel", channel}, {"callId", person.callId}, {"reason", reason} });
 }
 
@@ -1237,7 +1237,7 @@ void PlexusHubCalls::onUpdate(const PlexusHubs::Route& route, const QJsonObject&
         if (m.state == QLatin1String("joined")) joined.insert(m.userId);
     if (joined.isEmpty()) return;
     const QJsonArray shown = visible(*members, [this](const QString& fp, uint64_t userId) { return hubs_.hidden(fp, userId); });
-    host_.toAccounts(joined, MAGIC_HUB_CALL_UPDATE, { {"hostFp", route.fp}, {"hub", hub}, {"channel", channel}, {"members", shown} });
+    host_.toAccounts(joined, Magic::HubCallUpdate, { {"hostFp", route.fp}, {"hub", hub}, {"channel", channel}, {"members", shown} });
 }
 
 void PlexusHubCalls::onKey(const PlexusHubs::Route& route, const QJsonObject& frame) {
@@ -1273,7 +1273,7 @@ void PlexusHubCalls::onKey(const PlexusHubs::Route& route, const QJsonObject& fr
     }
     if (!host_.toDevice) return;
     for (const Delivery& d : deliver)
-        host_.toDevice(d.home.member, d.home.deviceId, MAGIC_HUB_CALL_KEY, 0,
+        host_.toDevice(d.home.member, d.home.deviceId, Magic::HubCallKey, 0,
                        { {"hostFp", route.fp}, {"hub", hub}, {"channel", channel}, {"callId", d.home.callId}, {"sealedKey", d.sealed},
                          {"keyIndex", *keyIndex}, {"keySig", d.sig} });
 }
@@ -1307,7 +1307,7 @@ void PlexusHubCalls::endHomes(const std::vector<Home>& homes, const QString& rea
     for (const Home& h : homes) {
         calls_.closeHubHome(h.linkId, h.callId);
         if (host_.toDevice && (quietDevice.isEmpty() || h.deviceId != quietDevice))
-            host_.toDevice(h.member, h.deviceId, MAGIC_HUB_CALL_ENDED, 0,
+            host_.toDevice(h.member, h.deviceId, Magic::HubCallEnded, 0,
                            { {"hostFp", h.hostFp}, {"hub", h.hub}, {"channel", h.channel}, {"callId", h.callId}, {"reason", reason} });
     }
 }

@@ -175,7 +175,7 @@ bool DeviceHandler::handlePublish(ClientRequest& r) {
 
     // A device the list does not hold publishes only with a backup code's admit token; else refused as by the gate.
     if (client.deviceState == DeviceState::Unlinked && !codes::admitPresent(r.body)) {
-        r.fail(ErrorCode::DeviceNotLinked, {{"refused", QString::number(MAGIC_DEVICE_LIST_PUBLISH, 16)}});
+        r.fail(ErrorCode::DeviceNotLinked, {{"refused", QString::number(static_cast<quint32>(Magic::DeviceListPublish), 16)}});
         return false;
     }
 
@@ -326,7 +326,7 @@ void announceDeviceList(ServerContext& ctx, uint64_t userId, quint32 version) {
     for (const uint64_t peer : ctx.userDatabase.acceptedDmPeers(userId))
         if (ctx.services.blocks.between(userId, peer) == services::BlockList::Between::None) told.insert(peer);
 
-    deliverToAccounts(ctx, told, MAGIC_DEVICE_LIST_CHANGED,
+    deliverToAccounts(ctx, told, Magic::DeviceListChanged,
                       { {"userId", QString::number(userId)}, {"version", static_cast<qint64>(version)} });
 
     // And those it talks with on linked servers, through theirs.

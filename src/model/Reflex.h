@@ -1584,7 +1584,7 @@ namespace synapsys::model::reflex {
                     if (!onlyKeys(s, { "kind", "column" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (!isListTrigger(d.trigger) || d.channels.size() != 1) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
                     step.column = s["column"].toString();
-                    if (!lists::isId(step.column)) return r.refuse("INVALID_COLUMN", at + QStringLiteral(".column"));
+                    if (!model::ids::isShortId(step.column)) return r.refuse("INVALID_COLUMN", at + QStringLiteral(".column"));
                     return true;
 
                 default:
@@ -1949,7 +1949,7 @@ namespace synapsys::model::reflex {
                 d.channels = *channels;
                 if (moved && t.contains("column")) {
                     d.triggerColumn = t["column"].toString();
-                    if (!lists::isId(d.triggerColumn) || d.channels.size() != 1) {
+                    if (!model::ids::isShortId(d.triggerColumn) || d.channels.size() != 1) {
                         r.refuse("INVALID_COLUMN", QStringLiteral("trigger.column"));
                         return fail();
                     }

@@ -119,7 +119,7 @@ namespace synapsys::controller {
 
         /** @brief Wrapper function for SecureLayer::sendSecure. */
         bool sendSecure(SocketType clientSocket, SecureLayer* secureLayer,
-                        quint32 magic, quint8 status = 0,
+                        Magic magic, quint8 status = 0,
                         const QJsonObject& payload = QJsonObject());
 
         /**
@@ -132,21 +132,21 @@ namespace synapsys::controller {
 
         /** @brief Tells everyone logged in the server's limits, after one changed. */
         void broadcastLimits(const QJsonObject& limits) {
-            broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
+            broadcastPayload(QJsonObject{ {"limits", limits} }, Magic::SettingsChanged);
         }
 
         /** @brief Tells everyone logged in the server's profile once saved: {name, motd, icon (base64 still), animated (hash hex)}. */
         void broadcastServerProfile(const QJsonObject& profile) {
-            broadcastPayload(profile, MAGIC_SERVER_PROFILE_CHANGED);
+            broadcastPayload(profile, Magic::ServerProfileChanged);
         }
 
         /** @brief Tells everyone logged in what the server's emoji and stickers are now. */
         void broadcastExpressions(const QJsonArray& expressions) {
-            broadcastPayload(QJsonObject{ {"expressions", expressions} }, MAGIC_EXPRESSIONS_CHANGED);
+            broadcastPayload(QJsonObject{ {"expressions", expressions} }, Magic::ExpressionsChanged);
         }
 
         /** @brief Sends a payload to every logged-in client that may view a channel; @p channelId 0 sends to everyone. */
-        void broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId);
+        void broadcastToChannel(const QJsonObject& payload, Magic magic, uint64_t channelId);
 
         /** @brief Pins or unpins a message; see MessageDatabase::setPinned(). @p channelId is set to the channel it is in. */
         services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
@@ -429,7 +429,7 @@ namespace synapsys::controller {
         /** @brief Thread @p threadId is going: the event it was the discussion of keeps on without it, and its next Discuss starts anew. */
         void detachEventThread(uint64_t threadId);
 
-        /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
+        /** @brief Tells those who see a calendar what changed in it (Magic::EventUpdate). */
         void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
 
         /** @brief Tells a calendar's readers of an event made or changed; its channel only to those who see that channel too, to the rest not even an id. */
@@ -445,10 +445,10 @@ namespace synapsys::controller {
         uint64_t startPoll(model::scheduling::PollInfo poll, const std::function<bool(const model::scheduling::PollInfo&)>& mayReplace,
                            std::optional<model::scheduling::PollInfo>* replaced);
 
-        /** @brief Tells those who see a scheduling channel what changed in it (MAGIC_SCHED_UPDATE). */
+        /** @brief Tells those who see a scheduling channel what changed in it (Magic::SchedUpdate). */
         void broadcastScheduling(uint64_t channelId, const QString& change, QJsonObject payload);
 
-        /** @brief Tells those who may answer in a scheduling channel and are not in @p answered that its poll waits for them (MAGIC_SCHED_REMINDED). */
+        /** @brief Tells those who may answer in a scheduling channel and are not in @p answered that its poll waits for them (Magic::SchedReminded). */
         void remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered);
 
         // --- Cards: polls and forms ---
@@ -500,7 +500,7 @@ namespace synapsys::controller {
 
         /**
          * @brief Relays a typing indicator to the sessions showing the channel.
-         * Only those whose last MAGIC_VIEWING named it and that may see it: nobody shows typing anywhere else.
+         * Only those whose last Magic::Viewing named it and that may see it: nobody shows typing anywhere else.
          */
         void broadcastTypingStatus(const QJsonObject& payload);
 
@@ -609,14 +609,14 @@ namespace synapsys::controller {
         std::mutex docCommentsMutex_;
 
         /** @brief Sends a payload to the logged-in clients @p wanted picks by user id; null sends to everyone. */
-        void broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted);
+        void broadcastWhere(const QJsonObject& payload, Magic magic, const std::function<bool(uint64_t)>& wanted);
 
         /** @brief As broadcastWhere(), @p decide picking the recipients in one step from every recipient's account. */
-        void broadcastToSome(const QJsonObject& payload, quint32 magic,
+        void broadcastToSome(const QJsonObject& payload, Magic magic,
                              const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide);
 
         /** @brief As broadcastToSome(), each recipient with a body of its own: @p decide gives the JSON to seal for each. */
-        void broadcastToEach(quint32 magic, const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide);
+        void broadcastToEach(Magic magic, const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide);
 
         /** @brief Where channels made or moved earlier in a batch are, before the cache knows: channel to category. */
         using BatchPlaces = QHash<uint64_t, uint64_t>;
@@ -663,7 +663,7 @@ namespace synapsys::controller {
          * Logged in, not merely connected: a connection registers at the handshake, and a peer that never
          * authenticates must not receive channel traffic or keys.
          */
-        void broadcastPayload(const QJsonObject& payload, quint32 magic);
+        void broadcastPayload(const QJsonObject& payload, Magic magic);
 
         /** @brief Handles creation of a category; @p done gets an audit entry once it has taken effect. */
         bool applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);

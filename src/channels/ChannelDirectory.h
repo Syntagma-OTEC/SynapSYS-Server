@@ -95,7 +95,7 @@ namespace synapsys::controller {
         /** @return Whether @p userId sees @p channelId and may write in it: View Channel and Send Messages there. */
         bool canSendIn(uint64_t userId, uint64_t channelId);
 
-        /** @brief Who sees a channel, as MAGIC_CHANNEL_VIEWERS_RESPONSE tells it: {all: true}, {viewers: [...]} or {hidden: [...]}; kept until anything changes. */
+        /** @brief Who sees a channel, as Magic::ChannelViewersResponse tells it: {all: true}, {viewers: [...]} or {hidden: [...]}; kept until anything changes. */
         QJsonObject channelViewers(uint64_t channelId, uint64_t membersAt, const std::function<std::vector<uint64_t>()>& members);
         /** @brief The answer to who sees a private thread: those of @p memberIds let in. */
         QJsonObject privateThreadViewers(uint64_t threadId, const std::vector<uint64_t>& memberIds);

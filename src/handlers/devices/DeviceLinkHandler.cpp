@@ -33,7 +33,7 @@ namespace {
     /** @brief One frame for one connection, sent once the relay's lock is let go. */
     struct Outgoing {
         std::shared_ptr<model::ClientChannel> channel;
-        quint32 magic = 0;
+        Magic magic{};
         QJsonObject payload;
     };
 
@@ -111,9 +111,9 @@ namespace {
             link.expiresAtMs = QDateTime::currentMSecsSinceEpoch() + kPairedMs;
             bySocket_[old.socket] = userId;
 
-            out.push_back({ link.fresh.channel.lock(), MAGIC_LINK_PAIRED,
+            out.push_back({ link.fresh.channel.lock(), Magic::LinkPaired,
                             { {"role", "new"}, {"sid", link.sid}, {"platform", link.platform}, {"peerDeviceId", old.deviceId} } });
-            out.push_back({ old.channel.lock(), MAGIC_LINK_PAIRED,
+            out.push_back({ old.channel.lock(), Magic::LinkPaired,
                             { {"role", "old"}, {"sid", link.sid}, {"platform", link.platform}, {"peerDeviceId", link.fresh.deviceId} } });
             return QString();
         }
@@ -144,7 +144,7 @@ namespace {
                     return out;
                 }
                 link.inFlight[1 - mine] -= ack;
-                out.push_back({ peer.channel.lock(), MAGIC_LINK_MSG, { {"ack", ack} } });
+                out.push_back({ peer.channel.lock(), Magic::LinkMsg, { {"ack", ack} } });
             }
 
             if (!payload.isEmpty()) {
@@ -160,7 +160,7 @@ namespace {
 
                 link.bytes += static_cast<quint64>(decoded);
                 ++link.inFlight[mine];
-                out.push_back({ peer.channel.lock(), MAGIC_LINK_MSG, { {"payload", payload} } });
+                out.push_back({ peer.channel.lock(), Magic::LinkMsg, { {"payload", payload} } });
             }
             return out;
         }
@@ -181,7 +181,7 @@ namespace {
             // Only the other side: the one ending knows, or is gone.
             Link& link = it->second;
             const Side* other = link.fresh.socket == socket ? (link.paired ? &link.old : nullptr) : &link.fresh;
-            if (other) out.push_back({ other->channel.lock(), MAGIC_LINK_END, { {"reason", reason} } });
+            if (other) out.push_back({ other->channel.lock(), Magic::LinkEnd, { {"reason", reason} } });
             forgetLocked(it);
             return out;
         }
@@ -205,8 +205,8 @@ namespace {
         void endLocked(Links::iterator it, const QString& reason, std::vector<Outgoing>& out, bool tellFresh) {
             Link& link = it->second;
             const QJsonObject told{ {"reason", reason} };
-            if (tellFresh) out.push_back({ link.fresh.channel.lock(), MAGIC_LINK_END, told });
-            if (link.paired) out.push_back({ link.old.channel.lock(), MAGIC_LINK_END, told });
+            if (tellFresh) out.push_back({ link.fresh.channel.lock(), Magic::LinkEnd, told });
+            if (link.paired) out.push_back({ link.old.channel.lock(), Magic::LinkEnd, told });
             forgetLocked(it);
         }
 
@@ -304,7 +304,7 @@ void DeviceLinkHandler::handleMessage(ClientRequest& r) {
         const auto n = devices::unsignedIn(r.body.value("ack"), kWindow);
         if (!n || *n == 0) {
             Relay::send(Relay::instance().endBySocket(r.socket, text(ErrorCode::InvalidFormat)));
-            r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
+            r.layer->sendSecure(r.socket, Magic::LinkEnd, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
             return;
         }
         ack = static_cast<int>(*n);
@@ -314,7 +314,7 @@ void DeviceLinkHandler::handleMessage(ClientRequest& r) {
     if (!payload.isEmpty()) {
         if (!devices::isBase64UpTo(payload, static_cast<int>(kMaxPayloadBytes))) {
             Relay::send(Relay::instance().endBySocket(r.socket, text(ErrorCode::InvalidFormat)));
-            r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
+            r.layer->sendSecure(r.socket, Magic::LinkEnd, 0, {{"reason", text(ErrorCode::InvalidFormat)}});
             return;
         }
         decoded = (payload.size() / 4) * 3 - (payload.endsWith(QLatin1String("==")) ? 2 : payload.endsWith(QLatin1Char('=')) ? 1 : 0);
@@ -322,7 +322,7 @@ void DeviceLinkHandler::handleMessage(ClientRequest& r) {
         // The transfer's budget, as a file's chunks have theirs: a refused payload is sent again later.
         const QString key = QStringLiteral("link:") + QString::number(r.userId);
         if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
-            r.layer->sendSecure(r.socket, MAGIC_LINK_MSG, 1,
+            r.layer->sendSecure(r.socket, Magic::LinkMsg, 1,
                 {{"error", text(ErrorCode::RateLimited)},
                  {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
@@ -335,7 +335,7 @@ void DeviceLinkHandler::handleMessage(ClientRequest& r) {
 
     bool notPaired = false;
     const std::vector<Outgoing> out = Relay::instance().relay(r.socket, ack, payload, decoded, &notPaired);
-    if (notPaired) r.layer->sendSecure(r.socket, MAGIC_LINK_END, 0, {{"reason", text(ErrorCode::NotPaired)}});
+    if (notPaired) r.layer->sendSecure(r.socket, Magic::LinkEnd, 0, {{"reason", text(ErrorCode::NotPaired)}});
     Relay::send(out);
 }
 

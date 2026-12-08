@@ -64,10 +64,10 @@ namespace synapsys::controller {
 
     public:
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_LOGIN_SALT,         MAGIC_LOGIN_SALT_RESPONSE,         16 * KiB, Access::PreLogin            , on<&AuthHandler::handleLoginSalt> },
+            { Magic::LoginSalt,         Magic::LoginSaltResponse,         16 * KiB, Access::PreLogin            , on<&AuthHandler::handleLoginSalt> },
             // Two credentials and a flag.
-            { MAGIC_APOPTOSIS_SET,      MAGIC_APOPTOSIS_SET_RESPONSE,      4 * KiB,  Access::LoggedIn            , on<&AuthHandler::handleApoptosisSet> },
-            { MAGIC_APOPTOSIS_REMOVE,   MAGIC_APOPTOSIS_REMOVE_RESPONSE,   4 * KiB,  Access::LoggedIn            , on<&AuthHandler::handleApoptosisRemove> },
+            { Magic::ApoptosisSet,      Magic::ApoptosisSetResponse,      4 * KiB,  Access::LoggedIn            , on<&AuthHandler::handleApoptosisSet> },
+            { Magic::ApoptosisRemove,   Magic::ApoptosisRemoveResponse,   4 * KiB,  Access::LoggedIn            , on<&AuthHandler::handleApoptosisRemove> },
         };
     };
 

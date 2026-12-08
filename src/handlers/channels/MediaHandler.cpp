@@ -206,7 +206,7 @@ void MediaHandler::handleAlbumEdit(ClientRequest& r) {
         // Everyone looking asks again.
         QJsonObject change{ {"channelId", QString::number(channel)}, {"albumId", QString::number(albumId)} };
         if (gone) change["gone"] = true;
-        ctx.messageController.broadcastToChannel(change, MAGIC_MEDIA_ALBUM_UPDATE, channel);
+        ctx.messageController.broadcastToChannel(change, Magic::MediaAlbumUpdate, channel);
     };
 
     // A new one: in a media channel one may add items to, of its own sounds only.

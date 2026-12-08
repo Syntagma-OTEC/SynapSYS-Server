@@ -54,7 +54,7 @@ namespace {
     }
 
     /** @brief Everyone online who may see Server Settings › Plexus, and every connection signed in. */
-    void sendToSignedIn(ServerContext& ctx, quint32 magic, bool adminsOnly) {
+    void sendToSignedIn(ServerContext& ctx, Magic magic, bool adminsOnly) {
         QHash<uint64_t, bool> sees;
         for (const auto& [channel, userId] : ctx.state.signedInSessions(model::everyone())) {
             if (userId == 0) continue;
@@ -68,7 +68,7 @@ namespace {
     }
 }
 
-services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, quint32 magic) {
+services::PlexusHubs::Reply HubHandler::replyOn(SocketType socket, Magic magic) {
     std::weak_ptr<model::ClientChannel> weak;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
@@ -89,7 +89,7 @@ void HubHandler::handle(ClientRequest& r) {
     const QJsonObject& o = r.body;
 
     // A hub that left the named host: MOVED, with where it lives now, whatever was asked.
-    if (r.magic != MAGIC_HUB_LIST && o.contains(QLatin1String("hub")) && o.contains(QLatin1String("hostFp")) && r.magic != MAGIC_HUB_ADMIN_MOVE_ANSWER) {
+    if (r.magic != Magic::HubList && o.contains(QLatin1String("hub")) && o.contains(QLatin1String("hostFp")) && r.magic != Magic::HubAdminMoveAnswer) {
         const auto hostFp = hostFpIn(o);
         const QString hub = o.value(QLatin1String("hub")).toString();
         if (hostFp && isId(hub))
@@ -104,24 +104,24 @@ void HubHandler::handle(ClientRequest& r) {
     }
 
     switch (r.magic) {
-        case MAGIC_HUB_LIST:    list(r); break;
-        case MAGIC_HUB_JOIN:    join(r); break;
-        case MAGIC_HUB_LEAVE:   leave(r); break;
-        case MAGIC_HUB_HISTORY: history(r); break;
-        case MAGIC_HUB_MEMBERS: members(r); break;
-        case MAGIC_HUB_OP:      op(r); break;
-        case MAGIC_HUB_UNSEND:  unsend(r); break;
-        case MAGIC_HUB_AVATAR:  avatar(r); break;
-        case MAGIC_HUB_PINS:    pins(r); break;
-        case MAGIC_HUB_THREADS: threads(r); break;
-        case MAGIC_HUB_ROLES:   roles(r); break;
-        case MAGIC_HUB_SEARCH:  search(r); break;
-        case MAGIC_HUB_CALL_TICKET:
-        case MAGIC_HUB_CALL_JOINED:
-        case MAGIC_HUB_CALL_LEAVE:
-        case MAGIC_HUB_CALL_SET:
-        case MAGIC_HUB_CALL_MODERATE:
-        case MAGIC_HUB_CALL_LIST:
+        case Magic::HubList:    list(r); break;
+        case Magic::HubJoin:    join(r); break;
+        case Magic::HubLeave:   leave(r); break;
+        case Magic::HubHistory: history(r); break;
+        case Magic::HubMembers: members(r); break;
+        case Magic::HubOp:      op(r); break;
+        case Magic::HubUnsend:  unsend(r); break;
+        case Magic::HubAvatar:  avatar(r); break;
+        case Magic::HubPins:    pins(r); break;
+        case Magic::HubThreads: threads(r); break;
+        case Magic::HubRoles:   roles(r); break;
+        case Magic::HubSearch:  search(r); break;
+        case Magic::HubCallTicket:
+        case Magic::HubCallJoined:
+        case Magic::HubCallLeave:
+        case Magic::HubCallSet:
+        case Magic::HubCallModerate:
+        case Magic::HubCallList:
             call(r);
             break;
         default:                admin(r); break;
@@ -259,7 +259,7 @@ void HubHandler::call(ClientRequest& r) {
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
     const QString channel = o.value(QLatin1String("channel")).toString();
-    const bool needsChannel = r.magic != MAGIC_HUB_CALL_LIST;
+    const bool needsChannel = r.magic != Magic::HubCallList;
 
     echoAll(r, { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} });
     if (needsChannel) r.echo("channel", channel.left(32));
@@ -269,7 +269,7 @@ void HubHandler::call(ClientRequest& r) {
     services::PlexusHubCalls& calls = *ctx.plexusHubCalls;
     const bool linked = r.client.deviceState == model::DeviceState::Linked && !r.client.deviceId.isEmpty();
     switch (r.magic) {
-        case MAGIC_HUB_CALL_TICKET: {
+        case Magic::HubCallTicket: {
             const QJsonValue voice = o.value(QLatin1String("voice"));
             if (!voice.isUndefined() && !voice.isNull() && !voice.isBool()) return r.fail(ErrorCode::InvalidFormat);
             // The media server knows each device as itself, and a tunnel is its device's alone.
@@ -278,7 +278,7 @@ void HubHandler::call(ClientRequest& r) {
             calls.ticket(r.userId, r.client.deviceId, *hostFp, hub, channel, voice.toBool(true), replyOn(r.socket, r.response));
             return;
         }
-        case MAGIC_HUB_CALL_JOINED: {
+        case Magic::HubCallJoined: {
             const QString callId = o.value(QLatin1String("callId")).toString();
             r.echo("callId", callId.left(32));
             if (!services::plexuscall::isHex32(callId)) return r.fail(ErrorCode::InvalidFormat);
@@ -292,11 +292,11 @@ void HubHandler::call(ClientRequest& r) {
                          });
             return;
         }
-        case MAGIC_HUB_CALL_LEAVE:
+        case Magic::HubCallLeave:
             if (!within(r, ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(r.userId))) return;
             calls.leave(r.userId, r.client.deviceId, *hostFp, hub, channel, replyOn(r.socket, r.response));
             return;
-        case MAGIC_HUB_CALL_SET: {
+        case Magic::HubCallSet: {
             QString why;
             const auto request = services::plexushubcall::SetRequest::parse(o, &why);
             if (!request) return r.fail(why);
@@ -304,7 +304,7 @@ void HubHandler::call(ClientRequest& r) {
             calls.set(r.userId, *hostFp, hub, channel, *request, replyOn(r.socket, r.response));
             return;
         }
-        case MAGIC_HUB_CALL_MODERATE: {
+        case Magic::HubCallModerate: {
             const QJsonObject target = o.value(QLatin1String("target")).toObject();
             const QString fp = target.value(QLatin1String("fp")).toString().toLower();
             const auto member = synapsys::json::userIdIn(target.value(QLatin1String("userId")));
@@ -316,7 +316,7 @@ void HubHandler::call(ClientRequest& r) {
             calls.moderate(r.userId, *hostFp, hub, channel, fp, *member, action, replyOn(r.socket, r.response));
             return;
         }
-        case MAGIC_HUB_CALL_LIST:
+        case Magic::HubCallList:
             if (!within(r, ctx.services.limiters[app::Limit::Query], QStringLiteral("hubq:%1").arg(r.userId))) return;
             calls.list(r.userId, *hostFp, hub, replyOn(r.socket, r.response));
             return;
@@ -398,23 +398,23 @@ void HubHandler::admin(ClientRequest& r) {
     // Named in the answer, so the page knows which button to give back.
     QJsonObject naming;
     switch (r.magic) {
-        case MAGIC_HUB_INVITE:        naming = { {"hub", hub.left(32)}, {"alias", o.value(QLatin1String("alias")).toString().left(64)} }; break;
-        case MAGIC_HUB_ANSWER:        naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
+        case Magic::HubInvite:        naming = { {"hub", hub.left(32)}, {"alias", o.value(QLatin1String("alias")).toString().left(64)} }; break;
+        case Magic::HubAnswer:        naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
                                                  {"accept", o.value(QLatin1String("accept")).toBool()} }; break;
-        case MAGIC_HUB_WITHDRAW:      naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} }; break;
-        case MAGIC_HUB_REMOVE_SERVER: naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)} }; break;
-        case MAGIC_HUB_CLOSE:         naming = { {"hub", hub.left(32)} }; break;
-        case MAGIC_HUB_MAY_JOIN:      naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
+        case Magic::HubWithdraw:      naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} }; break;
+        case Magic::HubRemoveServer: naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)} }; break;
+        case Magic::HubClose:         naming = { {"hub", hub.left(32)} }; break;
+        case Magic::HubMayJoin:      naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
                                                  {"on", o.value(QLatin1String("on")).toBool()} }; break;
-        case MAGIC_HUB_CHANNEL:       naming = { {"hub", hub.left(32)} }; break;
-        case MAGIC_HUB_ADMIN_ROLE:    naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)},
+        case Magic::HubChannel:       naming = { {"hub", hub.left(32)} }; break;
+        case Magic::HubAdminRole:    naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)},
                                                  {"userId", o.value(QLatin1String("userId")).toString().left(20)},
                                                  {"op", o.value(QLatin1String("op")).toString().left(16)} }; break;
-        case MAGIC_HUB_ADMIN_MOVE:    naming = { {"hub", hub.left(32)} };
+        case Magic::HubAdminMove:    naming = { {"hub", hub.left(32)} };
                                       if (o.value(QLatin1String("target")).isString())
                                           naming.insert(QStringLiteral("target"), o.value(QLatin1String("target")).toString().toLower().left(64));
                                       break;
-        case MAGIC_HUB_ADMIN_MOVE_ANSWER: naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
+        case Magic::HubAdminMoveAnswer: naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
                                                      {"accept", o.value(QLatin1String("accept")).toBool()} }; break;
         default:                      break;
     }
@@ -427,13 +427,13 @@ void HubHandler::admin(ClientRequest& r) {
     services::PlexusHubs& hubs = *ctx.plexusHubs;
     QString error;
     switch (r.magic) {
-        case MAGIC_HUB_ADMIN_FETCH: {
+        case Magic::HubAdminFetch: {
             QJsonObject page = hubs.adminPage();
             page.insert(QStringLiteral("status"), QStringLiteral("success"));
             r.ok(page);
             return;
         }
-        case MAGIC_HUB_NEW: {
+        case Magic::HubNew: {
             const QJsonValue name = o.value(QLatin1String("name"));
             const QJsonValue description = o.value(QLatin1String("description"));
             if (!name.isString() || (!description.isUndefined() && !description.isString())) return r.fail(ErrorCode::InvalidFormat);
@@ -442,34 +442,34 @@ void HubHandler::admin(ClientRequest& r) {
             if (error.isEmpty()) naming.insert(QStringLiteral("hub"), id);
             break;
         }
-        case MAGIC_HUB_INVITE: {
+        case Magic::HubInvite: {
             const QJsonValue alias = o.value(QLatin1String("alias"));
             if (!isId(hub) || !alias.isString() || alias.toString().size() > 64) error = text(ErrorCode::InvalidFormat);
             else error = hubs.invite(r.userId, hub, alias.toString());
             break;
         }
-        case MAGIC_HUB_ANSWER:
+        case Magic::HubAnswer:
             if (!hostFp || hostFp->isEmpty() || !isId(hub) || !o.value(QLatin1String("accept")).isBool()) error = text(ErrorCode::InvalidFormat);
             else error = hubs.answer(r.userId, *hostFp, hub, o.value(QLatin1String("accept")).toBool());
             break;
-        case MAGIC_HUB_WITHDRAW:
+        case Magic::HubWithdraw:
             if (!hostFp || hostFp->isEmpty() || !isId(hub)) error = text(ErrorCode::InvalidFormat);
             else error = hubs.withdraw(r.userId, *hostFp, hub);
             break;
-        case MAGIC_HUB_REMOVE_SERVER: {
+        case Magic::HubRemoveServer: {
             const QString fp = o.value(QLatin1String("fp")).toString().toLower();
             if (!isId(hub) || !isFp(fp)) error = text(ErrorCode::InvalidFormat);
             else error = hubs.removeServer(r.userId, hub, fp);
             break;
         }
-        case MAGIC_HUB_CLOSE:
+        case Magic::HubClose:
             error = isId(hub) ? hubs.close(r.userId, hub) : text(ErrorCode::InvalidFormat);
             break;
-        case MAGIC_HUB_MAY_JOIN:
+        case Magic::HubMayJoin:
             if (!hostFp || !isId(hub) || !o.value(QLatin1String("on")).isBool()) error = text(ErrorCode::InvalidFormat);
             else error = hubs.setMayJoin(r.userId, *hostFp, hub, o.value(QLatin1String("on")).toBool());
             break;
-        case MAGIC_HUB_CHANNEL: {
+        case Magic::HubChannel: {
             const QString op = o.value(QLatin1String("op")).toString();
             const QString channel = o.value(QLatin1String("channel")).toString();
             const QJsonValue name = o.value(QLatin1String("name"));
@@ -491,7 +491,7 @@ void HubHandler::admin(ClientRequest& r) {
             if (error.isEmpty()) naming.insert(QStringLiteral("channel"), touched);
             break;
         }
-        case MAGIC_HUB_ADMIN_ROLE: {
+        case Magic::HubAdminRole: {
             // role | kick | ban | unban of a member of a hub hosted here: the operator's final say.
             const QString fp = o.value(QLatin1String("fp")).toString().toLower();
             const auto member = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
@@ -507,7 +507,7 @@ void HubHandler::admin(ClientRequest& r) {
             error = hubs.adminRole(r.userId, hub, fp, *member, op, role.toString(), removePosts.toBool(false));
             break;
         }
-        case MAGIC_HUB_ADMIN_MOVE: {
+        case Magic::HubAdminMove: {
             // Move a hub hosted here to a linked server, or call it off; the target is asked first.
             const QJsonValue cancel = o.value(QLatin1String("cancel"));
             if (!isId(hub) || (!cancel.isUndefined() && !cancel.isBool())) {
@@ -537,7 +537,7 @@ void HubHandler::admin(ClientRequest& r) {
             });
             return;
         }
-        case MAGIC_HUB_ADMIN_MOVE_ANSWER:
+        case Magic::HubAdminMoveAnswer:
             if (!hostFp || hostFp->isEmpty() || !isId(hub) || !o.value(QLatin1String("accept")).isBool()) error = text(ErrorCode::InvalidFormat);
             else error = hubs.answerMove(r.userId, *hostFp, hub, o.value(QLatin1String("accept")).toBool());
             break;
@@ -572,11 +572,11 @@ void HubHandler::handleTestMove(ClientRequest& r) {
 
 services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx) {
     services::PlexusHubs::Host host;
-    host.toAccounts = [&ctx](const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
+    host.toAccounts = [&ctx](const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload) {
         return deliverToAccounts(ctx, userIds, magic, payload);
     };
-    host.hubsChanged = [&ctx] { sendToSignedIn(ctx, MAGIC_HUB_CHANGED, false); };
-    host.adminChanged = [&ctx] { sendToSignedIn(ctx, MAGIC_HUB_ADMIN_CHANGED, true); };
+    host.hubsChanged = [&ctx] { sendToSignedIn(ctx, Magic::HubChanged, false); };
+    host.adminChanged = [&ctx] { sendToSignedIn(ctx, Magic::HubAdminChanged, true); };
     host.audit = [&ctx](uint64_t actor, model::AuditAction action, const QJsonObject& details) {
         recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
     };

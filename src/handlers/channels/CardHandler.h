@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief The card requests: MAGIC_CARD_*. */
+    /** @brief The card requests: Magic::Card*. */
     class CardHandler : public FramesOf<CardHandler> {
     public:
         using FramesOf::FramesOf;
@@ -43,14 +43,14 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A card: its sealed words, a message's worth at most, beside its shape.
-            { MAGIC_CARD_CREATE,  MAGIC_CARD_CREATE_RESPONSE,  128 * KiB, Access::LoggedIn, on<&CardHandler::handleCreate> },
+            { Magic::CardCreate,  Magic::CardCreateResponse,  128 * KiB, Access::LoggedIn, on<&CardHandler::handleCreate> },
             // A message id and up to ten option places, or an offset.
-            { MAGIC_CARD_VOTE,    MAGIC_CARD_VOTE_RESPONSE,    4 * KiB,   Access::LoggedIn, on<&CardHandler::handleVote> },
-            { MAGIC_CARD_CLOSE,   MAGIC_CARD_CLOSE_RESPONSE,   4 * KiB,   Access::LoggedIn, on<&CardHandler::handleClose> },
-            { MAGIC_CARD_MINE,    MAGIC_CARD_MINE_RESPONSE,    4 * KiB,   Access::LoggedIn, on<&CardHandler::handleMine> },
-            { MAGIC_CARD_ANSWERS, MAGIC_CARD_ANSWERS_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&CardHandler::handleAnswers> },
+            { Magic::CardVote,    Magic::CardVoteResponse,    4 * KiB,   Access::LoggedIn, on<&CardHandler::handleVote> },
+            { Magic::CardClose,   Magic::CardCloseResponse,   4 * KiB,   Access::LoggedIn, on<&CardHandler::handleClose> },
+            { Magic::CardMine,    Magic::CardMineResponse,    4 * KiB,   Access::LoggedIn, on<&CardHandler::handleMine> },
+            { Magic::CardAnswers, Magic::CardAnswersResponse, 4 * KiB,   Access::LoggedIn, on<&CardHandler::handleAnswers> },
             // Answers to twenty questions, written ones sealed, a paragraph each at six bytes a character.
-            { MAGIC_CARD_SUBMIT,  MAGIC_CARD_SUBMIT_RESPONSE,  384 * KiB, Access::LoggedIn, on<&CardHandler::handleSubmit> },
+            { Magic::CardSubmit,  Magic::CardSubmitResponse,  384 * KiB, Access::LoggedIn, on<&CardHandler::handleSubmit> },
         };
     };
 }

@@ -15,7 +15,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief A scheduling channel's poll and its answers: MAGIC_SCHED_*. */
+    /** @brief A scheduling channel's poll and its answers: Magic::Sched*. */
     class SchedulingHandler : public FramesOf<SchedulingHandler> {
     public:
         using FramesOf::FramesOf;
@@ -37,11 +37,11 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A channel or a poll; a poll's sealed title and its days; an answer's bitmap.
-            { MAGIC_SCHED_GET,    MAGIC_SCHED_GET_RESPONSE,    4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleGet> },
-            { MAGIC_SCHED_ANSWER, MAGIC_SCHED_ANSWER_RESPONSE, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleAnswer> },
-            { MAGIC_SCHED_CLOSE,  MAGIC_SCHED_CLOSE_RESPONSE,  4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleClose> },
-            { MAGIC_SCHED_REMIND, MAGIC_SCHED_REMIND_RESPONSE, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleRemind> },
-            { MAGIC_SCHED_CREATE, MAGIC_SCHED_CREATE_RESPONSE, 8 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleCreate> },
+            { Magic::SchedGet,    Magic::SchedGetResponse,    4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleGet> },
+            { Magic::SchedAnswer, Magic::SchedAnswerResponse, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleAnswer> },
+            { Magic::SchedClose,  Magic::SchedCloseResponse,  4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleClose> },
+            { Magic::SchedRemind, Magic::SchedRemindResponse, 4 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleRemind> },
+            { Magic::SchedCreate, Magic::SchedCreateResponse, 8 * KiB, Access::LoggedIn, on<&SchedulingHandler::handleCreate> },
         };
     };
 }

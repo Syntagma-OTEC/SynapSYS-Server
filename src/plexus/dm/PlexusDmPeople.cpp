@@ -476,7 +476,7 @@ PlexusDm::Handled PlexusDm::onProfile(const Item& item) {
         QJsonObject changed = shownProfile(kept);
         changed.insert(QStringLiteral("server"), r->fp);
         changed.insert(QStringLiteral("alias"), r->alias);
-        host_.toAccounts(members, MAGIC_PLEXUS_PROFILE_CHANGED, changed);
+        host_.toAccounts(members, Magic::PlexusProfileChanged, changed);
     }
     return Handled::Taken;
 }
@@ -697,7 +697,7 @@ PlexusDm::Handled PlexusDm::forgetPerson(const Route& route, const QByteArray& i
     // Their parked files after the rows (the store is another database): none of them is anyone's any more.
     if (attachments_) attachments_->purgeRemote(route.linkId, remoteUserId);
     for (const RemoteControl& c : controls)
-        if (host_.toDevice) host_.toDevice(c.toUserId, c.toDeviceId, MAGIC_DM_SESSION_END, 0, c.rowId != 0 ? withControlRow(c.payload, c.rowId) : c.payload);
+        if (host_.toDevice) host_.toDevice(c.toUserId, c.toDeviceId, Magic::DmSessionEnd, 0, c.rowId != 0 ? withControlRow(c.payload, c.rowId) : c.payload);
     return Handled::Taken;
 }
 

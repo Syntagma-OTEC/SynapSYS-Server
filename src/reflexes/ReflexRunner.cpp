@@ -121,7 +121,7 @@ namespace synapsys::controller {
         e.messageId = o.value("message").toString().toULongLong();
         e.messageText = o.value("messageText").toString();
         e.itemId = o.value("item").toString().toULongLong();
-        e.itemColumn = o.value("itemColumn").toString().left(model::lists::kMaxIdChars);
+        e.itemColumn = o.value("itemColumn").toString().left(model::ids::kMaxShortIdChars);
         return e;
     }
 
@@ -561,7 +561,7 @@ namespace synapsys::controller {
                         QJsonObject card{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
                                           {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
                                           {"text", joined}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
-                        if (to != 0 && !joined.trimmed().isEmpty()) sendToUser(ctx_, to, MAGIC_REFLEX_EPHEMERAL, card);
+                        if (to != 0 && !joined.trimmed().isEmpty()) sendToUser(ctx_, to, Magic::ReflexEphemeral, card);
                         return Flow::Go;
                     }
 
@@ -571,7 +571,7 @@ namespace synapsys::controller {
                     if (!r.event.invocationName.isEmpty())
                         body["invocation"] = QJsonObject{ {"kind", r.event.trigger == rx::Trigger::Command ? "command" : "action"},
                                                           {"name", r.event.invocationName}, {"args", r.event.invocationArgs} };
-                    if (to != 0) sendToUser(ctx_, to, MAGIC_REFLEX_EPHEMERAL, body);
+                    if (to != 0) sendToUser(ctx_, to, Magic::ReflexEphemeral, body);
                     return Flow::Go;
                 }
 

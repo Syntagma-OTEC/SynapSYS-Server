@@ -34,7 +34,7 @@ namespace {
     /** @brief One frame for one connection, sent once a lock is let go. */
     struct Outgoing {
         std::shared_ptr<model::ClientChannel> channel;
-        quint32 magic = 0;
+        Magic magic{};
         QJsonObject payload;
     };
 
@@ -110,7 +110,7 @@ namespace {
     };
 
     /**
-     * @brief MAGIC_SYNC_APPENDED to an account's connected linked devices, at most once a second per account.
+     * @brief Magic::SyncAppended to an account's connected linked devices, at most once a second per account.
      * Each second tells the newest seq and its writer; a device that wrote all of it is not told of its own entries.
      */
     class AppendedPush {
@@ -162,7 +162,7 @@ namespace {
             });
 
             const QJsonObject told{ {"seq", p.seq}, {"device", p.device} };
-            for (const auto& t : targets) t.channel->layer->sendSecure(t.channel->socket(), MAGIC_SYNC_APPENDED, 0, told);
+            for (const auto& t : targets) t.channel->layer->sendSecure(t.channel->socket(), Magic::SyncAppended, 0, told);
         }
 
         std::mutex mutex_;
@@ -246,9 +246,9 @@ namespace {
             bySocket_[asker.socket].insert(*pairId);
             bySocket_[giver.socket].insert(*pairId);
 
-            out.push_back({ asker.channel.lock(), MAGIC_SYNC_PEER_PAIRED,
+            out.push_back({ asker.channel.lock(), Magic::SyncPeerPaired,
                             { {"pairId", *pairId}, {"role", "asker"}, {"peerDeviceId", giver.deviceId} } });
-            out.push_back({ giver.channel.lock(), MAGIC_SYNC_PEER_PAIRED,
+            out.push_back({ giver.channel.lock(), Magic::SyncPeerPaired,
                             { {"pairId", *pairId}, {"role", "giver"}, {"peerDeviceId", asker.deviceId} } });
             return QString();
         }
@@ -277,7 +277,7 @@ namespace {
                     return out;
                 }
                 pair.inFlight[1 - mine] -= ack;
-                out.push_back({ peer.channel.lock(), MAGIC_SYNC_PEER_MSG, { {"pairId", pairId}, {"ack", ack} } });
+                out.push_back({ peer.channel.lock(), Magic::SyncPeerMsg, { {"pairId", pairId}, {"ack", ack} } });
             }
 
             if (!payload.isEmpty()) {
@@ -293,7 +293,7 @@ namespace {
 
                 pair.bytes += static_cast<quint64>(decoded);
                 ++pair.inFlight[mine];
-                out.push_back({ peer.channel.lock(), MAGIC_SYNC_PEER_MSG, { {"pairId", pairId}, {"payload", payload} } });
+                out.push_back({ peer.channel.lock(), Magic::SyncPeerMsg, { {"pairId", pairId}, {"payload", payload} } });
             }
             return out;
         }
@@ -309,7 +309,7 @@ namespace {
                 || (!isSide(it->second.asker, from, fromChannel) && !isSide(it->second.giver, from, fromChannel)))
                 return out;
             const Side& other = isSide(it->second.asker, from, fromChannel) ? it->second.giver : it->second.asker;
-            out.push_back({ other.channel.lock(), MAGIC_SYNC_PEER_END, { {"pairId", pairId}, {"reason", reason} } });
+            out.push_back({ other.channel.lock(), Magic::SyncPeerEnd, { {"pairId", pairId}, {"reason", reason} } });
             forgetLocked(it);
             return out;
         }
@@ -326,7 +326,7 @@ namespace {
                 auto it = pairs_.find(id);
                 if (it == pairs_.end()) continue;
                 const Side& other = it->second.asker.socket == socket ? it->second.giver : it->second.asker;
-                out.push_back({ other.channel.lock(), MAGIC_SYNC_PEER_END, { {"pairId", id}, {"reason", reason} } });
+                out.push_back({ other.channel.lock(), Magic::SyncPeerEnd, { {"pairId", id}, {"reason", reason} } });
                 forgetLocked(it);
             }
             bySocket_.erase(socket);
@@ -361,8 +361,8 @@ namespace {
         /** @brief Ends a pair, telling both sides why. */
         void endLocked(Pairs::iterator it, const QString& reason, std::vector<Outgoing>& out) {
             const QJsonObject told{ {"pairId", it->first}, {"reason", reason} };
-            out.push_back({ it->second.asker.channel.lock(), MAGIC_SYNC_PEER_END, told });
-            out.push_back({ it->second.giver.channel.lock(), MAGIC_SYNC_PEER_END, told });
+            out.push_back({ it->second.asker.channel.lock(), Magic::SyncPeerEnd, told });
+            out.push_back({ it->second.giver.channel.lock(), Magic::SyncPeerEnd, told });
             forgetLocked(it);
         }
 
@@ -677,7 +677,7 @@ void SyncHandler::handlePeerMessage(ClientRequest& r) {
     const QString invalid = text(ErrorCode::InvalidFormat);
     const auto malformed = [&] {
         if (!pairId.isEmpty()) sendAll(PeerRelay::instance().endPair(pairId, r.socket, self.get(), invalid));
-        r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", invalid}});
+        r.layer->sendSecure(r.socket, Magic::SyncPeerEnd, 0, {{"pairId", pairId}, {"reason", invalid}});
     };
     if (pairId.isEmpty()) return malformed();
 
@@ -696,7 +696,7 @@ void SyncHandler::handlePeerMessage(ClientRequest& r) {
         // The transfer's budget, as a link's: a refused payload is sent again later; its acknowledgement goes on.
         const QString key = QStringLiteral("syncpeer:") + QString::number(r.userId);
         if (!ctx.services.limiters[app::Limit::Transfer].take(key)) {
-            r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_MSG, 1,
+            r.layer->sendSecure(r.socket, Magic::SyncPeerMsg, 1,
                 {{"pairId", pairId}, {"error", text(ErrorCode::RateLimited)},
                  {"retryAfterSeconds", std::max(1, ctx.services.limiters[app::Limit::Transfer].secondsUntilUnlocked(key))}});
             bool notPaired = false;
@@ -709,7 +709,7 @@ void SyncHandler::handlePeerMessage(ClientRequest& r) {
 
     bool notPaired = false;
     const std::vector<Outgoing> out = PeerRelay::instance().relay(pairId, r.socket, self.get(), ack, payload, decoded, &notPaired);
-    if (notPaired) r.layer->sendSecure(r.socket, MAGIC_SYNC_PEER_END, 0, {{"pairId", pairId}, {"reason", text(ErrorCode::NotPaired)}});
+    if (notPaired) r.layer->sendSecure(r.socket, Magic::SyncPeerEnd, 0, {{"pairId", pairId}, {"reason", text(ErrorCode::NotPaired)}});
     sendAll(out);
 }
 

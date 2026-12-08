@@ -374,7 +374,7 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         memberJoined(hub, *card);
         infoChanged(hub);
         *status = QStringLiteral("joined");
-        if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+        if (host_.toAccounts) host_.toAccounts({ userId }, Magic::HubChanged, QJsonObject{});
         return QString();
     }
 
@@ -429,7 +429,7 @@ QString PlexusHubs::leave(uint64_t userId, const QString& hostFp, const QString&
         if (!joinedHere(hub, ownFp_, userId)) return QStringLiteral("NOT_MEMBER");
         if (movingOut(hub)) return QStringLiteral("MOVING");
         memberGone(hub, ownFp_, userId, false, false, false);
-        if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+        if (host_.toAccounts) host_.toAccounts({ userId }, Magic::HubChanged, QJsonObject{});
         return QString();
     }
 
@@ -446,7 +446,7 @@ QString PlexusHubs::leave(uint64_t userId, const QString& hostFp, const QString&
     // What the member still had waiting for this hub goes with them; other hubs' items stay. So does a call they are in there.
     dropWaiting(route->linkId, userId, hub);
     if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(route->linkId, hub, userId, QStringLiteral("left"));
-    if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+    if (host_.toAccounts) host_.toAccounts({ userId }, Magic::HubChanged, QJsonObject{});
     return QString();
 }
 

@@ -78,26 +78,26 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // kMaxChatContentLength characters, six bytes each escaped, ten attachments, the mentions and a reply.
-            { MAGIC_CHAT_SEND,            0,                              128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleChat> },
-            { MAGIC_MSG_EDIT,             0,                              128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleMessageEdit> },
-            { MAGIC_CHANNEL_HISTORY,      0,                              kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageHistoryRequest> },
-            { MAGIC_CHANNEL_UNREAD_QUERY, MAGIC_CHANNEL_UNREAD_RESPONSE,  kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleChannelUnreadQuery> },
-            { MAGIC_MSG_LOOKUP,           MAGIC_MSG_LOOKUP_RESPONSE,      kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageLookup> },
-            { MAGIC_MSG_DELETE,           0,                              kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageDelete> },
-            { MAGIC_MSG_BULK_DELETE,      0,                              kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageBulkDelete> },
-            { MAGIC_MSG_BULK_MOVE,        0,                              kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageBulkMove> },
-            { MAGIC_PIN_SET,              MAGIC_PIN_SET_RESPONSE,         kAnyBody,            Access::LoggedIn, on<&ChatHandler::handlePinSet> },
-            { MAGIC_PIN_LIST,             MAGIC_PIN_LIST_RESPONSE,        kAnyBody,            Access::LoggedIn, on<&ChatHandler::handlePinList> },
+            { Magic::ChatSend,            Magic::None,                   128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleChat> },
+            { Magic::MsgEdit,             Magic::None,                   128 * KiB,           Access::LoggedIn, on<&ChatHandler::handleMessageEdit> },
+            { Magic::ChannelHistory,      Magic::None,                   kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageHistoryRequest> },
+            { Magic::ChannelUnreadQuery, Magic::ChannelUnreadResponse,  kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleChannelUnreadQuery> },
+            { Magic::MsgLookup,           Magic::MsgLookupResponse,      kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageLookup> },
+            { Magic::MsgDelete,           Magic::None,                   kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageDelete> },
+            { Magic::MsgBulkDelete,      Magic::None,                   kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageBulkDelete> },
+            { Magic::MsgBulkMove,        Magic::None,                   kAnyBody,            Access::LoggedIn, on<&ChatHandler::handleMessageBulkMove> },
+            { Magic::PinSet,              Magic::PinSetResponse,         kAnyBody,            Access::LoggedIn, on<&ChatHandler::handlePinSet> },
+            { Magic::PinList,             Magic::PinListResponse,        kAnyBody,            Access::LoggedIn, on<&ChatHandler::handlePinList> },
             // A resume token; a channel id; a presence; an invite pause.
-            { MAGIC_CHANNEL_VIEWERS,      MAGIC_CHANNEL_VIEWERS_RESPONSE, 4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleChannelViewers> },
-            { MAGIC_TYPING_START,         0,                              4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleTypingStatus, true> },
-            { MAGIC_TYPING_STOP,          0,                              4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleTypingStatus, false> },
+            { Magic::ChannelViewers,      Magic::ChannelViewersResponse, 4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleChannelViewers> },
+            { Magic::TypingStart,         Magic::None,                   4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleTypingStatus, true> },
+            { Magic::TypingStop,          Magic::None,                   4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleTypingStatus, false> },
             // A query: a few hundred characters and up to 200 channel ids.
-            { MAGIC_SEARCH,               MAGIC_SEARCH_RESPONSE,          16 * KiB,            Access::LoggedIn, on<&ChatHandler::handleSearch> },
+            { Magic::Search,               Magic::SearchResponse,          16 * KiB,            Access::LoggedIn, on<&ChatHandler::handleSearch> },
             // Which pings, and up to 500 muted places' ids.
-            { MAGIC_INBOX,                MAGIC_INBOX_RESPONSE,           24 * KiB,            Access::LoggedIn, on<&ChatHandler::handleInbox> },
+            { Magic::Inbox,                Magic::InboxResponse,           24 * KiB,            Access::LoggedIn, on<&ChatHandler::handleInbox> },
             // A message id and an emoji; two row ids.
-            { MAGIC_REACTION_SET,         MAGIC_REACTION_SET_RESPONSE,    4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleReactionSet> },
+            { Magic::ReactionSet,         Magic::ReactionSetResponse,    4 * KiB,             Access::LoggedIn, on<&ChatHandler::handleReactionSet> },
         };
     };
 

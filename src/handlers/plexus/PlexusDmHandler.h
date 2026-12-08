@@ -20,8 +20,8 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Test hooks only (PLEXUS_TEST_HOOKS=1, an Administrator or the owner): {ttlSeconds} sets the life of DM items, 0 the queue's own. */
-    inline constexpr quint32 kPlexusTestDmTtl = 0x001C00F2;
-    inline constexpr quint32 kPlexusTestDmTtlResponse = 0x101C00F2;
+    inline constexpr Magic kPlexusTestDmTtl = static_cast<Magic>(0x001C00F2);
+    inline constexpr Magic kPlexusTestDmTtlResponse = static_cast<Magic>(0x101C00F2);
 
     /** @brief One connection's cross-server DM frames. */
     class PlexusDmHandler : public FramesOf<PlexusDmHandler> {
@@ -65,11 +65,11 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // A server and up to 100 ids; a server, a person and a flag.
-            { MAGIC_PLEXUS_PROFILES_FETCH, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 8 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleProfilesFetch> },
+            { Magic::PlexusProfilesFetch, Magic::PlexusProfilesFetchResponse, 8 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleProfilesFetch> },
             // Nothing; a server, a name and a size; a word (cross-server DMs).
-            { MAGIC_PLEXUS_PEERS_FETCH,    MAGIC_PLEXUS_PEERS_FETCH_RESPONSE,    4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handlePeersFetch> },
-            { MAGIC_PLEXUS_DM_LOOKUP,      MAGIC_PLEXUS_DM_LOOKUP_RESPONSE,      4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleLookup> },
-            { MAGIC_PLEXUS_REQUESTS_SET,   MAGIC_PLEXUS_REQUESTS_SET_RESPONSE,   4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleRequestsSet> },
+            { Magic::PlexusPeersFetch,    Magic::PlexusPeersFetchResponse,    4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handlePeersFetch> },
+            { Magic::PlexusDmLookup,      Magic::PlexusDmLookupResponse,      4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleLookup> },
+            { Magic::PlexusRequestsSet,   Magic::PlexusRequestsSetResponse,   4 * KiB, Access::LoggedIn, on<&PlexusDmHandler::handleRequestsSet> },
         };
     };
 

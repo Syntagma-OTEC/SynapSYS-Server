@@ -434,7 +434,7 @@ PlexusHubs::Handled PlexusHubs::onRemoved(const Item& item) {
             if (m.state == QLatin1String("joined")) joined.insert(m.userId);
     takenGone(route->linkId, r->hub);
     if (host_.toAccounts && !joined.isEmpty())
-        host_.toAccounts(joined, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", route->fp}, {"hub", r->hub}, {"reason", "moved"} });
+        host_.toAccounts(joined, Magic::HubOut, QJsonObject{ {"hostFp", route->fp}, {"hub", r->hub}, {"reason", "moved"} });
     return Handled::Taken;
 }
 
@@ -485,12 +485,12 @@ PlexusHubs::Handled PlexusHubs::onJoined(const Item& item) {
         // The host's reason reaches the member's devices as a late join answer, so the card can say why.
         if (host_.toAccounts) {
             const QString error = j->error.isEmpty() ? QStringLiteral("NOT_ALLOWED") : knownError(j->error);
-            host_.toAccounts({ j->userId }, MAGIC_HUB_JOIN_RESPONSE,
+            host_.toAccounts({ j->userId }, Magic::HubJoinResponse,
                              QJsonObject{ { QStringLiteral("hostFp"), route->fp }, { QStringLiteral("hub"), j->hub },
                                           { QStringLiteral("error"), error } });
         }
     }
-    if (host_.toAccounts) host_.toAccounts({ j->userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+    if (host_.toAccounts) host_.toAccounts({ j->userId }, Magic::HubChanged, QJsonObject{});
     return Handled::Taken;
 }
 
@@ -522,8 +522,8 @@ PlexusHubs::Handled PlexusHubs::onOut(const Item& item) {
     if (PlexusHubCalls* calls = calls_.load())
         calls->homeGone(route->linkId, o->hub, o->userId, o->reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
     if (host_.toAccounts) {
-        host_.toAccounts({ o->userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", route->fp}, {"hub", o->hub}, {"reason", o->reason} });
-        host_.toAccounts({ o->userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+        host_.toAccounts({ o->userId }, Magic::HubOut, QJsonObject{ {"hostFp", route->fp}, {"hub", o->hub}, {"reason", o->reason} });
+        host_.toAccounts({ o->userId }, Magic::HubChanged, QJsonObject{});
     }
     return Handled::Taken;
 }
@@ -535,7 +535,7 @@ void PlexusHubs::opState(uint64_t userId, const QString& hostFp, const QString& 
     if (seq > 0) payload.insert(QStringLiteral("seq"), static_cast<double>(seq));
     if (!error.isEmpty()) payload.insert(QStringLiteral("error"), error);
     if (state == QLatin1String("stored") && !unlinked.isEmpty()) payload.insert(QStringLiteral("unlinked"), QJsonArray::fromStringList(unlinked));
-    host_.toAccounts({ userId }, MAGIC_HUB_OP_STATE, payload);
+    host_.toAccounts({ userId }, Magic::HubOpState, payload);
 }
 
 // --- The hub lane -----------------------------------------------------------------------------------------------
@@ -953,7 +953,7 @@ void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
     for (const LocalMember& m : localStore_.members(route.linkId, hub))
         if (m.state == QLatin1String("joined")) joined.insert(m.userId);
     if (joined.isEmpty() || !host_.toAccounts) return;
-    host_.toAccounts(joined, MAGIC_HUB_EVENT, event);
+    host_.toAccounts(joined, Magic::HubEvent, event);
 }
 
 // --- The host: acts ---------------------------------------------------------------------------------------------
@@ -1501,11 +1501,11 @@ void PlexusHubs::publish(const QString& hub, const Applied& applied, const QStri
             QJsonObject event = base;
             event.insert(QStringLiteral("hostFp"), QString());
             event.insert(QStringLiteral("post"), postJson(p, onPost, QString(), 0));
-            if (!plain.isEmpty()) host_.toAccounts(plain, MAGIC_HUB_EVENT, event);
+            if (!plain.isEmpty()) host_.toAccounts(plain, Magic::HubEvent, event);
             for (const uint64_t u : reacted) {
                 QJsonObject own = event;
                 own.insert(QStringLiteral("post"), postJson(p, onPost, ownFp_, u));
-                host_.toAccounts({ u }, MAGIC_HUB_EVENT, own);
+                host_.toAccounts({ u }, Magic::HubEvent, own);
             }
         }
 
@@ -1544,8 +1544,8 @@ void PlexusHubs::publish(const QString& hub, const Applied& applied, const QStri
             calls->memberOut(hub, o.fp, o.userId, o.reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
         if (o.fp == ownFp_) {
             if (host_.toAccounts) {
-                host_.toAccounts({ o.userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", QString()}, {"hub", hub}, {"reason", o.reason} });
-                host_.toAccounts({ o.userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+                host_.toAccounts({ o.userId }, Magic::HubOut, QJsonObject{ {"hostFp", QString()}, {"hub", hub}, {"reason", o.reason} });
+                host_.toAccounts({ o.userId }, Magic::HubChanged, QJsonObject{});
             }
         } else if (const auto route = routeByFp(o.fp)) {
             const QString error = enqueue(*route, kind::Out, OutItem{ hub, o.userId, o.reason }.body());
@@ -1565,7 +1565,7 @@ void PlexusHubs::publishHubEvent(const QString& hub, const QJsonObject& event) {
         for (const uint64_t u : hostStore_.memberIdsOf(hub, ownFp_)) joined.insert(u);
         QJsonObject local = base;
         local.insert(QStringLiteral("hostFp"), QString());
-        if (!joined.isEmpty()) host_.toAccounts(joined, MAGIC_HUB_EVENT, local);
+        if (!joined.isEmpty()) host_.toAccounts(joined, Magic::HubEvent, local);
     }
 
     QJsonObject live = base;
@@ -2009,7 +2009,7 @@ void PlexusHubs::onExpired(const PlexusLinks::Expired& e) {
         auto lm = localStore_.member(route->linkId, j->hub, j->card.userId);
         if (lm && lm->state == QLatin1String("joining")) {
             localStore_.dropMember(route->linkId, j->hub, j->card.userId);
-            if (host_.toAccounts) host_.toAccounts({ j->card.userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+            if (host_.toAccounts) host_.toAccounts({ j->card.userId }, Magic::HubChanged, QJsonObject{});
         } else if (lm && lm->signPub == j->card.signPub) {
             // A new card that never reached the host: the member's next join sends it again.
             lm->signPub.clear();

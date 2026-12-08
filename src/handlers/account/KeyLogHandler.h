@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_KEYLOG_HEAD and MAGIC_KEYLOG_CONSISTENCY. */
+    /** @brief Magic::KeylogHead and Magic::KeylogConsistency. */
     class KeyLogHandler : public FramesOf<KeyLogHandler> {
     public:
         using FramesOf::FramesOf;
@@ -31,8 +31,8 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // Nothing; two sizes (and the server they are of).
-            { MAGIC_KEYLOG_HEAD,        MAGIC_KEYLOG_HEAD_RESPONSE,        4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleHead>, Remote::Taken },
-            { MAGIC_KEYLOG_CONSISTENCY, MAGIC_KEYLOG_CONSISTENCY_RESPONSE, 4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleConsistency>, Remote::Taken },
+            { Magic::KeylogHead,        Magic::KeylogHeadResponse,        4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleHead>, Remote::Taken },
+            { Magic::KeylogConsistency, Magic::KeylogConsistencyResponse, 4 * KiB, Access::LoggedIn, on<&KeyLogHandler::handleConsistency>, Remote::Taken },
         };
     };
 

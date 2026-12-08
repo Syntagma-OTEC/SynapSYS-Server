@@ -884,7 +884,7 @@ void PlexusHubs::finishSwitch(MoveRow row) {
     audit(model::kAuditConsole, model::AuditAction::PlexusHubMoveDone,
           { {"hub", row.hub}, {"name", row.name}, {"to", target ? target->alias : QString()}, {"fingerprint", moved->newFp}, {"role", "old"} });
     if (host_.toAccounts && !own.isEmpty())
-        host_.toAccounts(own, MAGIC_HUB_MOVED, QJsonObject{ {"oldHostFp", QString()}, {"hub", row.hub}, {"newHostFp", moved->newFp},
+        host_.toAccounts(own, Magic::HubMoved, QJsonObject{ {"oldHostFp", QString()}, {"hub", row.hub}, {"newHostFp", moved->newFp},
                                                             {"newHostAlias", target ? target->alias : QString()} });
     adminChanged();
     hubsChanged();
@@ -969,7 +969,7 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
     takeHeld(m.hub, true);
     sendInfo(m.hub);
     if (host_.toAccounts && !own.isEmpty())
-        host_.toAccounts(own, MAGIC_HUB_MOVED, QJsonObject{ {"oldHostFp", oldHost.fp}, {"hub", m.hub}, {"newHostFp", QString()},
+        host_.toAccounts(own, Magic::HubMoved, QJsonObject{ {"oldHostFp", oldHost.fp}, {"hub", m.hub}, {"newHostFp", QString()},
                                                             {"newHostAlias", ownName()} });
     adminChanged();
     hubsChanged();
@@ -978,7 +978,7 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
 
 void PlexusHubs::opMoved(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& newHostFp) {
     if (!host_.toAccounts) return;
-    host_.toAccounts({ userId }, MAGIC_HUB_OP_STATE, QJsonObject{ {"hostFp", hostFp}, {"hub", hub}, {"opId", opId}, {"state", "refused"},
+    host_.toAccounts({ userId }, Magic::HubOpState, QJsonObject{ {"hostFp", hostFp}, {"hub", hub}, {"opId", opId}, {"state", "refused"},
                                                                   {"error", "MOVED"}, {"newHostFp", newHostFp} });
 }
 
@@ -1043,7 +1043,7 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
         // No link to the new host: this server leaves the hub; its members are told why.
         takenGone(oldHost.linkId, m.hub);
         if (host_.toAccounts && !joined.isEmpty())
-            host_.toAccounts(joined, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", oldHost.fp}, {"hub", m.hub}, {"reason", "moved"} });
+            host_.toAccounts(joined, Magic::HubOut, QJsonObject{ {"hostFp", oldHost.fp}, {"hub", m.hub}, {"reason", "moved"} });
         return Handled::Taken;
     }
 
@@ -1080,7 +1080,7 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
     }
 
     if (host_.toAccounts && !joined.isEmpty())
-        host_.toAccounts(joined, MAGIC_HUB_MOVED, QJsonObject{ {"oldHostFp", oldHost.fp}, {"hub", m.hub}, {"newHostFp", m.newFp},
+        host_.toAccounts(joined, Magic::HubMoved, QJsonObject{ {"oldHostFp", oldHost.fp}, {"hub", m.hub}, {"newHostFp", m.newFp},
                                                                {"newHostAlias", next->alias} });
     adminChanged();
     hubsChanged();

@@ -128,20 +128,20 @@ public:
     /** @brief The frames only links send, beside handlePlexusFrame(); a link's hello and confirm come before login. */
     static constexpr FrameSpec kLinkFrames[] = {
         // A link's hello, confirm, acknowledgement and liveness: keys, nonces, a signature, a number.
-        { MAGIC_PLEXUS_LINK_HELLO,          0, 4 * KiB,             Access::PreLogin },
-        { MAGIC_PLEXUS_LINK_CONFIRM,        0, 4 * KiB,             Access::PreLogin },
-        { MAGIC_PLEXUS_LINK_ACK,            0, 4 * KiB,             Access::LoggedIn },
-        { MAGIC_PLEXUS_LINK_PING,           0, 4 * KiB,             Access::LoggedIn },
-        { MAGIC_PLEXUS_LINK_PONG,           0, 4 * KiB,             Access::LoggedIn },
-        { MAGIC_PLEXUS_LINK_HELLO_RESPONSE, 0, kAnyBody,            Access::LoggedIn },
+        { Magic::PlexusLinkHello,          Magic::None, 4 * KiB,             Access::PreLogin },
+        { Magic::PlexusLinkConfirm,        Magic::None, 4 * KiB,             Access::PreLogin },
+        { Magic::PlexusLinkAck,            Magic::None, 4 * KiB,             Access::LoggedIn },
+        { Magic::PlexusLinkPing,           Magic::None, 4 * KiB,             Access::LoggedIn },
+        { Magic::PlexusLinkPong,           Magic::None, 4 * KiB,             Access::LoggedIn },
+        { Magic::PlexusLinkHelloResponse, Magic::None, kAnyBody,            Access::LoggedIn },
         // One queued item, its body as base64: up to the largest frame (rules/plexus/PlexusRules.h kMaxItemBodyBytes).
-        { MAGIC_PLEXUS_LINK_FRAME,          0, kLargestRequestBody, Access::LoggedIn },
+        { Magic::PlexusLinkFrame,          Magic::None, kLargestRequestBody, Access::LoggedIn },
         // A live frame: a request head or 48 KiB of a signal connection, in base64, and the call's fields.
-        { MAGIC_PLEXUS_LINK_LIVE,           0, 96 * KiB,            Access::LoggedIn },
+        { Magic::PlexusLinkLive,           Magic::None, 96 * KiB,            Access::LoggedIn },
     };
 
     /** @return Whether @p magic is one of the link frames, which only links send. */
-    static bool isPlexusLinkMagic(quint32 magic);
+    static bool isPlexusLinkMagic(Magic magic);
 
 private:
     /** @brief Tries to complete the handshake from what is buffered. @return false to drop (malformed, or the answer not taken); an incomplete one leaves secureLayer null. */
@@ -164,19 +164,19 @@ private:
      * A hello is taken only from a connection not logged in and not yet a link. Anything the link layer
      * refuses ends the connection with no answer. @return false to drop.
      */
-    bool handlePlexusFrame(quint32 magic, const QByteArray& body);
+    bool handlePlexusFrame(Magic magic, const QByteArray& body);
 
     /** @brief The link came up on this connection: link mode, out of every client broadcast. */
     void becomeLink();
 
-    /** @brief Answers MAGIC_SERVER_INFO_REQUEST: in full the first time, without the icon after. */
+    /** @brief Answers Magic::ServerInfoRequest: in full the first time, without the icon after. */
     void answerServerInfo();
 
     /** @brief Checks a frame's declared ciphertext length before its body is read: small before login, the largest request after. @return false to drop. */
     bool admitHeader(quint32 bodySize);
 
     /** @brief Checks an opened frame against what its kind allows. @p bodySize: unpadded. @return false to drop. */
-    bool admitFrame(quint32 magic, qsizetype bodySize);
+    bool admitFrame(Magic magic, qsizetype bodySize);
 
     /**
      * @brief Whether another warning about this connection may be logged now.
@@ -187,12 +187,12 @@ private:
     bool mayWarn();
 
     /** @brief Tells the client its request failed, rather than leaving it waiting. @p body: the request, for a refusal that names it (a DM send or edit). */
-    void replyFailed(quint32 requestMagic, const char* code, const QByteArray& body = {});
+    void replyFailed(Magic requestMagic, const char* code, const QByteArray& body = {});
 
     /** @brief Routes one decrypted request body to the handler that owns its magic. @return false to drop: too many unknown magics, a logout, or a deleted account. */
-    bool dispatch(quint32 magic, const std::string& messageStr);
+    bool dispatch(Magic magic, const std::string& messageStr);
 
-    /** @brief Logs the client in, then announces it. @p resume: true for MAGIC_LOGIN_RESUME. */
+    /** @brief Logs the client in, then announces it. @p resume: true for Magic::LoginResume. */
     void handleLoginCommand(ClientRequest& r, bool resume);
 
     /** @brief Applies a profile update, then rebroadcasts the roster so everyone else's copy of this user catches up. */
@@ -294,10 +294,10 @@ private:
     FrameTable frames_;
 
     /** @return @p magic's row, a link frame's included; null for one nothing takes. */
-    const FrameSpec* specFor(quint32 magic) const;
+    const FrameSpec* specFor(Magic magic) const;
 
     /** @return The response a refusal of @p magic answers with; 0 for one nothing answers. */
-    quint32 responseFor(quint32 magic) const;
+    Magic responseFor(Magic magic) const;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
@@ -339,7 +339,7 @@ private:
     bool heldBack_ = false;
 
     /** @brief The request whose answer is being finished later, for a refusal if the rest fails. */
-    quint32 laterMagic_ = 0;
+    Magic laterMagic_{};
 
     /** @brief Set once a login succeeds; see loggedIn(). */
     std::atomic<bool> loggedIn_{false};
@@ -353,7 +353,7 @@ private:
     /** @brief The Plexus link connection this is, from its hello on (or from the start, dialed); null for a client. */
     std::shared_ptr<services::plexus::Session> plexus_;
 
-    /** @brief Who this server is, for MAGIC_SERVER_INFO: identity key, signature over this handshake, name and icon. */
+    /** @brief Who this server is, for Magic::ServerInfo: identity key, signature over this handshake, name and icon. */
     QJsonObject serverInfo_;
 
     /** @brief Whether the full answer (with the icon) has gone out on this connection. */
@@ -366,20 +366,20 @@ public:
     /** @brief The frames a connection answers itself; each handler's come from its routes(). */
     static constexpr FrameSpec kOwnFrames[] = {
         // Nothing: the client asks who the server is.
-        { MAGIC_SERVER_INFO_REQUEST, 0,                                  4 * KiB,             Access::PreLogin, on<&ClientConnection::answerServerInfo> },
+        { Magic::ServerInfoRequest, Magic::None,                       4 * KiB,             Access::PreLogin, on<&ClientConnection::answerServerInfo> },
         // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
-        { MAGIC_LOGIN,               MAGIC_LOGIN_RESPONSE,               16 * KiB,            Access::PreLogin, on<&ClientConnection::handleLoginCommand, false> },
+        { Magic::Login,               Magic::LoginResponse,               16 * KiB,            Access::PreLogin, on<&ClientConnection::handleLoginCommand, false> },
         // A resume token; a channel id; a presence; an invite pause.
-        { MAGIC_LOGIN_RESUME,        MAGIC_LOGIN_RESPONSE,               4 * KiB,             Access::PreLogin, on<&ClientConnection::handleLoginCommand, true> },
-        { MAGIC_PRESENCE_SET,        0,                                  4 * KiB,             Access::LoggedIn, on<&ClientConnection::handlePresenceSet> },
-        { MAGIC_VIEWING,             0,                                  4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleViewing> },
+        { Magic::LoginResume,        Magic::LoginResponse,               4 * KiB,             Access::PreLogin, on<&ClientConnection::handleLoginCommand, true> },
+        { Magic::PresenceSet,        Magic::None,                       4 * KiB,             Access::LoggedIn, on<&ClientConnection::handlePresenceSet> },
+        { Magic::Viewing,             Magic::None,                       4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleViewing> },
         // An animated avatar of up to 1 MiB or a banner of up to 2 MiB, as base64, one per update.
-        { MAGIC_UPDATE,              MAGIC_UPDATE_RESPONSE,              kLargestRequestBody, Access::DuringPasswordChange, on<&ClientConnection::handleUpdateCommand> },
-        { MAGIC_ACCOUNT_DELETE,      MAGIC_ACCOUNT_DELETE_RESPONSE,      kAnyBody,            Access::LoggedIn, ends<&ClientConnection::handleAccountDeleteCommand> },
-        { MAGIC_LOGOUT,              0,                                  kAnyBody,            Access::DuringPasswordChange, ends<&ClientConnection::handleLogoutCommand> },
-        { MAGIC_DEVICE_HELLO,        MAGIC_DEVICE_HELLO_RESPONSE,        4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, false> },
+        { Magic::Update,              Magic::UpdateResponse,              kLargestRequestBody, Access::DuringPasswordChange, on<&ClientConnection::handleUpdateCommand> },
+        { Magic::AccountDelete,      Magic::AccountDeleteResponse,      kAnyBody,            Access::LoggedIn, ends<&ClientConnection::handleAccountDeleteCommand> },
+        { Magic::Logout,              Magic::None,                       kAnyBody,            Access::DuringPasswordChange, ends<&ClientConnection::handleLogoutCommand> },
+        { Magic::DeviceHello,        Magic::DeviceHelloResponse,        4 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, false> },
         // A signed list of five devices and those that leave it.
-        { MAGIC_DEVICE_LIST_PUBLISH, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 8 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, true> },
+        { Magic::DeviceListPublish, Magic::DeviceListPublishResponse, 8 * KiB,             Access::LoggedIn, on<&ClientConnection::handleDeviceNamed, true> },
     };
 };
 

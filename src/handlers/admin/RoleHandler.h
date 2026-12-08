@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE. */
+    /** @brief Answers Magic::RoleManage and Magic::InviteCreate. */
     class RoleHandler : public FramesOf<RoleHandler> {
     public:
         using FramesOf::FramesOf;
@@ -66,22 +66,22 @@ namespace synapsys::controller {
         static void announceRoleChange(ServerContext& ctx);
 
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_ROLE_MANAGE,            MAGIC_ROLE_MANAGE_RESPONSE,           kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleManage> },
-            { MAGIC_INVITE_CREATE,          MAGIC_INVITE_CREATE_RESPONSE,         kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleInviteCreate> },
-            { MAGIC_SETTINGS_REQUEST,       MAGIC_SETTINGS_RESPONSE,              kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleSettingsRequest> },
-            { MAGIC_SETTINGS_UPDATE,        MAGIC_SETTINGS_UPDATE_RESPONSE,       kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleSettingsUpdate> },
-            { MAGIC_SERVER_PICTURE_REQUEST, MAGIC_SERVER_PICTURE_RESPONSE,        kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleServerPictureRequest> },
-            { MAGIC_EXPRESSION_RENAME,      MAGIC_EXPRESSION_RENAME_RESPONSE,     kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleExpressionRename> },
-            { MAGIC_EXPRESSION_DELETE,      MAGIC_EXPRESSION_DELETE_RESPONSE,     kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleExpressionDelete> },
+            { Magic::RoleManage,            Magic::RoleManageResponse,           kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleManage> },
+            { Magic::InviteCreate,          Magic::InviteCreateResponse,         kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleInviteCreate> },
+            { Magic::SettingsRequest,       Magic::SettingsResponse,              kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleSettingsRequest> },
+            { Magic::SettingsUpdate,        Magic::SettingsUpdateResponse,       kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleSettingsUpdate> },
+            { Magic::ServerPictureRequest, Magic::ServerPictureResponse,        kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleServerPictureRequest> },
+            { Magic::ExpressionRename,      Magic::ExpressionRenameResponse,     kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleExpressionRename> },
+            { Magic::ExpressionDelete,      Magic::ExpressionDeleteResponse,     kAnyBody,            Access::LoggedIn, on<&RoleHandler::handleExpressionDelete> },
             // A resume token; a channel id; a presence; an invite pause.
-            { MAGIC_INVITE_PAUSE,           MAGIC_INVITE_PAUSE_RESPONSE,          4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInvitePause> },
-            { MAGIC_INVITE_PAUSE_GET,       MAGIC_INVITE_PAUSE_GET_RESPONSE,      4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInvitePauseGet> },
-            { MAGIC_INVITE_LIST,            MAGIC_INVITE_LIST_RESPONSE,           4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInviteList> },
-            { MAGIC_INVITE_REVOKE,          MAGIC_INVITE_REVOKE_RESPONSE,         4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInviteRevoke> },
+            { Magic::InvitePause,           Magic::InvitePauseResponse,          4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInvitePause> },
+            { Magic::InvitePauseGet,       Magic::InvitePauseGetResponse,      4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInvitePauseGet> },
+            { Magic::InviteList,            Magic::InviteListResponse,           4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInviteList> },
+            { Magic::InviteRevoke,          Magic::InviteRevokeResponse,         4 * KiB,             Access::LoggedIn, on<&RoleHandler::handleInviteRevoke> },
             // The server's picture: a GIF of up to 1 MiB and its first frame, as base64, with a name and a line.
-            { MAGIC_SERVER_PROFILE_UPDATE,  MAGIC_SERVER_PROFILE_UPDATE_RESPONSE, kLargestRequestBody, Access::LoggedIn, on<&RoleHandler::handleServerProfileUpdate> },
+            { Magic::ServerProfileUpdate,  Magic::ServerProfileUpdateResponse, kLargestRequestBody, Access::LoggedIn, on<&RoleHandler::handleServerProfileUpdate> },
             // A sticker of up to 512 KiB, in base64, and its name.
-            { MAGIC_EXPRESSION_ADD,         MAGIC_EXPRESSION_ADD_RESPONSE,        1024 * KiB,          Access::LoggedIn, on<&RoleHandler::handleExpressionAdd> },
+            { Magic::ExpressionAdd,         Magic::ExpressionAddResponse,        1024 * KiB,          Access::LoggedIn, on<&RoleHandler::handleExpressionAdd> },
         };
     };
 

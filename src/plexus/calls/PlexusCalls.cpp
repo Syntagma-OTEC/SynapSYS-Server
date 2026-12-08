@@ -607,7 +607,7 @@ void PlexusCalls::onTicketAnswer(quint64 linkId, const QString& callId, const QJ
         QString error = frame.value(QStringLiteral("error")).toString();
         if (error != QLatin1String("CALLS_FULL") && error != QLatin1String("RATE_LIMITED")) error = QStringLiteral("CALL_UNAVAILABLE");
         answer.insert(QStringLiteral("error"), error);
-        if (host_.toDevice) host_.toDevice(p.member, p.deviceId, MAGIC_CALL_DM_TICKET_RESPONSE, 1, answer);
+        if (host_.toDevice) host_.toDevice(p.member, p.deviceId, Magic::CallDmTicketResponse, 1, answer);
         updateLive(linkId);
         return;
     }
@@ -633,7 +633,7 @@ void PlexusCalls::onTicketAnswer(quint64 linkId, const QString& callId, const QJ
     answer.insert(QStringLiteral("relay"), QJsonObject{ {"urls", QJsonArray::fromStringList(config_.turnUrls)}, {"username", username},
                                                          {"credential", turnCredential(config_.turnSecret, username)} });
     answer.insert(QStringLiteral("expiresAt"), expires * 1000);
-    if (!host_.toDevice || !host_.toDevice(p.member, p.deviceId, MAGIC_CALL_DM_TICKET_RESPONSE, 0, answer)) {
+    if (!host_.toDevice || !host_.toDevice(p.member, p.deviceId, Magic::CallDmTicketResponse, 0, answer)) {
         // The device went meanwhile: nobody holds the ticket.
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -740,7 +740,7 @@ void PlexusCalls::onData(quint64 linkId, const QString& callId, const QJsonObjec
             relayWrite(linkId, callId, *conn, *bytes);
             return;
         case To::Device:
-            if (!host_.toDevice(home.member, home.deviceId, MAGIC_PLEXUS_CALL_TUNNEL, 0,
+            if (!host_.toDevice(home.member, home.deviceId, Magic::PlexusCallTunnel, 0,
                                 { {"callId", callId}, {"conn", *conn}, {"op", "data"}, {"data", b64(*bytes)} })) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -862,7 +862,7 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
     // A connection of no call this device holds: closed on the device, nothing goes anywhere.
     if (!known) {
         if (op != QLatin1String("close") && host_.toDevice)
-            host_.toDevice(member, deviceId, MAGIC_PLEXUS_CALL_TUNNEL, 0, { {"callId", *callId}, {"conn", *conn}, {"op", "close"} });
+            host_.toDevice(member, deviceId, Magic::PlexusCallTunnel, 0, { {"callId", *callId}, {"conn", *conn}, {"op", "close"} });
         return;
     }
 
@@ -1022,7 +1022,7 @@ void PlexusCalls::onLinkCut(quint64 linkId) {
     for (const Home& h : homes) endHome(h, reason, false);
     for (const auto& [key, p] : pending) {
         if (host_.toDevice)
-            host_.toDevice(p.member, p.deviceId, MAGIC_CALL_DM_TICKET_RESPONSE, 1,
+            host_.toDevice(p.member, p.deviceId, Magic::CallDmTicketResponse, 1,
                            { {"toServer", p.server}, {"peerId", QString::number(p.remote)}, {"callId", key.second}, {"error", "PEER_UNREACHABLE"} });
     }
     links_.setCallsLive(linkId, false);
@@ -1158,7 +1158,7 @@ void PlexusCalls::timers(qint64 now) {
 
     for (const auto& [key, p] : late) {
         if (host_.toDevice)
-            host_.toDevice(p.member, p.deviceId, MAGIC_CALL_DM_TICKET_RESPONSE, 1,
+            host_.toDevice(p.member, p.deviceId, Magic::CallDmTicketResponse, 1,
                            { {"toServer", p.server}, {"peerId", QString::number(p.remote)}, {"callId", key.second}, {"error", "PEER_UNREACHABLE"} });
         updateLive(p.linkId);
     }
@@ -1327,7 +1327,7 @@ void PlexusCalls::endHosted(const Hosted& hosted, const QString& reason, bool te
 
 void PlexusCalls::endHome(const Home& home, const QString& reason, bool tell) {
     if (host_.toDevice)
-        host_.toDevice(home.member, home.deviceId, MAGIC_PLEXUS_CALL_ENDED, 0,
+        host_.toDevice(home.member, home.deviceId, Magic::PlexusCallEnded, 0,
                        { {"server", home.server}, {"callId", home.callId}, {"reason", reason} });
     if (tell) live(home.linkId, home.callId, QStringLiteral("end"), { {"reason", reason} });
 
@@ -1338,7 +1338,7 @@ void PlexusCalls::endHome(const Home& home, const QString& reason, bool tell) {
 
 void PlexusCalls::closeOnDevice(const Home& home, int conn) {
     if (host_.toDevice)
-        host_.toDevice(home.member, home.deviceId, MAGIC_PLEXUS_CALL_TUNNEL, 0, { {"callId", home.callId}, {"conn", conn}, {"op", "close"} });
+        host_.toDevice(home.member, home.deviceId, Magic::PlexusCallTunnel, 0, { {"callId", home.callId}, {"conn", conn}, {"op", "close"} });
 }
 
 bool PlexusCalls::live(quint64 linkId, const QString& callId, const QString& op, QJsonObject fields) {

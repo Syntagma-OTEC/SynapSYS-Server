@@ -485,7 +485,7 @@ private slots:
 
     void anUnlinkedDeviceMaySendAList() {
         // The gate lets it through; the handler takes it only with an admit token.
-        QVERIFY(devices::gateRefusal(MAGIC_DEVICE_LIST_PUBLISH, DeviceState::Unlinked) == nullptr);
+        QVERIFY(devices::gateRefusal(Magic::DeviceListPublish, DeviceState::Unlinked) == nullptr);
 
         // Without one, the rules of any publish refuse it as before.
         devices::ListPublish p;
@@ -495,7 +495,7 @@ private slots:
         QCOMPARE(devices::checkListPublish(p, stored, DeviceState::Unlinked, id('c'), &removed), QStringLiteral("NOT_ALLOWED"));
 
         // The code frames are no direct-message frames: the gate is not theirs.
-        for (const quint32 magic : { quint32(MAGIC_BACKUP_CODE_OPEN), quint32(MAGIC_CODE_WRAPS_SET), quint32(MAGIC_KEYRING_SET) })
+        for (const Magic magic : { Magic::BackupCodeOpen, Magic::CodeWrapsSet, Magic::KeyringSet })
             QVERIFY(devices::gateRefusal(magic, DeviceState::Unlinked) == nullptr);
     }
 

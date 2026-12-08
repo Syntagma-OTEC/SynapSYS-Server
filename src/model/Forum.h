@@ -19,6 +19,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include "Ids.h"
+
 #include <algorithm>
 #include <optional>
 
@@ -29,7 +31,6 @@ namespace synapsys::model::forum {
     /** @brief The most tags a forum offers, and a post carries. */
     inline constexpr int kMaxTags = 20;
     inline constexpr int kMaxTagsPerPost = 5;
-    inline constexpr int kMaxTagIdChars = 16;
     inline constexpr int kMaxTagNameChars = 24;
     inline constexpr int kMaxGuidelinesChars = 2000;
     /** @brief The sealed guidelines and tag names, in UTF-16 units: room for all of them at their longest. */
@@ -74,30 +75,6 @@ namespace synapsys::model::forum {
         return Sort::Activity;
     }
 
-    /** @brief Whether @p id is a tag's id: lower-case letters and digits, short. */
-    inline bool isTagId(const QString& id) {
-        if (id.isEmpty() || id.size() > kMaxTagIdChars) return false;
-        for (const QChar c : id)
-            if (!((c >= QLatin1Char('a') && c <= QLatin1Char('z')) || (c >= QLatin1Char('0') && c <= QLatin1Char('9'))))
-                return false;
-        return true;
-    }
-
-    /** @brief The tag ids in @p value if it is a list of at most @p max distinct ones; nothing for anything else. */
-    inline std::optional<QStringList> tagIdsFrom(const QJsonValue& value, int max) {
-        if (!value.isArray()) return std::nullopt;
-        const QJsonArray list = value.toArray();
-        if (list.size() > max) return std::nullopt;
-
-        QStringList ids;
-        for (const QJsonValue& v : list) {
-            const QString id = v.toString();
-            if (!v.isString() || !isTagId(id) || ids.contains(id)) return std::nullopt;
-            ids << id;
-        }
-        return ids;
-    }
-
     /** @brief A forum's guidelines and the names of its tags, as the content seals them. */
     struct SettingsText {
         struct Tag {
@@ -124,7 +101,7 @@ namespace synapsys::model::forum {
                 const QJsonObject t = v.toObject();
                 const QString id = t["id"].toString();
                 const QString name = t["name"].toString().simplified().left(kMaxTagNameChars);
-                if (!isTagId(id) || name.isEmpty() || seen.contains(id)) continue;
+                if (!ids::isShortId(id) || name.isEmpty() || seen.contains(id)) continue;
                 seen.insert(id);
                 s.tags.append({ id, name });
             }
@@ -167,7 +144,7 @@ namespace synapsys::model::forum {
         static PostState fromJson(const QJsonObject& o) {
             PostState s;
             for (const QJsonValue& v : o["tags"].toArray())
-                if (isTagId(v.toString()) && s.tags.size() < kMaxTagsPerPost) s.tags << v.toString();
+                if (ids::isShortId(v.toString()) && s.tags.size() < kMaxTagsPerPost) s.tags << v.toString();
 
             s.threadId = o["threadId"].toString().toULongLong();
             s.solutionId = o["solutionId"].toString().toULongLong();

@@ -8,9 +8,10 @@ and what the client needs for a new channel type.
 
 ## A frame
 
-1. **The magic.** Its `#define` and its response's in `src/shared/SecureProtocol.h`,
-   under its category, each with a one-line comment: direction and what it
-   carries. A response is, nearly always, the request with `0x10000000` set.
+1. **The magic.** Its row and its response's in `enum class Magic`
+   (`src/shared/SecureProtocol.h`), under its category, each with a one-line
+   comment: direction and what it carries. A response is, nearly always, the
+   request with `0x10000000` set.
    The header is on the shared manifest: the same edit goes into the client
    repository, and the manifest is rewritten in both.
 2. **The protocol document.** The frame under its category in
@@ -20,7 +21,7 @@ and what the client needs for a new channel type.
    `void handleX(ClientRequest& r)` and a row in its `kFrames`:
 
    ```cpp
-   { MAGIC_X, MAGIC_X_RESPONSE, 4 * KiB, Access::LoggedIn, on<&XHandler::handleX> },
+   { Magic::X, Magic::XResponse, 4 * KiB, Access::LoggedIn, on<&XHandler::handleX> },
    ```
 
    The largest body is checked before the handler runs. `Access` is one of
@@ -112,7 +113,7 @@ side in PlexusHubs.cpp, the host's in PlexusHubHost.cpp.
    name (`Pending::naming`).
 3. **The host's side.** `hostedPage` reads the frame and builds the answer, and
    `takePage` checks the answer's shape when it comes back.
-4. **The frame.** The client asks with a `MAGIC_HUB_*` frame: a row in
+4. **The frame.** The client asks with a `Magic::Hub*` frame: a row in
    `HubHandler`'s `kFrames` and its case in `HubHandler::handle`.
 5. **The tests.** `tst_plexushub` holds a snapshot of `kLiveOps`; the hub
    protocol parts run it across three servers.

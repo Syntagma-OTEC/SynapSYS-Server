@@ -15,7 +15,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief A calendar's events and their answers: MAGIC_EVENT_*. */
+    /** @brief A calendar's events and their answers: Magic::Event*. */
     class EventsHandler : public FramesOf<EventsHandler> {
     public:
         using FramesOf::FramesOf;
@@ -46,16 +46,16 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A calendar and a stretch of time; an event and an occurrence; a page.
-            { MAGIC_EVENT_LIST,    MAGIC_EVENT_LIST_RESPONSE,    4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleList> },
-            { MAGIC_EVENT_GET,     MAGIC_EVENT_GET_RESPONSE,     4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleGet> },
-            { MAGIC_EVENT_DELETE,  MAGIC_EVENT_DELETE_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleDelete> },
-            { MAGIC_EVENT_ANSWERS, MAGIC_EVENT_ANSWERS_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleAnswers> },
-            { MAGIC_EVENT_THREAD,  MAGIC_EVENT_THREAD_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleThread> },
+            { Magic::EventList,    Magic::EventListResponse,    4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleList> },
+            { Magic::EventGet,     Magic::EventGetResponse,     4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleGet> },
+            { Magic::EventDelete,  Magic::EventDeleteResponse,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleDelete> },
+            { Magic::EventAnswers, Magic::EventAnswersResponse, 4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleAnswers> },
+            { Magic::EventThread,  Magic::EventThreadResponse,  4 * KiB,   Access::LoggedIn, on<&EventsHandler::handleThread> },
             // An event's sealed title and words at their longest, and its questions' shape.
-            { MAGIC_EVENT_CREATE,  MAGIC_EVENT_CREATE_RESPONSE,  192 * KiB, Access::LoggedIn, on<&EventsHandler::handleCreate> },
-            { MAGIC_EVENT_EDIT,    MAGIC_EVENT_EDIT_RESPONSE,    192 * KiB, Access::LoggedIn, on<&EventsHandler::handleEdit> },
+            { Magic::EventCreate,  Magic::EventCreateResponse,  192 * KiB, Access::LoggedIn, on<&EventsHandler::handleCreate> },
+            { Magic::EventEdit,    Magic::EventEditResponse,    192 * KiB, Access::LoggedIn, on<&EventsHandler::handleEdit> },
             // An answer and what was said to an event's questions, written ones sealed.
-            { MAGIC_EVENT_RSVP,    MAGIC_EVENT_RSVP_RESPONSE,    160 * KiB, Access::LoggedIn, on<&EventsHandler::handleRsvp> },
+            { Magic::EventRsvp,    Magic::EventRsvpResponse,    160 * KiB, Access::LoggedIn, on<&EventsHandler::handleRsvp> },
         };
     };
 }

@@ -204,7 +204,7 @@ void PostAckHandler::handleRemind(ClientRequest& r) {
                             {"authorId", QString::number(f->post->userId())}, {"content", f->post->content()} };
     notes.reserve(static_cast<size_t>(missing.size()));
     for (uint64_t reader : missing) notes.emplace_back(reader, note);
-    sendToUsers(ctx, MAGIC_POST_REMINDER, notes);
+    sendToUsers(ctx, Magic::PostReminder, notes);
 
     r.ok({
         {"status", "success"}, {"messageId", QString::number(messageId)}, {"reminded", static_cast<int>(missing.size())}

@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_DEVICE_HELLO, MAGIC_DEVICE_LIST_PUBLISH and MAGIC_DEVICE_LIST_FETCH. */
+    /** @brief Magic::DeviceHello, Magic::DeviceListPublish and Magic::DeviceListFetch. */
     class DeviceHandler : public FramesOf<DeviceHandler> {
     public:
         using FramesOf::FramesOf;
@@ -39,7 +39,7 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // A device id; an account id; nothing; a reason; a link's id and platform.
-            { MAGIC_DEVICE_LIST_FETCH, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 4 * KiB, Access::LoggedIn, on<&DeviceHandler::handleFetch>, Remote::Taken },
+            { Magic::DeviceListFetch, Magic::DeviceListFetchResponse, 4 * KiB, Access::LoggedIn, on<&DeviceHandler::handleFetch>, Remote::Taken },
         };
     };
 

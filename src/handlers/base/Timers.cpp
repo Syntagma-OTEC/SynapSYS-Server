@@ -47,7 +47,7 @@ namespace synapsys::controller {
         for (const auto& target : targets) {
             const quint64 perms = ctx.roles.serverPermissions(target.userId);
             if (!model::hasPermission(perms, model::CreateInvites) && !model::hasPermission(perms, model::BanMembers)) continue;
-            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
+            target.channel->layer->sendSecure(target.channel->socket(), Magic::InvitePauseChanged, 0, body);
         }
     }
 
@@ -71,7 +71,7 @@ namespace synapsys::controller {
         const QJsonObject body{ {"invites", liveInvitesJson(ctx)} };
         for (const auto& target : targets) {
             if (!model::hasPermission(ctx.roles.serverPermissions(target.userId), model::CreateInvites)) continue;
-            target.channel->layer->sendSecure(target.channel->socket(), MAGIC_INVITES_CHANGED, 0, body);
+            target.channel->layer->sendSecure(target.channel->socket(), Magic::InvitesChanged, 0, body);
         }
     }
 

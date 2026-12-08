@@ -43,7 +43,7 @@ namespace {
     std::optional<QString> labelFrom(const QJsonValue& v) {
         if (!v.isString()) return std::nullopt;
         const QString label = v.toString();
-        if (!label.isEmpty() && !lists::isId(label)) return std::nullopt;
+        if (!label.isEmpty() && !model::ids::isShortId(label)) return std::nullopt;
         return label;
     }
 
@@ -164,7 +164,7 @@ void ListsHandler::handleCreate(ClientRequest& r) {
     const int repeat = r.body["repeat"].toInt(lists::NoRepeat);
     if (repeat < lists::NoRepeat || repeat >= lists::kRepeats) return r.fail(ErrorCode::InvalidFormat);
     if (repeat != lists::NoRepeat && due.isEmpty()) return r.fail(ErrorCode::DueRequired);
-    if (channel == 0 || !lists::isId(column) || !checks || !label || !lists::isDue(due)
+    if (channel == 0 || !model::ids::isShortId(column) || !checks || !label || !lists::isDue(due)
         || !textIn(r.body["title"], lists::kMaxSealedTitleChars) || !textIn(r.body["content"], lists::kMaxSealedContentChars))
         return r.fail(ErrorCode::InvalidFormat);
     if (!assignee) return r.fail(ErrorCode::AssigneeInvalid);
@@ -263,7 +263,7 @@ void ListsHandler::handleMove(ClientRequest& r) {
 
     const QString column = r.body["column"].toString();
     const int index = r.body["index"].toInt(-1);
-    if (itemId == 0 || !lists::isId(column) || index < 0 || index > lists::kMaxItems) return r.fail(ErrorCode::InvalidFormat);
+    if (itemId == 0 || !model::ids::isShortId(column) || index < 0 || index > lists::kMaxItems) return r.fail(ErrorCode::InvalidFormat);
 
     if (!r.budget(ctx.services.limiters[app::Limit::Chat], writeKey(r.userId))) return;
 
@@ -405,8 +405,8 @@ void ListsHandler::handleSettingsSave(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
 
     // At least one column, for what is in the list to be somewhere.
-    const auto columnIds = lists::idsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
-    const auto labelIds = lists::idsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
+    const auto columnIds = model::ids::shortIdsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
+    const auto labelIds = model::ids::shortIdsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
     if (channel == 0 || !columnIds || !labelIds || !textIn(r.body["content"], lists::kMaxSealedSettingsChars))
         return r.fail(ErrorCode::InvalidFormat);
 
@@ -510,8 +510,8 @@ void ListsHandler::handleTemplateApply(ClientRequest& r) {
     const uint64_t channel = r.named("channelId");
 
     // The settings as a settings save takes them; each sample as a new item, at most a template's worth.
-    const auto columnIds = lists::idsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
-    const auto labelIds = lists::idsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
+    const auto columnIds = model::ids::shortIdsFrom(r.body.value("columnIds"), 1, lists::kMaxColumns);
+    const auto labelIds = model::ids::shortIdsFrom(r.body.value("labelIds"), 0, lists::kMaxLabels);
     const QJsonArray samples = r.body["items"].toArray();
     if (channel == 0 || !columnIds || !labelIds || !textIn(r.body["content"], lists::kMaxSealedSettingsChars)
         || !r.body["items"].isArray() || samples.size() > lists::kMaxTemplateItems)
@@ -522,7 +522,7 @@ void ListsHandler::handleTemplateApply(ClientRequest& r) {
         const QJsonObject o = v.toObject();
         const auto checks = checksFrom(o["checks"]);
         const auto label = o.contains("label") ? labelFrom(o["label"]) : std::optional<QString>(QString());
-        if (!lists::isId(o["column"].toString()) || !checks || !label || !textIn(o["title"], lists::kMaxSealedTitleChars)
+        if (!model::ids::isShortId(o["column"].toString()) || !checks || !label || !textIn(o["title"], lists::kMaxSealedTitleChars)
             || !textIn(o["content"], lists::kMaxSealedContentChars))
             return r.fail(ErrorCode::InvalidFormat);
         MessageController::TemplateItem t;

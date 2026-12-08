@@ -15,7 +15,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief A list's items and settings: MAGIC_LIST_*. */
+    /** @brief A list's items and settings: Magic::List*. */
     class ListsHandler : public FramesOf<ListsHandler> {
     public:
         using FramesOf::FramesOf;
@@ -50,38 +50,38 @@ namespace synapsys::controller {
         /** @brief A list's columns and labels. */
         void handleSettingsSave(ClientRequest& r);
 
-        /** @brief MAGIC_LIST_TEMPLATES: the server's list templates, for whoever manages a list. */
+        /** @brief Magic::ListTemplates: the server's list templates, for whoever manages a list. */
         void handleTemplates(ClientRequest& r);
 
-        /** @brief MAGIC_LIST_TEMPLATE_SAVE: keeps a template for the whole server. */
+        /** @brief Magic::ListTemplateSave: keeps a template for the whole server. */
         void handleTemplateSave(ClientRequest& r);
 
-        /** @brief MAGIC_LIST_TEMPLATE_DELETE: removes one, by its maker or whoever manages channels server-wide. */
+        /** @brief Magic::ListTemplateDelete: removes one, by its maker or whoever manages channels server-wide. */
         void handleTemplateDelete(ClientRequest& r);
 
-        /** @brief MAGIC_LIST_TEMPLATE_APPLY: a template's columns, labels and sample items, sealed, into a list. */
+        /** @brief Magic::ListTemplateApply: a template's columns, labels and sample items, sealed, into a list. */
         void handleTemplateApply(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
             // Ids, a column, an index, a flag, a thread's name.
-            { MAGIC_LIST_GET,             MAGIC_LIST_GET_RESPONSE,             4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleGet> },
-            { MAGIC_LIST_ITEM,            MAGIC_LIST_ITEM_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleItem> },
-            { MAGIC_LIST_MOVE,            MAGIC_LIST_MOVE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleMove> },
-            { MAGIC_LIST_CHECK,           MAGIC_LIST_CHECK_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleCheck> },
-            { MAGIC_LIST_VOTE,            MAGIC_LIST_VOTE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleVote> },
-            { MAGIC_LIST_DELETE,          MAGIC_LIST_DELETE_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleDelete> },
-            { MAGIC_LIST_THREAD,          MAGIC_LIST_THREAD_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleThread> },
-            { MAGIC_LIST_TEMPLATES,       MAGIC_LIST_TEMPLATES_RESPONSE,       4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplates> },
-            { MAGIC_LIST_TEMPLATE_DELETE, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplateDelete> },
+            { Magic::ListGet,             Magic::ListGetResponse,             4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleGet> },
+            { Magic::ListItem,            Magic::ListItemResponse,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleItem> },
+            { Magic::ListMove,            Magic::ListMoveResponse,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleMove> },
+            { Magic::ListCheck,           Magic::ListCheckResponse,           4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleCheck> },
+            { Magic::ListVote,            Magic::ListVoteResponse,            4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleVote> },
+            { Magic::ListDelete,          Magic::ListDeleteResponse,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleDelete> },
+            { Magic::ListThread,          Magic::ListThreadResponse,          4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleThread> },
+            { Magic::ListTemplates,       Magic::ListTemplatesResponse,       4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplates> },
+            { Magic::ListTemplateDelete, Magic::ListTemplateDeleteResponse, 4 * KiB,    Access::LoggedIn, on<&ListsHandler::handleTemplateDelete> },
             // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
-            { MAGIC_LIST_CREATE,          MAGIC_LIST_CREATE_RESPONSE,          320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleCreate> },
-            { MAGIC_LIST_EDIT,            MAGIC_LIST_EDIT_RESPONSE,            320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleEdit> },
+            { Magic::ListCreate,          Magic::ListCreateResponse,          320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleCreate> },
+            { Magic::ListEdit,            Magic::ListEditResponse,            320 * KiB,  Access::LoggedIn, on<&ListsHandler::handleEdit> },
             // A list's sealed columns and labels, and their ids.
-            { MAGIC_LIST_SETTINGS_SAVE,   MAGIC_LIST_SETTINGS_SAVE_RESPONSE,   96 * KiB,   Access::LoggedIn, on<&ListsHandler::handleSettingsSave> },
+            { Magic::ListSettingsSave,   Magic::ListSettingsSaveResponse,   96 * KiB,   Access::LoggedIn, on<&ListsHandler::handleSettingsSave> },
             // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
-            { MAGIC_LIST_TEMPLATE_SAVE,   MAGIC_LIST_TEMPLATE_SAVE_RESPONSE,   80 * KiB,   Access::LoggedIn, on<&ListsHandler::handleTemplateSave> },
+            { Magic::ListTemplateSave,   Magic::ListTemplateSaveResponse,   80 * KiB,   Access::LoggedIn, on<&ListsHandler::handleTemplateSave> },
             // A list's sealed settings and the sample items of a template, each sealed.
-            { MAGIC_LIST_TEMPLATE_APPLY,  MAGIC_LIST_TEMPLATE_APPLY_RESPONSE,  1024 * KiB, Access::LoggedIn, on<&ListsHandler::handleTemplateApply> },
+            { Magic::ListTemplateApply,  Magic::ListTemplateApplyResponse,  1024 * KiB, Access::LoggedIn, on<&ListsHandler::handleTemplateApply> },
         };
     };
 }

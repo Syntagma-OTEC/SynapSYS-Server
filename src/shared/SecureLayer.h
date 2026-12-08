@@ -35,10 +35,10 @@ namespace synapsys::network {
         virtual ~FrameSink() = default;
 
         /** @brief Called with the send lock held (it keeps frames in sequence order), so it must never wait on the peer. */
-        virtual bool enqueue(quint32 magic, QByteArray&& frame) = 0;
+        virtual bool enqueue(Magic magic, QByteArray&& frame) = 0;
 
         /** @brief Called after enqueue, outside the lock: a sink may wait for the frame here without blocking others. */
-        virtual bool settle(quint32 magic) = 0;
+        virtual bool settle(Magic magic) = 0;
     };
 
     class SecureLayer {
@@ -135,14 +135,14 @@ namespace synapsys::network {
         const QByteArray& sessionBinding() const { return sessionBinding_; }
 
         /** @brief Encrypts a payload into one wire frame; sequence, magic, status and length are sealed with the body. */
-        QByteArray sealFrame(quint32 magic, quint8 status, const QByteArray& plaintext) {
+        QByteArray sealFrame(Magic magic, quint8 status, const QByteArray& plaintext) {
             std::lock_guard<std::mutex> lock(sendMutex_);
             return sealFrameUnlocked(magic, status, plaintext);
         }
 
     private:
         /** @brief sealFrame without the send lock. The caller holds it. */
-        QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
+        QByteArray sealFrameUnlocked(Magic magic, quint8 status, const QByteArray& plaintext) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot seal a frame");
 
@@ -154,7 +154,7 @@ namespace synapsys::network {
             QByteArray inner(static_cast<int>(padded), '\0');
             uchar* p = reinterpret_cast<uchar*>(inner.data());
             qToBigEndian<quint64>(sendSeq_, p);
-            qToBigEndian<quint32>(magic, p + 8);
+            qToBigEndian<quint32>(static_cast<quint32>(magic), p + 8);
             p[12] = status;
             qToBigEndian<quint32>(static_cast<quint32>(plaintext.size()), p + 13);
             memcpy(p + frame::kInnerHeaderSize, plaintext.constData(), static_cast<size_t>(plaintext.size()));
@@ -217,7 +217,7 @@ namespace synapsys::network {
                 throw std::runtime_error("Frame out of sequence - replayed, dropped or reordered");
             }
 
-            const quint32 magic  = qFromBigEndian<quint32>(p + 8);
+            const Magic magic  = static_cast<Magic>(qFromBigEndian<quint32>(p + 8));
             const quint8  status = p[12];
             const quint32 length = qFromBigEndian<quint32>(p + 13);
             const qint64 room = static_cast<qint64>(plain.size()) - frame::kInnerHeaderSize;
@@ -255,13 +255,13 @@ namespace synapsys::network {
          * @brief Encrypts and sends one frame. With a sink it returns without waiting, unless settle() chooses to.
          * Without one it blocks until written or kSendDeadlineSeconds pass, so callers must not hold a lock across it.
          */
-        bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
+        bool sendSecure(SocketType sock, Magic magic, quint8 status, const QJsonObject& payload) {
             // Serialized before the lock: only sealing and writing need it.
             return sendSecureJson(sock, magic, status, QJsonDocument(payload).toJson(QJsonDocument::Compact));
         }
 
         /** @brief As sendSecure() for a payload serialized once, for broadcasts. */
-        bool sendSecureJson(SocketType sock, quint32 magic, quint8 status, const QByteArray& json) {
+        bool sendSecureJson(SocketType sock, Magic magic, quint8 status, const QByteArray& json) {
             // Seal and write, or seal and queue, as one unit. Several threads send to one connection, and a frame
             // sealed with sequence N that reaches the socket after N+1, or interleaved with it, ends the connection.
             std::unique_lock<std::mutex> lock(sendMutex_);

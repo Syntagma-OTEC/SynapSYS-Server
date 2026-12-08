@@ -1057,7 +1057,7 @@ std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd
     answer.epoch = txEpoch;
     answer.itemsPerSecond = config_.linkRate;
     answer.mbPerMinute = static_cast<int>(config_.bytesPerMinute / (1024 * 1024));
-    if (!session->send(MAGIC_PLEXUS_LINK_HELLO_RESPONSE, helloJson(answer))) return nullptr;
+    if (!session->send(Magic::PlexusLinkHelloResponse, helloJson(answer))) return nullptr;
 
     // Kept for the hello deadline; past the cap the oldest waiting goes.
     std::shared_ptr<Session> evicted;
@@ -1080,20 +1080,20 @@ std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd
     return session;
 }
 
-PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& session, quint32 magic, const QByteArray& body,
+PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& session, Magic magic, const QByteArray& body,
                                               qint64 wireBytes) {
     if (!session || session->phase() == Session::Phase::Closed) return FrameResult::Close;
     session->lastHeardMs.store(steadyMs());
 
     // In the hello: the confirm, and nothing else.
     if (session->phase() == Session::Phase::Hello) {
-        if (session->role() != Session::Role::Answerer || magic != MAGIC_PLEXUS_LINK_CONFIRM) return FrameResult::Close;
+        if (session->role() != Session::Role::Answerer || magic != Magic::PlexusLinkConfirm) return FrameResult::Close;
         return confirm(session, body);
     }
 
     // The lane is told cheaply before admission by a "hub" key; the frame is parsed only once admitted, and one whose
     // keys then disagree is malformed.
-    const bool hubLive = magic == MAGIC_PLEXUS_LINK_LIVE && body.contains("\"hub\":");
+    const bool hubLive = magic == Magic::PlexusLinkLive && body.contains("\"hub\":");
     const bool fileLive = hubLive && hubFileFrame(body);   // Hub files, on budgets of their own.
 
     // The link's connection, or the newer one standing by while the older is asked whether it still answers.
@@ -1109,9 +1109,9 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
 
         // Items within the budgets the hello announced, live frames within their lane's, control frames within theirs.
         const qint64 now = steadyMs();
-        if (magic == MAGIC_PLEXUS_LINK_FRAME) {
+        if (magic == Magic::PlexusLinkFrame) {
             admitted = link->limiter.admitItem(wireBytes, now);
-        } else if (magic == MAGIC_PLEXUS_LINK_LIVE) {
+        } else if (magic == Magic::PlexusLinkLive) {
             TokenBucket& frames = fileLive ? link->fileInFrames : hubLive ? link->hubInFrames : link->liveInFrames;
             TokenBucket& bytes = fileLive ? link->fileInBytes : hubLive ? link->hubInBytes : link->liveInBytes;
             admitted = frames.has(1, now) && bytes.has(static_cast<double>(wireBytes), now);
@@ -1130,20 +1130,20 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
     }
 
     switch (magic) {
-        case MAGIC_PLEXUS_LINK_FRAME:
+        case Magic::PlexusLinkFrame:
             return receiveItem(link, session, body);
-        case MAGIC_PLEXUS_LINK_ACK:
+        case Magic::PlexusLinkAck:
             // What this side sends goes on the active connection only: a standby has nothing to acknowledge.
             return standby ? FrameResult::Keep : receiveAck(link, session, body);
-        case MAGIC_PLEXUS_LINK_PING: {
+        case Magic::PlexusLinkPing: {
             const auto nonce = exactBase64(QJsonDocument::fromJson(body).object().value(QStringLiteral("nonce")), 16);
             if (!nonce) return FrameResult::Close;
-            session->send(MAGIC_PLEXUS_LINK_PONG, QJsonObject{ {"nonce", QString::fromLatin1(nonce->toBase64())} });
+            session->send(Magic::PlexusLinkPong, QJsonObject{ {"nonce", QString::fromLatin1(nonce->toBase64())} });
             return FrameResult::Keep;
         }
-        case MAGIC_PLEXUS_LINK_PONG:
+        case Magic::PlexusLinkPong:
             return FrameResult::Keep;
-        case MAGIC_PLEXUS_LINK_LIVE:
+        case Magic::PlexusLinkLive:
             // Only on a link that agreed on call/v1 (hub/v1 for the hub lane), else an unknown frame; a standby carries none yet.
             if (!session->features.contains(hubLive ? kFeatureHub : kFeatureCall)) return FrameResult::Close;
             if (standby) return FrameResult::Keep;
@@ -1216,7 +1216,7 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
     }
     if (asked) {
         if (displaced && displaced != session) displaced->close();
-        asked->send(MAGIC_PLEXUS_LINK_PING, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
+        asked->send(Magic::PlexusLinkPing, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
         wake();
         return Promotion::Standby;
     }
@@ -1536,7 +1536,7 @@ bool PlexusLinks::sendHubLive(quint64 linkId, const QJsonObject& frame) {
         bytes.take(cost, now);
         session = link.active;
     }
-    return session->sendJson(MAGIC_PLEXUS_LINK_LIVE, json);
+    return session->sendJson(Magic::PlexusLinkLive, json);
 }
 
 void PlexusLinks::strikeLink(quint64 linkId, const char* why) {
@@ -1573,7 +1573,7 @@ bool PlexusLinks::sendLive(quint64 linkId, const QJsonObject& frame) {
         link.liveOutBytes.take(cost, now);
         session = link.active;
     }
-    return session->sendJson(MAGIC_PLEXUS_LINK_LIVE, json);
+    return session->sendJson(Magic::PlexusLinkLive, json);
 }
 
 void PlexusLinks::setCallsLive(quint64 linkId, bool live) {
@@ -1712,7 +1712,7 @@ void PlexusLinks::auditMedia(const QString& alias, const QByteArray& fingerprint
 void PlexusLinks::afterFrames(const std::shared_ptr<Session>& session) {
     if (!session || !session->ackDue) return;
     session->ackDue = false;
-    session->send(MAGIC_PLEXUS_LINK_ACK, QJsonObject{ {"upTo", static_cast<double>(session->ackUpTo)} });
+    session->send(Magic::PlexusLinkAck, QJsonObject{ {"upTo", static_cast<double>(session->ackUpTo)} });
 }
 
 void PlexusLinks::sessionAdopted(const std::shared_ptr<Session>&) {
@@ -1986,7 +1986,7 @@ void PlexusLinks::tickOnce() {
     }
 
     for (const auto& s : toClose) s->close();
-    for (const auto& s : toPing) s->send(MAGIC_PLEXUS_LINK_PING, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
+    for (const auto& s : toPing) s->send(Magic::PlexusLinkPing, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
     for (const auto& [link, standby] : toSwitch) switchTo(link, standby);
 
     // At most kMaxDials at once; the rest are taken up at a later tick. (The dial lock is never taken under mutex_.)
@@ -2187,7 +2187,7 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
         }
 
         // Sent only from this thread, so in order.
-        if (!session->send(MAGIC_PLEXUS_LINK_FRAME, frame)) return;
+        if (!session->send(Magic::PlexusLinkFrame, frame)) return;
     }
 }
 

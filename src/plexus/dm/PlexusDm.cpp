@@ -261,7 +261,7 @@ QString PlexusDm::askConsistency(const Route& route, uint64_t userId, const QStr
     p.consistency = true;
     p.question.userId = userId;
     p.question.deviceId = deviceId;
-    p.question.answerMagic = MAGIC_KEYLOG_CONSISTENCY_RESPONSE;
+    p.question.answerMagic = Magic::KeylogConsistencyResponse;
     p.from = from;
     p.to = to;
     p.deadlineMs = steadyMs() + kPendingTimeoutMs;
@@ -291,7 +291,7 @@ void PlexusDm::answer(const Pending& pending, quint8 statusByte, const QJsonObje
 void PlexusDm::fail(const Pending& pending, const QString& error) {
     const Question& q = pending.question;
     QJsonObject out;
-    if (q.answerMagic == MAGIC_PLEXUS_DM_LOOKUP_RESPONSE) {
+    if (q.answerMagic == Magic::PlexusDmLookupResponse) {
         // One shape for every reason: the name asked about and a status word, nothing more.
         out = QJsonObject{ {"name", q.name}, {"status", lookupStatus(error)} };
     } else if (pending.consistency) {
@@ -399,7 +399,7 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
             if (db_.queueDmMessageMailbox(from, key.deviceId, held, kMaxMessagesPerDevice, kMaxMessagesPerSender, &rowId)
                 == UserDatabase::MailboxResult::Queued)
                 frame = withMailboxRow(frame, rowId, "messages");
-            if (host_.toDevice) host_.toDevice(from, key.deviceId, MAGIC_DM_MESSAGE_SENT_COPY, 0, frame);
+            if (host_.toDevice) host_.toDevice(from, key.deviceId, Magic::DmMessageSentCopy, 0, frame);
         }
     }
     return {};
@@ -464,7 +464,7 @@ QString PlexusDm::end(const Route& route, uint64_t fromUserId, const QString& fr
     const QJsonObject toUs{ {"toServer", route.fp}, {"alias", route.alias}, {"fromUserId", QString::number(fromUserId)},
                             {"fromDeviceId", fromDeviceId}, {"toUserId", QString::number(toUserId)} };
     for (const QString& device : db_.deviceList(fromUserId).devices)
-        if (device != fromDeviceId) holdOwn(fromUserId, device, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toUs);
+        if (device != fromDeviceId) holdOwn(fromUserId, device, fromDeviceId, QStringLiteral("END"), Magic::DmSessionEnd, toUs);
     return QString();
 }
 
@@ -517,7 +517,7 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
             QJsonObject copy = remoteCopyFrame(route.fp, route.alias, send.toUserId, send.fromDeviceId, send.timestampMs,
                                                send.envelope.bodyJson(), key.toJson(), sendId);
             copy.insert(QStringLiteral("edit"), send.edit);
-            holdOwn(send.fromUserId, key.deviceId, send.fromDeviceId, QStringLiteral("COPY"), MAGIC_DM_MESSAGE_SENT_COPY, copy);
+            holdOwn(send.fromUserId, key.deviceId, send.fromDeviceId, QStringLiteral("COPY"), Magic::DmMessageSentCopy, copy);
         }
         return {};
     }
@@ -545,7 +545,7 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
         if (db_.queueDmMessageMailbox(send.fromUserId, key.deviceId, held, kMaxMessagesPerDevice, kMaxMessagesPerSender, &rowId)
             == UserDatabase::MailboxResult::Queued)
             frame = withMailboxRow(frame, rowId, "messages");
-        if (host_.toDevice) host_.toDevice(send.fromUserId, key.deviceId, MAGIC_DM_MESSAGE_SENT_COPY, 0, frame);
+        if (host_.toDevice) host_.toDevice(send.fromUserId, key.deviceId, Magic::DmMessageSentCopy, 0, frame);
     }
     return {};
 }
@@ -573,7 +573,7 @@ void PlexusDm::announceDeviceList(uint64_t userId, quint32 version) {
     }
 }
 
-void PlexusDm::holdOwn(uint64_t userId, const QString& deviceId, const QString& fromDeviceId, const QString& kind, quint32 magic,
+void PlexusDm::holdOwn(uint64_t userId, const QString& deviceId, const QString& fromDeviceId, const QString& kind, Magic magic,
                        const QJsonObject& payload) {
     // One status per send: a newer one replaces what is held of it.
     if (kind == QLatin1String("STATUS")) store_.dropHeldStatus(userId, deviceId, payload.value(QLatin1String("sendId")).toString());
@@ -593,7 +593,7 @@ void PlexusDm::status(const Route& route, uint64_t fromUserId, uint64_t toUserId
 
     // Every device of the sender keeps it until it acknowledges it, as other controls.
     for (const QString& device : db_.deviceList(fromUserId).devices)
-        holdOwn(fromUserId, device, device, QStringLiteral("STATUS"), MAGIC_PLEXUS_DM_STATUS, payload);
+        holdOwn(fromUserId, device, device, QStringLiteral("STATUS"), Magic::PlexusDmStatus, payload);
 }
 
 void PlexusDm::receipt(const Route& route, const QByteArray& sendId, uint64_t fromUserId, uint64_t toUserId) {
@@ -734,7 +734,7 @@ PlexusDm::Handled PlexusDm::onKeysAnswer(const Item& item) {
                                                                       {"to", static_cast<qint64>(head->size)},
                                                                       {"proof", proofJson(*a->witnessConsistency)} });
 
-    if (q.answerMagic == MAGIC_PLEXUS_DM_LOOKUP_RESPONSE) {
+    if (q.answerMagic == Magic::PlexusDmLookupResponse) {
         out.insert(QStringLiteral("name"), q.name);
         out.insert(QStringLiteral("status"), QStringLiteral("found"));
     } else {
@@ -828,7 +828,7 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
         case Delivered::Done:      break;
     }
 
-    const bool reached = pushControl(controls.front(), MAGIC_DM_REQUEST);
+    const bool reached = pushControl(controls.front(), Magic::DmRequest);
     if (req->first) {
         if (controls.front().rowId != 0 || reached) receipt(*r, req->first->sendId, from, to);
         else refuse(*r, req->first->sendId, from, to, QStringLiteral("MAILBOX_FULL"));
@@ -853,7 +853,7 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     const auto step = [&](QSqlDatabase& db) { return Store::acceptIn(db, c->toUserId, r->linkId, c->fromUserId, true); };
     if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step), Handled::Dropped)) return *h;
 
-    pushControl(controls.front(), MAGIC_DM_REQUEST_ACCEPT);
+    pushControl(controls.front(), Magic::DmRequestAccept);
 
     // The person who accepted now talks with the member: the member's profile goes to them. Not with the
     // request: their server keeps profiles only for conversations its member began or accepted.
@@ -876,7 +876,7 @@ PlexusDm::Handled PlexusDm::onReject(const Item& item) {
     std::vector<RemoteMessage> none;
     if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none), Handled::Taken)) return *h;
 
-    pushControl(controls.front(), MAGIC_DM_REQUEST_REJECT);
+    pushControl(controls.front(), Magic::DmRequestReject);
     return Handled::Taken;
 }
 
@@ -896,7 +896,7 @@ PlexusDm::Handled PlexusDm::onEnd(const Item& item) {
     const auto step = [&](QSqlDatabase& db) { return Store::dropIn(db, c->toUserId, r->linkId, c->fromUserId); };
     if (const auto h = finish(store_.deliver(r->linkId, c->id, c->fromUserId, controls, none, step), Handled::Dropped)) return *h;
 
-    for (const RemoteControl& control : controls) pushControl(control, MAGIC_DM_SESSION_END);
+    for (const RemoteControl& control : controls) pushControl(control, Magic::DmSessionEnd);
     store_.dropProfileIfUnused(r->linkId, c->fromUserId);
     return Handled::Taken;
 }
@@ -1012,7 +1012,7 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     bool full = false;
     if (!m->edit.isEmpty()) {
         if (attachments_ && !fresh.isEmpty()) attachments_->extendParked(fresh, QDateTime::currentDateTimeUtc().addSecs(kDmFileLifetimeSecs));
-        for (std::size_t i = 0; i < controls.size(); ++i) pushControl(mailboxOn ? heldControls[i] : controls[i], MAGIC_DM_MESSAGE_EDIT_RECEIVE);
+        for (std::size_t i = 0; i < controls.size(); ++i) pushControl(mailboxOn ? heldControls[i] : controls[i], Magic::DmMessageEditReceive);
         // An edit is told as taken, as a local one is: what it changes was delivered before.
         receipt(*r, m->sendId, from, to);
         return Handled::Taken;
@@ -1054,8 +1054,8 @@ std::optional<PlexusDm::Handled> PlexusDm::finish(Delivered delivered, std::opti
     return std::nullopt;
 }
 
-bool PlexusDm::pushControl(const RemoteControl& c, quint32 magic) {
-    if (!host_.toDevice || magic == 0) return false;
+bool PlexusDm::pushControl(const RemoteControl& c, Magic magic) {
+    if (!host_.toDevice || magic == Magic::None) return false;
     return host_.toDevice(c.toUserId, c.toDeviceId, magic, 0, c.rowId != 0 ? withMailboxRow(c.payload, c.rowId, "controls") : c.payload);
 }
 
@@ -1064,7 +1064,7 @@ bool PlexusDm::pushMessage(const Route& route, uint64_t fromUserId, const Remote
     QJsonObject frame = remoteReceiveFrame(route.fp, route.alias, fromUserId, m.fromDeviceId, m.timestampMs,
                                            QJsonObject{ {"ciphertext", m.ciphertext}, {"nonce", m.nonce} }, m.key.toJson(), m.sendId);
     if (m.rowId != 0) frame = withMailboxRow(frame, m.rowId, "messages");
-    return host_.toDevice(m.toUserId, m.toDeviceId, MAGIC_DM_MESSAGE_RECEIVE, 0, frame);
+    return host_.toDevice(m.toUserId, m.toDeviceId, Magic::DmMessageReceive, 0, frame);
 }
 
 PlexusDm::Handled PlexusDm::onDone(const Item& item) {
@@ -1119,7 +1119,7 @@ PlexusDm::Handled PlexusDm::onDevChange(const Item& item) {
     for (const uint64_t member : d->toUserIds)
         if (partners.contains(member)) told.insert(member);
     if (!told.isEmpty() && host_.toAccounts)
-        host_.toAccounts(told, MAGIC_DEVICE_LIST_CHANGED, QJsonObject{ {"server", r->fp}, {"alias", r->alias},
+        host_.toAccounts(told, Magic::DeviceListChanged, QJsonObject{ {"server", r->fp}, {"alias", r->alias},
                                                                       {"userId", QString::number(d->fromUserId)},
                                                                       {"version", static_cast<qint64>(d->version)} });
     return Handled::Taken;

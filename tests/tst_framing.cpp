@@ -19,7 +19,7 @@ using synapsys::network::SecureRequest;
 
 namespace {
     struct Frame {
-        quint32    magic;
+        Magic    magic;
         QByteArray body;
     };
 
@@ -60,18 +60,18 @@ namespace {
         }
 
         // Nothing may be left over: a whole number of frames went in.
-        if (!dataBuffer.isEmpty()) out.append({ 0xDEADBEEF, dataBuffer });
+        if (!dataBuffer.isEmpty()) out.append({ Magic{0xDEADBEEF}, dataBuffer });
         return out;
     }
 
     QVector<Frame> sampleFrames() {
         QVector<Frame> frames;
-        frames << Frame{ 0x00010001, QByteArrayLiteral("short") };
-        frames << Frame{ 0x10040001, QByteArray() };                       // empty body
-        frames << Frame{ 0x00EE0008, QByteArray(1, '\x00') };              // one NUL
-        frames << Frame{ 0x00CC0003, QByteArray(4096, 'x') };
-        frames << Frame{ 0x10FA0001, QByteArray(65535, 'y') };             // spans many reads
-        frames << Frame{ 0x00DD0001, QByteArrayLiteral("\xff\xfe\x00\x01 binary") };
+        frames << Frame{ Magic{0x00010001}, QByteArrayLiteral("short") };
+        frames << Frame{ Magic{0x10040001}, QByteArray() };                       // empty body
+        frames << Frame{ Magic{0x00EE0008}, QByteArray(1, '\x00') };              // one NUL
+        frames << Frame{ Magic{0x00CC0003}, QByteArray(4096, 'x') };
+        frames << Frame{ Magic{0x10FA0001}, QByteArray(65535, 'y') };             // spans many reads
+        frames << Frame{ Magic{0x00DD0001}, QByteArrayLiteral("\xff\xfe\x00\x01 binary") };
         return frames;
     }
 }
@@ -161,7 +161,7 @@ void TestFraming::randomSplits() {
 
 void TestFraming::aPartialFrameYieldsNothingYet() {
     QVector<Frame> one;
-    one << Frame{ 0x00010001, QByteArray(500, 'z') };
+    one << Frame{ Magic{0x00010001}, QByteArray(500, 'z') };
     Pair pair;
     const QByteArray wire = serialiseAll(one, pair.client);
 
@@ -188,8 +188,8 @@ void TestFraming::headerSplitAcrossReads() {
     // Two frames where the split lands inside the second one's header, the
     // case that breaks a parser which assumes a read starts on a boundary.
     Pair pair;
-    const QByteArray first  = pair.client.sealFrame(0x00010001, 0, QByteArrayLiteral("first"));
-    const QByteArray second = pair.client.sealFrame(0x00020001, 0, QByteArrayLiteral("second"));
+    const QByteArray first  = pair.client.sealFrame(Magic{0x00010001}, 0, QByteArrayLiteral("first"));
+    const QByteArray second = pair.client.sealFrame(Magic{0x00020001}, 0, QByteArrayLiteral("second"));
     const QByteArray wire = first + second;
 
     for (int into = 1; into < SecureRequest::kHeaderSize + AEAD_NONCE_SIZE; ++into) {
@@ -198,17 +198,17 @@ void TestFraming::headerSplitAcrossReads() {
         QCOMPARE(got.size(), 2);
         QCOMPARE(got[0].body, QByteArrayLiteral("first"));
         QCOMPARE(got[1].body, QByteArrayLiteral("second"));
-        QCOMPARE(got[1].magic, quint32(0x00020001));
+        QCOMPARE(got[1].magic, Magic{0x00020001});
     }
 }
 
 void TestFraming::paddingHidesHowLongABodyIs() {
     Pair pair;
     // Every body up to the smallest bucket comes out the same length.
-    const int smallest = pair.client.sealFrame(0x00070001, 0, QByteArray()).size();
+    const int smallest = pair.client.sealFrame(Magic{0x00070001}, 0, QByteArray()).size();
     QCOMPARE(smallest, SecureRequest::kHeaderSize + AEAD_NONCE_SIZE + 256 + 16);
     for (int n : { 1, 17, 100, 239 })
-        QCOMPARE(pair.client.sealFrame(0x00070001, 0, QByteArray(n, 'a')).size(), smallest);
+        QCOMPARE(pair.client.sealFrame(Magic{0x00070001}, 0, QByteArray(n, 'a')).size(), smallest);
 
     // Then powers of two, then multiples of 64 KiB.
     using synapsys::network::frame::paddedLength;
@@ -222,17 +222,17 @@ void TestFraming::paddingHidesHowLongABodyIs() {
 
 void TestFraming::whatAFrameIsIsOnlyKnownInside() {
     Pair pair;
-    QByteArray wire = pair.client.sealFrame(0x00040001, 7, QByteArrayLiteral("{\"content\":\"hi\"}"));
+    QByteArray wire = pair.client.sealFrame(Magic{0x00040001}, 7, QByteArrayLiteral("{\"content\":\"hi\"}"));
     SecureRequest req;
     int consumed = 0;
     QVERIFY(SecureRequest::deserializeAt(wire, 0, req, consumed));
 
     // Nothing of it before opening...
-    QCOMPARE(req.header.magic, quint32(0));
+    QCOMPARE(req.header.magic, Magic::None);
     QCOMPARE(req.header.status, quint8(0));
     // ...and all of it after.
     QCOMPARE(pair.server.openFrame(req), QByteArrayLiteral("{\"content\":\"hi\"}"));
-    QCOMPARE(req.header.magic, quint32(0x00040001));
+    QCOMPARE(req.header.magic, Magic{0x00040001});
     QCOMPARE(req.header.status, quint8(7));
 
     // Out of sequence: the same frame again does not open.

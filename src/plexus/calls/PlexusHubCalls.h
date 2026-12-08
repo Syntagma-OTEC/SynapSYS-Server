@@ -56,10 +56,10 @@ namespace synapsys::services {
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
         struct Host {
             /** @brief Sends a frame to one device's connection; false when it has none. */
-            std::function<bool(uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload)> toDevice;
+            std::function<bool(uint64_t userId, const QString& deviceId, Magic magic, quint8 status, const QJsonObject& payload)> toDevice;
 
             /** @brief Sends a frame to every session of these accounts; how many took it. */
-            std::function<int(const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload)> toAccounts;
+            std::function<int(const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload)> toAccounts;
 
             /** @brief Records an audit entry as @p actor (model::kAuditConsole for the server itself). */
             std::function<void(uint64_t actor, model::AuditAction action, const QJsonObject& details)> audit;

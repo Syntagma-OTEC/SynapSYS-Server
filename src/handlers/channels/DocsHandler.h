@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief A docs channel's tree and pages: MAGIC_DOCS_*. */
+    /** @brief A docs channel's tree and pages: Magic::Docs*. */
     class DocsHandler : public FramesOf<DocsHandler> {
     public:
         using FramesOf::FramesOf;
@@ -53,31 +53,31 @@ namespace synapsys::controller {
         /** @brief Deletes a page and what is inside it. */
         void handleDelete(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_ACCESS: sets a page's own access rows, with Manage Channels. */
+        /** @brief Magic::DocsAccess: sets a page's own access rows, with Manage Channels. */
         void handleAccess(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_TEMPLATES: a channel's templates, for whoever may write pages. */
+        /** @brief Magic::DocsTemplates: a channel's templates, for whoever may write pages. */
         void handleTemplates(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_TEMPLATE_SAVE: keeps a template, with Manage Channels. */
+        /** @brief Magic::DocsTemplateSave: keeps a template, with Manage Channels. */
         void handleTemplateSave(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_TEMPLATE_DELETE: removes a template, with Manage Channels. */
+        /** @brief Magic::DocsTemplateDelete: removes a template, with Manage Channels. */
         void handleTemplateDelete(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_COMMENTS: a page's comments and suggestions, for whoever reads it. */
+        /** @brief Magic::DocsComments: a page's comments and suggestions, for whoever reads it. */
         void handleComments(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_COMMENT_ADD: a new thread, suggestion or reply, from a reader with Send Messages. */
+        /** @brief Magic::DocsCommentAdd: a new thread, suggestion or reply, from a reader with Send Messages. */
         void handleCommentAdd(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_COMMENT_RESOLVE: resolves a thread or opens it again, by its author or the page's editors. */
+        /** @brief Magic::DocsCommentResolve: resolves a thread or opens it again, by its author or the page's editors. */
         void handleCommentResolve(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_COMMENT_DELETE: removes a comment, by its author or whoever manages pages and outranks them. */
+        /** @brief Magic::DocsCommentDelete: removes a comment, by its author or whoever manages pages and outranks them. */
         void handleCommentDelete(ClientRequest& r);
 
-        /** @brief MAGIC_DOCS_SUGGESTION_SETTLE: accepts or rejects a suggestion, by the page's editors. */
+        /** @brief Magic::DocsSuggestionSettle: accepts or rejects a suggestion, by the page's editors. */
         void handleSuggestionSettle(ClientRequest& r);
 
     private:
@@ -88,28 +88,28 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // Ids, a version, an index, a flag.
-            { MAGIC_DOCS_LIST,              MAGIC_DOCS_LIST_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleList> },
-            { MAGIC_DOCS_PAGE,              MAGIC_DOCS_PAGE_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handlePage> },
-            { MAGIC_DOCS_LOCK,              MAGIC_DOCS_LOCK_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleLock> },
-            { MAGIC_DOCS_MOVE,              MAGIC_DOCS_MOVE_RESPONSE,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleMove> },
-            { MAGIC_DOCS_HISTORY,           MAGIC_DOCS_HISTORY_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleHistory> },
-            { MAGIC_DOCS_VERSION,           MAGIC_DOCS_VERSION_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleVersion> },
-            { MAGIC_DOCS_RESTORE,           MAGIC_DOCS_RESTORE_RESPONSE,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleRestore> },
-            { MAGIC_DOCS_DELETE,            MAGIC_DOCS_DELETE_RESPONSE,            4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleDelete> },
-            { MAGIC_DOCS_TEMPLATES,         MAGIC_DOCS_TEMPLATES_RESPONSE,         4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplates> },
-            { MAGIC_DOCS_TEMPLATE_DELETE,   MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplateDelete> },
-            { MAGIC_DOCS_COMMENTS,          MAGIC_DOCS_COMMENTS_RESPONSE,          4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleComments> },
-            { MAGIC_DOCS_COMMENT_RESOLVE,   MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentResolve> },
-            { MAGIC_DOCS_COMMENT_DELETE,    MAGIC_DOCS_COMMENT_DELETE_RESPONSE,    4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentDelete> },
-            { MAGIC_DOCS_SUGGESTION_SETTLE, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleSuggestionSettle> },
+            { Magic::DocsList,              Magic::DocsListResponse,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleList> },
+            { Magic::DocsPage,              Magic::DocsPageResponse,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handlePage> },
+            { Magic::DocsLock,              Magic::DocsLockResponse,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleLock> },
+            { Magic::DocsMove,              Magic::DocsMoveResponse,              4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleMove> },
+            { Magic::DocsHistory,           Magic::DocsHistoryResponse,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleHistory> },
+            { Magic::DocsVersion,           Magic::DocsVersionResponse,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleVersion> },
+            { Magic::DocsRestore,           Magic::DocsRestoreResponse,           4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleRestore> },
+            { Magic::DocsDelete,            Magic::DocsDeleteResponse,            4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleDelete> },
+            { Magic::DocsTemplates,         Magic::DocsTemplatesResponse,         4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplates> },
+            { Magic::DocsTemplateDelete,   Magic::DocsTemplateDeleteResponse,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleTemplateDelete> },
+            { Magic::DocsComments,          Magic::DocsCommentsResponse,          4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleComments> },
+            { Magic::DocsCommentResolve,   Magic::DocsCommentResolveResponse,   4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentResolve> },
+            { Magic::DocsCommentDelete,    Magic::DocsCommentDeleteResponse,    4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleCommentDelete> },
+            { Magic::DocsSuggestionSettle, Magic::DocsSuggestionSettleResponse, 4 * KiB,    Access::LoggedIn, on<&DocsHandler::handleSuggestionSettle> },
             // A page's sealed title and words at their longest, four bytes a character, and its new files' ids.
-            { MAGIC_DOCS_CREATE,            MAGIC_DOCS_CREATE_RESPONSE,            1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleCreate> },
-            { MAGIC_DOCS_SAVE,              MAGIC_DOCS_SAVE_RESPONSE,              1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleSave> },
-            { MAGIC_DOCS_TEMPLATE_SAVE,     MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE,     1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleTemplateSave> },
+            { Magic::DocsCreate,            Magic::DocsCreateResponse,            1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleCreate> },
+            { Magic::DocsSave,              Magic::DocsSaveResponse,              1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleSave> },
+            { Magic::DocsTemplateSave,     Magic::DocsTemplateSaveResponse,     1536 * KiB, Access::LoggedIn, on<&DocsHandler::handleTemplateSave> },
             // A page's rows: twenty-five roles, each an id and two numbers.
-            { MAGIC_DOCS_ACCESS,            MAGIC_DOCS_ACCESS_RESPONSE,            8 * KiB,    Access::LoggedIn, on<&DocsHandler::handleAccess> },
+            { Magic::DocsAccess,            Magic::DocsAccessResponse,            8 * KiB,    Access::LoggedIn, on<&DocsHandler::handleAccess> },
             // A comment: its sealed words, quote and new text, and its place.
-            { MAGIC_DOCS_COMMENT_ADD,       MAGIC_DOCS_COMMENT_ADD_RESPONSE,       32 * KiB,   Access::LoggedIn, on<&DocsHandler::handleCommentAdd> },
+            { Magic::DocsCommentAdd,       Magic::DocsCommentAddResponse,       32 * KiB,   Access::LoggedIn, on<&DocsHandler::handleCommentAdd> },
         };
     };
 }

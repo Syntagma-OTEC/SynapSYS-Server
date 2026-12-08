@@ -91,7 +91,7 @@ namespace {
         const uint64_t channel = post->channelId;
         const auto failed = [&](const QString& reason) {
             ctx.messageController.attachments().removeForMessages({ id });
-            sendToUser(ctx, post->authorId, MAGIC_POST_SCHEDULED_UPDATE,
+            sendToUser(ctx, post->authorId, Magic::PostScheduledUpdate,
                        { {"channelId", QString::number(channel)}, {"failed", true}, {"reason", reason} });
             ctx.messageController.announceScheduled(channel);
         };

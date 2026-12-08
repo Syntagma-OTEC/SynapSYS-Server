@@ -30,10 +30,10 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A channel id, or that and a role; one word for a hand.
-            { MAGIC_ROLEMENU_GET,  MAGIC_ROLEMENU_GET_RESPONSE,  4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handleGet> },
-            { MAGIC_ROLEMENU_PICK, MAGIC_ROLEMENU_PICK_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handlePick> },
+            { Magic::RolemenuGet,  Magic::RolemenuGetResponse,  4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handleGet> },
+            { Magic::RolemenuPick, Magic::RolemenuPickResponse, 4 * KiB,   Access::LoggedIn, on<&RoleMenuHandler::handlePick> },
             // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
-            { MAGIC_ROLEMENU_SAVE, MAGIC_ROLEMENU_SAVE_RESPONSE, 128 * KiB, Access::LoggedIn, on<&RoleMenuHandler::handleSave> },
+            { Magic::RolemenuSave, Magic::RolemenuSaveResponse, 128 * KiB, Access::LoggedIn, on<&RoleMenuHandler::handleSave> },
         };
     };
 

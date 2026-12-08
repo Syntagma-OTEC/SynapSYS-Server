@@ -239,7 +239,7 @@ namespace synapsys::services {
         /** @brief Blocks or unblocks a server by fingerprint, or by alias with @p aliasAllowed (the console); @p shownFingerprint gets it formatted. */
         QString setBlocked(const QString& target, bool blocked, uint64_t actor, bool aliasAllowed, QString* shownFingerprint = nullptr);
 
-        /** @brief The page's content: {ownFingerprint, max, links, blockedServers} as MAGIC_PLEXUS_LINKS_FETCH_RESPONSE has it. */
+        /** @brief The page's content: {ownFingerprint, max, links, blockedServers} as Magic::PlexusLinksFetchResponse has it. */
         QJsonObject describe() const;
 
         /** @brief /plexus status: the own fingerprint, then one line per link, or the one named. */
@@ -326,7 +326,7 @@ namespace synapsys::services {
                                                      std::shared_ptr<network::OutboundQueue> outbound);
 
         /** @brief One frame of @p wireBytes on a link connection, on its worker; Close ends it, Up when the confirm brought the link up. */
-        FrameResult onFrame(const std::shared_ptr<plexus::Session>& session, quint32 magic, const QByteArray& body, qint64 wireBytes);
+        FrameResult onFrame(const std::shared_ptr<plexus::Session>& session, Magic magic, const QByteArray& body, qint64 wireBytes);
 
         /** @brief After a batch of frames: sends the acknowledgement it earned, if any. */
         void afterFrames(const std::shared_ptr<plexus::Session>& session);

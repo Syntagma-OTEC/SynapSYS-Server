@@ -28,8 +28,8 @@ namespace synapsys::controller {
         void handleMedia(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_GIF_SEARCH, MAGIC_GIF_SEARCH_RESPONSE, kAnyBody, Access::LoggedIn, on<&GifHandler::handleSearch> },
-            { MAGIC_GIF_MEDIA,  0,                         kAnyBody, Access::LoggedIn, on<&GifHandler::handleMedia> },
+            { Magic::GifSearch, Magic::GifSearchResponse, kAnyBody, Access::LoggedIn, on<&GifHandler::handleSearch> },
+            { Magic::GifMedia,  Magic::None,              kAnyBody, Access::LoggedIn, on<&GifHandler::handleMedia> },
         };
     };
 

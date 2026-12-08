@@ -35,6 +35,8 @@
 #include <optional>
 #include <shared_mutex>
 
+enum class Magic : quint32;
+
 namespace synapsys::model { struct ServerContext; }
 
 namespace synapsys::controller {
@@ -399,7 +401,7 @@ namespace synapsys::controller {
         void broadcastNow();
 
         /** @brief Sends a frame to every manager online; one who can't see @p channel gets it without args.channel. */
-        void sendToManagers(quint32 magic, const QJsonObject& body, uint64_t channel = 0);
+        void sendToManagers(Magic magic, const QJsonObject& body, uint64_t channel = 0);
 
         /** @brief A role given for a while is taken back when the time is up. */
         void armWait(const services::MessageDatabase::ReflexWait& wait);

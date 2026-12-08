@@ -263,7 +263,7 @@ namespace {
 
     /** @brief Reads and opens one frame of at most @p maxBody bytes; false on a timeout, an end, or a frame too large or unopenable. */
     bool readFrame(Socket& socket, network::SecureLayer& layer, QByteArray& buffer, int maxBody, Clock::time_point deadline,
-                   quint32* magic, QByteArray* body, bool* closed) {
+                   Magic* magic, QByteArray* body, bool* closed) {
         *closed = false;
         for (;;) {
             if (buffer.size() >= SecureRequest::kHeaderSize) {
@@ -437,13 +437,13 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     }
 
     // Who is on the other end: its signature over this handshake, by the key it names.
-    if (!socket.sendAll(layer->sealFrame(MAGIC_SERVER_INFO_REQUEST, 0, QByteArrayLiteral("{}")), deadline))
+    if (!socket.sendAll(layer->sealFrame(Magic::ServerInfoRequest, 0, QByteArrayLiteral("{}")), deadline))
         return stopping.load() ? stopped : unreachable(QStringLiteral("the connection ended during the handshake"));
 
-    quint32 magic = 0;
+    Magic magic{};
     QByteArray body;
     bool closed = false;
-    if (!readFrame(socket, *layer, buffer, kMaxServerInfoFrame, deadline, &magic, &body, &closed) || magic != MAGIC_SERVER_INFO)
+    if (!readFrame(socket, *layer, buffer, kMaxServerInfoFrame, deadline, &magic, &body, &closed) || magic != Magic::ServerInfo)
         return stopping.load() ? stopped : unreachable(QStringLiteral("the server did not say who it is"));
 
     const QJsonObject info = QJsonDocument::fromJson(body).object();
@@ -487,7 +487,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     // Signed first, by this side: the other answers nothing to a dialer that cannot prove a key it pinned.
     hello.signature = shared.sign(network::plexusLinkMessage(ownKey, *identityKey, hello.nonce, binding));
     if (hello.signature.isEmpty()) return stopped;
-    if (!socket.sendAll(layer->sealFrame(MAGIC_PLEXUS_LINK_HELLO, 0, QJsonDocument(helloJson(hello)).toJson(QJsonDocument::Compact)),
+    if (!socket.sendAll(layer->sealFrame(Magic::PlexusLinkHello, 0, QJsonDocument(helloJson(hello)).toJson(QJsonDocument::Compact)),
                         deadline))
         return stopping.load() ? stopped : unreachable(QStringLiteral("the connection ended during the hello"));
 
@@ -500,7 +500,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
         }
         return unreachable(QStringLiteral("no answer to the hello"));
     }
-    if (magic != MAGIC_PLEXUS_LINK_HELLO_RESPONSE) return unreachable(QStringLiteral("the hello was not answered as one"));
+    if (magic != Magic::PlexusLinkHelloResponse) return unreachable(QStringLiteral("the hello was not answered as one"));
 
     const auto answer = parseHello(QJsonDocument::fromJson(body).object(), true);
     if (!answer || answer->serverKey != *identityKey) return unreachable(QStringLiteral("the hello answer was malformed"));
@@ -515,7 +515,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     const QByteArray confirm = shared.sign(network::plexusLinkMessage(ownKey, answer->serverKey, answer->nonce, binding));
     if (confirm.isEmpty()) return stopped;
     const QJsonObject confirmBody{ {"signature", QString::fromLatin1(confirm.toBase64())} };
-    if (!socket.sendAll(layer->sealFrame(MAGIC_PLEXUS_LINK_CONFIRM, 0, QJsonDocument(confirmBody).toJson(QJsonDocument::Compact)), deadline))
+    if (!socket.sendAll(layer->sealFrame(Magic::PlexusLinkConfirm, 0, QJsonDocument(confirmBody).toJson(QJsonDocument::Compact)), deadline))
         return stopping.load() ? stopped : unreachable(QStringLiteral("the connection ended during the hello"));
 
     DialOutcome up;

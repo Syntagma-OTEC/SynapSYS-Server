@@ -1,6 +1,6 @@
 /**
  * @file DeviceState.h
- * @brief A connection's standing once it has named its device (MAGIC_DEVICE_HELLO); its direct-message rights follow from it.
+ * @brief A connection's standing once it has named its device (Magic::DeviceHello); its direct-message rights follow from it.
  * @author SashexSRB
  */
 

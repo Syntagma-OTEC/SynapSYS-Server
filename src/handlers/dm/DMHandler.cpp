@@ -95,22 +95,22 @@ namespace {
     }
 
     /** @brief The magic a mailbox control kind goes out as; 0 for a kind no longer queued. */
-    quint32 controlMagic(const QString& kind) {
-        if (kind == QLatin1String("REQUEST")) return MAGIC_DM_REQUEST;
-        if (kind == QLatin1String("ACCEPT"))  return MAGIC_DM_REQUEST_ACCEPT;
-        if (kind == QLatin1String("REJECT"))  return MAGIC_DM_REQUEST_REJECT;
-        if (kind == QLatin1String("END"))     return MAGIC_DM_SESSION_END;
-        if (kind == QLatin1String("EDIT"))    return MAGIC_DM_MESSAGE_EDIT_RECEIVE;
-        if (kind == QLatin1String("COPY"))    return MAGIC_DM_MESSAGE_SENT_COPY;
-        if (kind == QLatin1String("STATUS"))  return MAGIC_PLEXUS_DM_STATUS;   // what became of a send to a linked server
-        return 0;
+    Magic controlMagic(const QString& kind) {
+        if (kind == QLatin1String("REQUEST")) return Magic::DmRequest;
+        if (kind == QLatin1String("ACCEPT"))  return Magic::DmRequestAccept;
+        if (kind == QLatin1String("REJECT"))  return Magic::DmRequestReject;
+        if (kind == QLatin1String("END"))     return Magic::DmSessionEnd;
+        if (kind == QLatin1String("EDIT"))    return Magic::DmMessageEditReceive;
+        if (kind == QLatin1String("COPY"))    return Magic::DmMessageSentCopy;
+        if (kind == QLatin1String("STATUS"))  return Magic::PlexusDmStatus;   // what became of a send to a linked server
+        return Magic::None;
     }
 
     /**
      * @brief A message as its device receives it, live or held, with this device's key; @p magic: set to RECEIVE or SENT_COPY.
      * A row over a link, or a copy of one sent over it, carries that server and alias (@p label); empty once the link is gone.
      */
-    QJsonObject messageFrame(const UserDatabase::MailboxedDmMessage& m, const QString& toDeviceId, quint32* magic,
+    QJsonObject messageFrame(const UserDatabase::MailboxedDmMessage& m, const QString& toDeviceId, Magic* magic,
                              const std::function<std::optional<std::pair<QString, QString>>(quint64)>& label = {}) {
         devices::KeyEntry key;
         key.deviceId = toDeviceId;
@@ -128,11 +128,11 @@ namespace {
             if (!shown) return {};
             const QJsonObject body{ {"ciphertext", m.ciphertext}, {"nonce", m.nonce} };
             if (m.fromLinkId != 0) {
-                *magic = MAGIC_DM_MESSAGE_RECEIVE;
+                *magic = Magic::DmMessageReceive;
                 return services::plexusdm::remoteReceiveFrame(shown->first, shown->second, m.fromRemoteUser, m.fromDeviceId,
                                                               m.timestampMs, body, key.toJson(), m.sendId);
             }
-            *magic = MAGIC_DM_MESSAGE_SENT_COPY;
+            *magic = Magic::DmMessageSentCopy;
             return services::plexusdm::remoteCopyFrame(shown->first, shown->second, m.copyTo, m.fromDeviceId, m.timestampMs, body,
                                                        key.toJson(), m.sendId);
         }
@@ -145,10 +145,10 @@ namespace {
         };
         if (m.copyTo != 0) {
             frame["toUserId"] = QString::number(m.copyTo);
-            *magic = MAGIC_DM_MESSAGE_SENT_COPY;
+            *magic = Magic::DmMessageSentCopy;
         } else {
             frame["fromUserId"] = QString::number(m.fromUserId);
-            *magic = MAGIC_DM_MESSAGE_RECEIVE;
+            *magic = Magic::DmMessageReceive;
         }
         return frame;
     }
@@ -169,8 +169,8 @@ namespace {
             if (later()) return;
 
             const auto& m = held->control[held->nextControl++];
-            const quint32 magic = controlMagic(m.kind);
-            if (magic == 0) continue;   // a kind no longer queued; its row goes at the next acknowledgement
+            const Magic magic = controlMagic(m.kind);
+            if (magic == Magic::None) continue;   // a kind no longer queued; its row goes at the next acknowledgement
             secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(m.payload, m.id, "controls"));
             held->controlsSent = m.id;
         }
@@ -179,7 +179,7 @@ namespace {
             if (later()) return;
 
             const auto& m = held->messages[held->nextMessage++];
-            quint32 magic = 0;
+            Magic magic{};
             const QJsonObject frame = messageFrame(m, held->deviceId, &magic, held->label);
             if (!frame.isEmpty()) secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(frame, m.id, "messages"));
             held->messagesSent = m.id;
@@ -200,7 +200,7 @@ namespace {
      * Looked up under the lock, sent outside it: a send can block, and holding state.mutex wedges the accept thread.
      * Each channel is kept whole, so an ending connection cannot have its descriptor reissued mid-send.
      */
-    bool deliverToSessions(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& payload) {
+    bool deliverToSessions(ServerContext& ctx, uint64_t userId, Magic magic, const QJsonObject& payload) {
         return deliverToAccounts(ctx, QSet<uint64_t>{ userId }, magic, payload) > 0;
     }
 
@@ -292,11 +292,11 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
             case UserDatabase::KeyWrite::Same:
                 break;
             case UserDatabase::KeyWrite::Exists:
-                r.layer->sendSecure(r.socket, MAGIC_ERROR, 1, {{"error", text(ErrorCode::KeysExist)}});
+                r.layer->sendSecure(r.socket, Magic::Error, 1, {{"error", text(ErrorCode::KeysExist)}});
                 break;
             case UserDatabase::KeyWrite::Failed:
                 qWarning() << "Could not store the DM identity of" << userId;
-                r.layer->sendSecure(r.socket, MAGIC_ERROR, 1, {{"error", text(ErrorCode::ServerError)}});
+                r.layer->sendSecure(r.socket, Magic::Error, 1, {{"error", text(ErrorCode::ServerError)}});
                 break;
         }
         return;
@@ -312,7 +312,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
         if (cleared) releaseSyncPins(ctx, userId, syncPins);
     }
     if (!cleared) {
-        r.layer->sendSecure(r.socket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
+        r.layer->sendSecure(r.socket, Magic::DeviceHelloResponse, 1,
                             {{"error", text(ErrorCode::ServerError)}, {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
         return;
     }
@@ -327,7 +327,7 @@ void DMHandler::handleDmIdentityUpload(ClientRequest& r) {
     drain_.reset();
 
     // The last hello's unspent nonce, sent again as every hello answer does.
-    r.layer->sendSecure(r.socket, MAGIC_DEVICE_HELLO_RESPONSE, 0,
+    r.layer->sendSecure(r.socket, Magic::DeviceHelloResponse, 0,
                         {{"status", "success"}, {"state", "first"}, {"maxDevices", maxDevices()},
                          {"deviceNonce", QString::fromLatin1(r.client.deviceNonce.toBase64())}});
 
@@ -575,13 +575,13 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
                                         {"timestamp", QString::number(timestampMs)}, {"body", body}, {"key", key.toJson()},
                                         {"edit", messageId} };
                 relayOrQueueDmControl(fromUserId, key.deviceId, fromUserId, fromDeviceId, QStringLiteral("COPY"),
-                                      MAGIC_DM_MESSAGE_SENT_COPY, copy, true);
+                                      Magic::DmMessageSentCopy, copy, true);
             } else {
                 const QJsonObject changed{ {"fromUserId", QString::number(fromUserId)}, {"fromDeviceId", fromDeviceId},
                                            {"messageId", messageId}, {"timestamp", QString::number(timestampMs)},
                                            {"body", body}, {"key", key.toJson()} };
                 relayOrQueueDmControl(toUserId, key.deviceId, fromUserId, fromDeviceId, QStringLiteral("EDIT"),
-                                      MAGIC_DM_MESSAGE_EDIT_RECEIVE, changed);
+                                      Magic::DmMessageEditReceive, changed);
             }
         }
         return;
@@ -603,19 +603,22 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         held.copyTo = copyTo;
     };
 
-    // One's own control: held for each other device like sent copies, within the same mailbox share.
+    // A copy for one of the sender's own devices: held whatever the mailbox switch says, within one sender's share.
+    const auto toOwnDevice = [&](const devices::KeyEntry& key, uint64_t copyTo) {
+        fill(key, copyTo);
+        Magic magic{};
+        QJsonObject frame = messageFrame(held, key.deviceId, &magic);
+        quint64 rowId = 0;
+        if (ctx.userDatabase.queueDmMessageMailbox(fromUserId, key.deviceId, held, kMaxDmMailboxPerUser,
+                                                   kMaxDmMailboxPerSender, &rowId)
+            == UserDatabase::MailboxResult::Queued)
+            frame = withMailboxRow(frame, rowId, "messages");
+        deliverToDevice(ctx, fromUserId, key.deviceId, magic, frame);
+    };
+
+    // One's own control: held for each other device like sent copies.
     if (toSelf) {
-        for (const devices::KeyEntry& key : envelope.keys) {
-            fill(key, fromUserId);
-            quint32 magic = 0;
-            QJsonObject frame = messageFrame(held, key.deviceId, &magic);
-            quint64 rowId = 0;
-            if (ctx.userDatabase.queueDmMessageMailbox(fromUserId, key.deviceId, held, kMaxDmMailboxPerUser,
-                                                       kMaxDmMailboxPerSender, &rowId)
-                == UserDatabase::MailboxResult::Queued)
-                frame = withMailboxRow(frame, rowId, "messages");
-            deliverToDevice(ctx, fromUserId, key.deviceId, magic, frame);
-        }
+        for (const devices::KeyEntry& key : envelope.keys) toOwnDevice(key, fromUserId);
         return;
     }
 
@@ -627,7 +630,7 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         if (key.own) continue;
         fill(key, 0);
 
-        quint32 magic = 0;
+        Magic magic{};
         QJsonObject frame = messageFrame(held, key.deviceId, &magic);
         if (mailboxOn) {
             quint64 rowId = 0;
@@ -651,21 +654,9 @@ void DMHandler::relayMessage(ClientRequest& r, bool edit) {
         return;
     }
 
-    // The sender's other devices get copies, held whatever the mailbox switch says, within one sender's share so
-    // they cannot fill it.
-    for (const devices::KeyEntry& key : envelope.keys) {
-        if (!key.own) continue;
-        fill(key, toUserId);
-
-        quint32 magic = 0;
-        QJsonObject frame = messageFrame(held, key.deviceId, &magic);
-        quint64 rowId = 0;
-        if (ctx.userDatabase.queueDmMessageMailbox(fromUserId, key.deviceId, held, kMaxDmMailboxPerUser,
-                                                   kMaxDmMailboxPerSender, &rowId)
-            == UserDatabase::MailboxResult::Queued)
-            frame = withMailboxRow(frame, rowId, "messages");
-        deliverToDevice(ctx, fromUserId, key.deviceId, magic, frame);
-    }
+    // The sender's other devices get copies.
+    for (const devices::KeyEntry& key : envelope.keys)
+        if (key.own) toOwnDevice(key, toUserId);
 }
 
 void DMHandler::handleDmMailboxPrefUpdate(ClientRequest& r) {
@@ -683,7 +674,7 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
 
     // Each device keeps its own pool.
     const int opkCount = ctx.userDatabase.countOneTimePrekeys(userId, client.deviceId);
-    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
+    secureLayer->sendSecure(clientSocket, Magic::PrekeyCount, 0, {{"count", opkCount}});
 
     drain_ = std::make_shared<MailboxDrain>();
     drain_->userId = userId;
@@ -716,7 +707,7 @@ void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secure
 
         d.controlsRead = d.control.constLast().id;
         d.control.erase(std::remove_if(d.control.begin(), d.control.end(), [](const UserDatabase::DmControlMessage& m) {
-            return controlMagic(m.kind) == 0;
+            return controlMagic(m.kind) == Magic::None;
         }), d.control.end());
         if (!d.control.isEmpty()) d.pageTop = d.control.constLast().id;
     }
@@ -769,7 +760,7 @@ void DMHandler::handleDmMailboxAck(ClientRequest& r) {
 }
 
 void DMHandler::relayOrQueueDmControl(uint64_t toUserId, const QString& toDeviceId, uint64_t fromUserId,
-                                      const QString& fromDeviceId, const QString& kind, quint32 liveMagic,
+                                      const QString& fromDeviceId, const QString& kind, Magic liveMagic,
                                       const QJsonObject& relayPayload, bool alwaysHold)
 {
     // With the mailbox on it is held first and goes out with its row, as a message does, so a dying connection
@@ -796,7 +787,7 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, const QString& toDevice
 
 void DMHandler::handleDmRequest(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_ERROR);
+    r.answersOn(Magic::Error);
     uint64_t toUserId = 0;
     QString toDeviceId;
     if (!controlTarget(r, toUserId, toDeviceId)) return;
@@ -867,13 +858,13 @@ void DMHandler::handleDmRequest(ClientRequest& r) {
     // A replacement of a session the requester held, never a crossing of two first setups.
     relayPayload["replaces"]            = deviceSession && obj["replaces"].toBool(false);
 
-    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, fromDeviceId, QStringLiteral("REQUEST"), MAGIC_DM_REQUEST,
+    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, fromDeviceId, QStringLiteral("REQUEST"), Magic::DmRequest,
                           relayPayload, own);
 }
 
 void DMHandler::handleDmRequestAccept(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_ERROR);
+    r.answersOn(Magic::Error);
     uint64_t toUserId = 0;
     QString toDeviceId;
     if (!controlTarget(r, toUserId, toDeviceId)) return;
@@ -904,7 +895,7 @@ void DMHandler::handleDmRequestAccept(ClientRequest& r) {
     relayPayload["fromUserId"]   = QString::number(fromUserId);
     relayPayload["fromDeviceId"] = r.client.deviceId;
 
-    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("ACCEPT"), MAGIC_DM_REQUEST_ACCEPT,
+    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("ACCEPT"), Magic::DmRequestAccept,
                           relayPayload);
 }
 
@@ -933,7 +924,7 @@ void DMHandler::handleDmRequestReject(ClientRequest& r) {
     // Only that word is passed on, so the requester can ask again.
     if (unanswerable) relayPayload["reason"] = QStringLiteral("KEYS");
 
-    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("REJECT"), MAGIC_DM_REQUEST_REJECT,
+    relayOrQueueDmControl(toUserId, toDeviceId, fromUserId, r.client.deviceId, QStringLiteral("REJECT"), Magic::DmRequestReject,
                           relayPayload, own);
 }
 
@@ -956,13 +947,13 @@ void DMHandler::handleDmSessionEnd(ClientRequest& r) {
     const QString fromDeviceId = r.client.deviceId;
     const QJsonObject toThem{ {"fromUserId", QString::number(fromUserId)}, {"fromDeviceId", fromDeviceId} };
     for (const QString& device : ctx.userDatabase.deviceList(toUserId).devices)
-        relayOrQueueDmControl(toUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toThem);
+        relayOrQueueDmControl(toUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), Magic::DmSessionEnd, toThem);
 
     const QJsonObject toUs{ {"fromUserId", QString::number(fromUserId)}, {"fromDeviceId", fromDeviceId},
                             {"toUserId", QString::number(toUserId)} };
     for (const QString& device : ctx.userDatabase.deviceList(fromUserId).devices)
         if (device != fromDeviceId)
-            relayOrQueueDmControl(fromUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), MAGIC_DM_SESSION_END, toUs, true);
+            relayOrQueueDmControl(fromUserId, device, fromUserId, fromDeviceId, QStringLiteral("END"), Magic::DmSessionEnd, toUs, true);
 }
 
 void DMHandler::handleBlockSet(ClientRequest& r) {
@@ -1001,7 +992,7 @@ void DMHandler::handleBlockSet(ClientRequest& r) {
 
     r.ok({{"status", "success"}, {"userId", whoStr}});
 
-    deliverToSessions(ctx, by, MAGIC_BLOCKS_CHANGED,
+    deliverToSessions(ctx, by, Magic::BlocksChanged,
                       {{"userId", whoStr}, {"blocked", blocked}, {"at", QString::number(atMs)}});
 }
 

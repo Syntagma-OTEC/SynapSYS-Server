@@ -23,11 +23,11 @@ namespace synapsys::controller {
     public:
         using FramesOf::FramesOf;
 
-        /** @brief MAGIC_USER_MGMT_ACTION: applies an action once it is known and permitted, no self-lockout, the target exists and is outranked. */
+        /** @brief Magic::UserMgmtAction: applies an action once it is known and permitted, no self-lockout, the target exists and is outranked. */
         void handleUserManagement(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_USER_MGMT_ACTION, MAGIC_USER_MGMT_ACTION_RESPONSE, kAnyBody, Access::LoggedIn, on<&ModerationHandler::handleUserManagement> },
+            { Magic::UserMgmtAction, Magic::UserMgmtActionResponse, kAnyBody, Access::LoggedIn, on<&ModerationHandler::handleUserManagement> },
         };
     };
 

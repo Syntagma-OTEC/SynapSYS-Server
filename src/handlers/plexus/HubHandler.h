@@ -19,12 +19,12 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Test hooks only, magic kept out of the shared header: {ttlSeconds} -> {status, ttlSeconds} or {error}; 0 for the queue's own. */
-    inline constexpr quint32 kPlexusTestHubTtl = 0x001C00F3;
-    inline constexpr quint32 kPlexusTestHubTtlResponse = 0x101C00F3;
+    inline constexpr Magic kPlexusTestHubTtl = static_cast<Magic>(0x001C00F3);
+    inline constexpr Magic kPlexusTestHubTtlResponse = static_cast<Magic>(0x101C00F3);
 
     /** @brief Test hooks only: {stallSeconds (0: 15 minutes), holdPull}: a move copy's stall limit, and whether a move's target holds its pulls. */
-    inline constexpr quint32 kPlexusTestHubMove = 0x001C00F4;
-    inline constexpr quint32 kPlexusTestHubMoveResponse = 0x101C00F4;
+    inline constexpr Magic kPlexusTestHubMove = static_cast<Magic>(0x001C00F4);
+    inline constexpr Magic kPlexusTestHubMoveResponse = static_cast<Magic>(0x101C00F4);
 
     /** @brief The 0x1D frames. */
     class HubHandler : public FramesOf<HubHandler> {
@@ -62,40 +62,40 @@ namespace synapsys::controller {
         void admin(ClientRequest& r);
 
         /** @return A reply that answers on this connection later, if it is still there. */
-        services::PlexusHubs::Reply replyOn(SocketType socket, quint32 magic);
+        services::PlexusHubs::Reply replyOn(SocketType socket, Magic magic);
 
     public:
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_HUB_LIST,              MAGIC_HUB_LIST_RESPONSE,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_JOIN,              MAGIC_HUB_JOIN_RESPONSE,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_LEAVE,             MAGIC_HUB_LEAVE_RESPONSE,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_HISTORY,           MAGIC_HUB_HISTORY_RESPONSE,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_MEMBERS,           MAGIC_HUB_MEMBERS_RESPONSE,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_OP,                MAGIC_HUB_OP_RESPONSE,                kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_UNSEND,            MAGIC_HUB_UNSEND_RESPONSE,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_AVATAR,            MAGIC_HUB_AVATAR_RESPONSE,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_PINS,              MAGIC_HUB_PINS_RESPONSE,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_THREADS,           MAGIC_HUB_THREADS_RESPONSE,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ROLES,             MAGIC_HUB_ROLES_RESPONSE,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_SEARCH,            MAGIC_HUB_SEARCH_RESPONSE,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_TICKET,       MAGIC_HUB_CALL_TICKET_RESPONSE,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_JOINED,       MAGIC_HUB_CALL_JOINED_RESPONSE,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_LEAVE,        MAGIC_HUB_CALL_LEAVE_RESPONSE,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_SET,          MAGIC_HUB_CALL_SET_RESPONSE,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_MODERATE,     MAGIC_HUB_CALL_MODERATE_RESPONSE,     kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CALL_LIST,         MAGIC_HUB_CALL_LIST_RESPONSE,         kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ADMIN_ROLE,        MAGIC_HUB_ADMIN_ROLE_RESPONSE,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ADMIN_FETCH,       MAGIC_HUB_ADMIN_FETCH_RESPONSE,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_NEW,               MAGIC_HUB_NEW_RESPONSE,               kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_INVITE,            MAGIC_HUB_INVITE_RESPONSE,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ANSWER,            MAGIC_HUB_ANSWER_RESPONSE,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_WITHDRAW,          MAGIC_HUB_WITHDRAW_RESPONSE,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_REMOVE_SERVER,     MAGIC_HUB_REMOVE_SERVER_RESPONSE,     kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CLOSE,             MAGIC_HUB_CLOSE_RESPONSE,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_MAY_JOIN,          MAGIC_HUB_MAY_JOIN_RESPONSE,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_CHANNEL,           MAGIC_HUB_CHANNEL_RESPONSE,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ADMIN_MOVE,        MAGIC_HUB_ADMIN_MOVE_RESPONSE,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
-            { MAGIC_HUB_ADMIN_MOVE_ANSWER, MAGIC_HUB_ADMIN_MOVE_ANSWER_RESPONSE, kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubList,              Magic::HubListResponse,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubJoin,              Magic::HubJoinResponse,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubLeave,             Magic::HubLeaveResponse,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubHistory,           Magic::HubHistoryResponse,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubMembers,           Magic::HubMembersResponse,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubOp,                Magic::HubOpResponse,                kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubUnsend,            Magic::HubUnsendResponse,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAvatar,            Magic::HubAvatarResponse,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubPins,              Magic::HubPinsResponse,              kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubThreads,           Magic::HubThreadsResponse,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubRoles,             Magic::HubRolesResponse,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubSearch,            Magic::HubSearchResponse,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallTicket,       Magic::HubCallTicketResponse,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallJoined,       Magic::HubCallJoinedResponse,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallLeave,        Magic::HubCallLeaveResponse,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallSet,          Magic::HubCallSetResponse,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallModerate,     Magic::HubCallModerateResponse,     kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubCallList,         Magic::HubCallListResponse,         kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAdminRole,        Magic::HubAdminRoleResponse,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAdminFetch,       Magic::HubAdminFetchResponse,       kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubNew,               Magic::HubNewResponse,               kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubInvite,            Magic::HubInviteResponse,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAnswer,            Magic::HubAnswerResponse,            kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubWithdraw,          Magic::HubWithdrawResponse,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubRemoveServer,     Magic::HubRemoveServerResponse,     kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubClose,             Magic::HubCloseResponse,             kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubMayJoin,          Magic::HubMayJoinResponse,          kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubChannel,           Magic::HubChannelResponse,           kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAdminMove,        Magic::HubAdminMoveResponse,        kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
+            { Magic::HubAdminMoveAnswer, Magic::HubAdminMoveAnswerResponse, kAnyBody, Access::LoggedIn, on<&HubHandler::handle> },
         };
     };
 

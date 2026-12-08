@@ -27,8 +27,8 @@ namespace synapsys::controller {
     /** @brief One request, as the connection hands it to the frame's handler. */
     struct Request {
         model::ServerContext& ctx;
-        quint32 magic;
-        quint32 response;  ///< The row's.
+        Magic magic;
+        Magic response;  ///< The row's.
         const std::string& body;
         SocketType socket;
         model::Client& client;
@@ -43,8 +43,8 @@ namespace synapsys::controller {
     enum class Remote { None, Taken, Refused };
 
     struct FrameSpec {
-        quint32 magic;
-        quint32 response;  ///< What a refusal answers with; 0 for a frame nothing answers.
+        Magic magic;
+        Magic response;  ///< What a refusal answers with; 0 for a frame nothing answers.
         quint32 maxBody;   ///< Its body with the sequence number and tag, in bytes.
         Access access;
         Run run = nullptr;  ///< Null only for the link frames, which handlePlexusFrame() takes.
@@ -64,7 +64,7 @@ namespace synapsys::controller {
         void add(const FrameSpec* rows, std::size_t count, void* owner);
 
         /** @return The frame's route; null for one nothing here takes. */
-        const Route* find(quint32 magic) const;
+        const Route* find(Magic magic) const;
 
         std::size_t size() const { return rows_.size(); }
 

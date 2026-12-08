@@ -75,7 +75,7 @@ namespace synapsys::services::plexus {
         bool attached() const { return attached_.load(); }
 
         /** @brief Sends one frame; never waits for the peer. false when the connection is not there to take it. */
-        bool send(quint32 magic, const QJsonObject& body) {
+        bool send(Magic magic, const QJsonObject& body) {
             if (!attached() || phase() == Phase::Closed) return false;
 
             std::shared_ptr<network::SecureLayer> layer;
@@ -92,7 +92,7 @@ namespace synapsys::services::plexus {
         }
 
         /** @brief As send(), with the payload serialised already. */
-        bool sendJson(quint32 magic, const QByteArray& json) {
+        bool sendJson(Magic magic, const QByteArray& json) {
             if (!attached() || phase() == Phase::Closed) return false;
 
             std::shared_ptr<network::SecureLayer> layer;

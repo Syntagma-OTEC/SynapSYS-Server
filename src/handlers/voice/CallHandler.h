@@ -56,27 +56,27 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // A channel, an account, an action and two flags at most.
-            { MAGIC_CALL_TICKET,         MAGIC_CALL_TICKET_RESPONSE,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleTicket> },
-            { MAGIC_CALL_JOINED,         MAGIC_CALL_JOINED_RESPONSE,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleJoined> },
-            { MAGIC_CALL_LEAVE,          MAGIC_CALL_LEAVE_RESPONSE,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleLeave> },
-            { MAGIC_CALL_SELF,           MAGIC_CALL_SELF_RESPONSE,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleSelf> },
-            { MAGIC_CALL_MODERATE,       MAGIC_CALL_MODERATE_RESPONSE,       1 * KiB,  Access::LoggedIn, on<&CallHandler::handleModerate> },
-            { MAGIC_CALL_LIST,           MAGIC_CALL_LIST_RESPONSE,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleList> },
-            { MAGIC_CALL_ROOMS,          MAGIC_CALL_ROOMS_RESPONSE,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleRooms> },
-            { MAGIC_CALL_ROOM_DELETE,    MAGIC_CALL_ROOM_DELETE_RESPONSE,    1 * KiB,  Access::LoggedIn, on<&CallHandler::handleRoomDelete> },
-            { MAGIC_CALL_MOVE,           MAGIC_CALL_MOVE_RESPONSE,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleMove> },
-            { MAGIC_CALL_VOICE_SETTINGS, MAGIC_CALL_VOICE_SETTINGS_RESPONSE, 1 * KiB,  Access::LoggedIn, on<&CallHandler::handleVoiceSettings> },
-            { MAGIC_CALL_VOICE,          MAGIC_CALL_VOICE_RESPONSE,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleVoice> },
-            { MAGIC_CALL_STREAM,         MAGIC_CALL_STREAM_RESPONSE,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleStream> },
-            { MAGIC_CALL_DM_TICKET,      MAGIC_CALL_DM_TICKET_RESPONSE,      1 * KiB,  Access::LoggedIn, on<&CallHandler::handleDmTicket> },
+            { Magic::CallTicket,         Magic::CallTicketResponse,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleTicket> },
+            { Magic::CallJoined,         Magic::CallJoinedResponse,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleJoined> },
+            { Magic::CallLeave,          Magic::CallLeaveResponse,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleLeave> },
+            { Magic::CallSelf,           Magic::CallSelfResponse,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleSelf> },
+            { Magic::CallModerate,       Magic::CallModerateResponse,       1 * KiB,  Access::LoggedIn, on<&CallHandler::handleModerate> },
+            { Magic::CallList,           Magic::CallListResponse,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleList> },
+            { Magic::CallRooms,          Magic::CallRoomsResponse,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleRooms> },
+            { Magic::CallRoomDelete,    Magic::CallRoomDeleteResponse,    1 * KiB,  Access::LoggedIn, on<&CallHandler::handleRoomDelete> },
+            { Magic::CallMove,           Magic::CallMoveResponse,           1 * KiB,  Access::LoggedIn, on<&CallHandler::handleMove> },
+            { Magic::CallVoiceSettings, Magic::CallVoiceSettingsResponse, 1 * KiB,  Access::LoggedIn, on<&CallHandler::handleVoiceSettings> },
+            { Magic::CallVoice,          Magic::CallVoiceResponse,          1 * KiB,  Access::LoggedIn, on<&CallHandler::handleVoice> },
+            { Magic::CallStream,         Magic::CallStreamResponse,         1 * KiB,  Access::LoggedIn, on<&CallHandler::handleStream> },
+            { Magic::CallDmTicket,      Magic::CallDmTicketResponse,      1 * KiB,  Access::LoggedIn, on<&CallHandler::handleDmTicket> },
             // A room's name and roles; whisper targets, five of each kind.
-            { MAGIC_CALL_ROOM_SAVE,      MAGIC_CALL_ROOM_SAVE_RESPONSE,      4 * KiB,  Access::LoggedIn, on<&CallHandler::handleRoomSave> },
-            { MAGIC_CALL_TALK,           MAGIC_CALL_TALK_RESPONSE,           4 * KiB,  Access::LoggedIn, on<&CallHandler::handleTalk> },
+            { Magic::CallRoomSave,      Magic::CallRoomSaveResponse,      4 * KiB,  Access::LoggedIn, on<&CallHandler::handleRoomSave> },
+            { Magic::CallTalk,           Magic::CallTalkResponse,           4 * KiB,  Access::LoggedIn, on<&CallHandler::handleTalk> },
             // The same from a member's device, for a call hosted on a linked server.
-            { MAGIC_PLEXUS_CALL_TUNNEL,  0,                                  96 * KiB, Access::LoggedIn, on<&CallHandler::handleCallTunnel> },
+            { Magic::PlexusCallTunnel,  Magic::None,                       96 * KiB, Access::LoggedIn, on<&CallHandler::handleCallTunnel> },
             // A channel id, or that and a role; one word for a hand.
-            { MAGIC_CALL_HAND,           MAGIC_CALL_HAND_RESPONSE,           4 * KiB,  Access::LoggedIn, on<&CallHandler::handleHand> },
-            { MAGIC_CALL_WATCH,          MAGIC_CALL_WATCH_RESPONSE,          4 * KiB,  Access::LoggedIn, on<&CallHandler::handleWatch> },
+            { Magic::CallHand,           Magic::CallHandResponse,           4 * KiB,  Access::LoggedIn, on<&CallHandler::handleHand> },
+            { Magic::CallWatch,          Magic::CallWatchResponse,          4 * KiB,  Access::LoggedIn, on<&CallHandler::handleWatch> },
         };
     };
 

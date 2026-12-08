@@ -22,7 +22,7 @@ namespace synapsys::controller {
     public:
         static constexpr FrameSpec kFrames[] = {
             // Up to 200 operations: a layout of thousands of channels with every role's overwrites.
-            { MAGIC_CHANNEL_UPDATE,       MAGIC_CHANNEL_RESPONSE,         kLargestRequestBody, Access::LoggedIn, on<&ChannelBatchHandler::handleChannelUpdates> },
+            { Magic::ChannelUpdate,       Magic::ChannelResponse,         kLargestRequestBody, Access::LoggedIn, on<&ChannelBatchHandler::handleChannelUpdates> },
         };
     };
 

@@ -16,15 +16,15 @@ QString source(const QString& path) {
     return file.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(file.readAll()) : QString();
 }
 
-QString hex(quint32 v) { return QStringLiteral("0x%1").arg(v, 8, 16, QLatin1Char('0')); }
+QString hex(Magic v) { return QStringLiteral("0x%1").arg(static_cast<quint32>(v), 8, 16, QLatin1Char('0')); }
 
 /** @brief One row per magic, in the order SecureProtocol.h defines them. */
 QStringList rows() {
-    QList<QPair<QString, quint32>> magics;
-    for (const auto& m : QRegularExpression(QStringLiteral("^#define (MAGIC_\\w+)\\s+(0x[0-9A-Fa-f]+)u?\\b"),
+    QList<QPair<QString, Magic>> magics;
+    for (const auto& m : QRegularExpression(QStringLiteral("^    ([A-Z][a-z0-9]\\w*)\\s*= (0x[0-9A-Fa-f]+),"),
                                             QRegularExpression::MultilineOption)
                              .globalMatch(source(QStringLiteral("../src/shared/SecureProtocol.h")))) {
-        magics.append({ m.captured(1), m.captured(2).toUInt(nullptr, 16) });
+        magics.append({ QStringLiteral("Magic::") + m.captured(1), static_cast<Magic>(m.captured(2).toUInt(nullptr, 16)) });
     }
 
     // Every row a connection adds: its own, then each handler's; one a magic, each with its handler.
@@ -55,7 +55,7 @@ QStringList rows() {
         const FrameSpec* row = route ? route->spec : nullptr;
         for (const FrameSpec& link : ClientConnection::kLinkFrames)
             if (!row && link.magic == magic) row = &link;
-        out << QStringLiteral("%1 %2 %3 %4 %5 %6 %7").arg(name, hex(magic), hex(row ? row->response : 0))
+        out << QStringLiteral("%1 %2 %3 %4 %5 %6 %7").arg(name, hex(magic), hex(row ? row->response : Magic::None))
                    .arg(int(row && row->access == Access::PreLogin)).arg(row ? row->maxBody : kAnyBody)
                    .arg(int(ClientConnection::isPlexusLinkMagic(magic))).arg(int(row && row->access == Access::DuringPasswordChange));
     }

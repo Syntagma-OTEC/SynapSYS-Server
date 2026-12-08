@@ -1055,7 +1055,7 @@ namespace synapsys::services::plexusdm {
 
     // --- Frames to a member's device --------------------------------------------------------------------
 
-    /** @brief A linked person's message as a device gets it: MAGIC_DM_MESSAGE_RECEIVE plus fromServer (64 hex), the operator's alias and sendId. */
+    /** @brief A linked person's message as a device gets it: Magic::DmMessageReceive plus fromServer (64 hex), the operator's alias and sendId. */
     inline QJsonObject remoteReceiveFrame(const QString& server, const QString& alias, uint64_t fromUserId, const QString& fromDeviceId,
                                           qint64 timestampMs, const QJsonObject& body, const QJsonObject& key, const QString& sendId) {
         return QJsonObject{ {"fromServer", server}, {"alias", alias}, {"fromUserId", QString::number(fromUserId)},
@@ -1063,7 +1063,7 @@ namespace synapsys::services::plexusdm {
                             {"key", key}, {"sendId", sendId} };
     }
 
-    /** @brief A copy of one's own message to a person on a linked server, for one's other devices (MAGIC_DM_MESSAGE_SENT_COPY). */
+    /** @brief A copy of one's own message to a person on a linked server, for one's other devices (Magic::DmMessageSentCopy). */
     inline QJsonObject remoteCopyFrame(const QString& server, const QString& alias, uint64_t toUserId, const QString& fromDeviceId,
                                        qint64 timestampMs, const QJsonObject& body, const QJsonObject& key, const QString& sendId) {
         return QJsonObject{ {"toServer", server}, {"alias", alias}, {"toUserId", QString::number(toUserId)},

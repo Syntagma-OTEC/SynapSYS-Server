@@ -28,7 +28,7 @@ namespace {
 OutboundQueue::OutboundQueue(std::shared_ptr<model::SocketHandle> handle, WantWrite wantWrite)
     : handle_(std::move(handle)), wantWrite_(std::move(wantWrite)) {}
 
-bool OutboundQueue::enqueue(quint32 /*magic*/, QByteArray&& frame) {
+bool OutboundQueue::enqueue(Magic /*magic*/, QByteArray&& frame) {
     bool notify = false;
     bool ok = false;
     {
@@ -42,7 +42,7 @@ bool OutboundQueue::enqueue(quint32 /*magic*/, QByteArray&& frame) {
 }
 
 bool OutboundQueue::enqueueRaw(QByteArray&& bytes) {
-    return enqueue(0, std::move(bytes));
+    return enqueue(Magic::None, std::move(bytes));
 }
 
 bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
@@ -108,7 +108,7 @@ OutboundQueue::WriteResult OutboundQueue::writeLocked() {
     return WriteResult::Drained;
 }
 
-bool OutboundQueue::settle(quint32 magic) {
+bool OutboundQueue::settle(Magic magic) {
     // Nobody waits here: a peer that stops reading would hold a shared worker for the
     // whole stall budget. Its own handler is held back once ahead instead, and a
     // connection ended from elsewhere gets its last notice through endAfterFlush().

@@ -388,7 +388,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
         return false;
     }
 
-    // A new account's first code: only with the password and into an empty slot; any other change goes through MAGIC_APOPTOSIS_SET.
+    // A new account's first code: only with the password and into an empty slot; any other change goes through Magic::ApoptosisSet.
     if (!proof.viaCode && slot.kind == UserDatabase::ApoptosisSlot::Kind::None && isTransportHash(firstCode)
         && firstCode != passwordHash) {
         try {
@@ -577,7 +577,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
 
-    // What this connection's MAGIC_DEVICE_HELLO signs: fresh per connection, so a hello is good on this one only.
+    // What this connection's Magic::DeviceHello signs: fresh per connection, so a hello is good on this one only.
     payload["deviceNonce"] = issueDeviceNonce(r.client);
 
     // Whether the account still keeps an older-format password or code; until not, the device also sends the old

@@ -81,8 +81,8 @@ namespace synapsys::controller {
         void sendRosterNow();
 
         /**
-         * @brief Sends each client what changed: all of it (MAGIC_USER_LIST_UPDATE) to a connection without a roster,
-         * else changed and removed entries (MAGIC_USER_LIST_DELTA), or nothing. Account ids only with ViewAccountIds.
+         * @brief Sends each client what changed: all of it (Magic::UserListUpdate) to a connection without a roster,
+         * else changed and removed entries (Magic::UserListDelta), or nothing. Account ids only with ViewAccountIds.
          */
         void broadcastActiveUsers();
     };

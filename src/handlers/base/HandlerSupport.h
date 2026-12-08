@@ -61,7 +61,7 @@ namespace synapsys::controller {
     /**
      * @brief Ends every session @p userId holds. @p exceptSocket: -1 for none. @p keepHash: sessions on it stay; empty for none.
      * Entries leave ServerState::clients under the lock first, so the login check fails before any is told;
-     * each then gets @p reasonCode on MAGIC_ERROR and shuts after its flush, not waited for. @return How many.
+     * each then gets @p reasonCode on Magic::Error and shuts after its flush, not waited for. @return How many.
      */
     int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1,
                                const QString& keepHash = {});
@@ -82,11 +82,11 @@ namespace synapsys::controller {
      */
     int bindDevice(ServerContext& ctx, model::Client& client, const QString& deviceId, model::DeviceState state);
 
-    /** @brief Bytes of the nonce a connection's MAGIC_DEVICE_HELLO signs. */
+    /** @brief Bytes of the nonce a connection's Magic::DeviceHello signs. */
     inline constexpr int kDeviceNonceBytes = 32;
 
     /**
-     * @brief Replaces the nonce the next MAGIC_DEVICE_HELLO signs. Spent by each hello, so a signature is good once on
+     * @brief Replaces the nonce the next Magic::DeviceHello signs. Spent by each hello, so a signature is good once on
      * one connection. Login and resume answers carry the first, each hello answer the next. Only the connection's own
      * record holds it: no other thread reads it. @return It, standard base64.
      */
@@ -100,11 +100,11 @@ namespace synapsys::controller {
                                  bool endChains, const QJsonObject& notice = {});
 
     /** @brief Sends a frame to a linked device's connection, looked up under the lock and sent outside it. @return Whether it took it. */
-    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload,
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, Magic magic, const QJsonObject& payload,
                          quint8 status = 0);
 
     /** @brief Sends a frame to every connection of every account in @p userIds. @return How many took it. */
-    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload);
+    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload);
 
     /**
      * @brief Sessions revoked since start; every ban, password change, recovery and deletion moves it. Only under ctx.state.mutex.
@@ -246,13 +246,13 @@ namespace synapsys::controller {
     int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms);
 
     /** @brief Sends one frame to every session of an account. @return How many. */
-    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body);
+    int sendToUser(ServerContext& ctx, uint64_t userId, Magic magic, const QJsonObject& body);
 
     /**
      * @brief Sends each account in @p bodies its own frame, to every session; one named twice gets the last.
      * One pass under the global lock for the whole set; the frames go after it is let go. @return How many.
      */
-    int sendToUsers(ServerContext& ctx, quint32 magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies);
+    int sendToUsers(ServerContext& ctx, Magic magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies);
 
     /** @return What deleting someone else's message of @p kind takes: its kind's Manage permission, else Manage Messages. */
     inline model::Permission moderationFor(const QString& kind) {

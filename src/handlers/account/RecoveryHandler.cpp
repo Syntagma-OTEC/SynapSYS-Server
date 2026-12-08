@@ -80,7 +80,7 @@ void RecoveryHandler::handleRecoveryRequest(ClientRequest& r) {
     QJsonObject payload;
     payload["challenge"] = challengeHex;
     payload["salt"]      = salt;
-    r.layer->sendSecure(r.socket, MAGIC_RECOVERY_CHALLENGE, 0, payload);
+    r.layer->sendSecure(r.socket, Magic::RecoveryChallenge, 0, payload);
 }
 
 void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {

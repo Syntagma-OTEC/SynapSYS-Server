@@ -4,7 +4,7 @@
  * @author SashexSRB
  *
  * An account's devices (up to MAX_DEVICES) are a list its identity key signs: the server keeps and checks it but cannot
- * add a device. A device id is the hash of the device's own key, proven by MAGIC_DEVICE_HELLO.
+ * add a device. A device id is the hash of the device's own key, proven by Magic::DeviceHello.
  */
 
 #pragma once
@@ -90,7 +90,7 @@ namespace synapsys::controller::devices {
         return QString::fromLatin1(hash.toHex());
     }
 
-    /** @brief A device naming itself, as MAGIC_DEVICE_HELLO carries it. */
+    /** @brief A device naming itself, as Magic::DeviceHello carries it. */
     struct Hello {
         QString deviceId;     ///< The device, the hash of devicePublicKey.
         QByteArray devicePublicKey; ///< The device's own Ed25519 key, 32 bytes.
@@ -132,7 +132,7 @@ namespace synapsys::controller::devices {
 
     // --- The list --------------------------------------------------------------
 
-    /** @brief A device list as MAGIC_DEVICE_LIST_PUBLISH carries it. */
+    /** @brief A device list as Magic::DeviceListPublish carries it. */
     struct ListPublish {
         quint32 version = 0;     ///< The new version.
         QStringList devices;     ///< The new list, sorted.
@@ -235,8 +235,9 @@ namespace synapsys::controller::devices {
     // --- Which frames a connection may send ------------------------------------
 
     /** @brief Whether @p magic is a request of the direct-message category (0xEE). */
-    inline bool isDmRequest(quint32 magic) {
-        return (magic & 0xFF000000u) == 0 && ((magic >> 16) & 0xFFu) == 0xEEu;
+    inline bool isDmRequest(Magic magic) {
+        const auto bits = static_cast<quint32>(magic);
+        return (bits & 0xFF000000u) == 0 && ((bits >> 16) & 0xFFu) == 0xEEu;
     }
 
     /**
@@ -247,23 +248,23 @@ namespace synapsys::controller::devices {
      * linked (LINK_WAIT); only a Linked one joins it (LINK_JOIN).
      * @return nullptr when allowed; DEVICE_REQUIRED or DEVICE_NOT_LINKED.
      */
-    inline const char* gateRefusal(quint32 magic, DeviceState state) {
+    inline const char* gateRefusal(Magic magic, DeviceState state) {
         if (!isDmRequest(magic)) return nullptr;
-        if (magic == MAGIC_DEVICE_HELLO || magic == MAGIC_DM_MAILBOX_PREF_UPDATE) return nullptr;
-        if (magic == MAGIC_KEYLOG_HEAD || magic == MAGIC_KEYLOG_CONSISTENCY) return nullptr;
+        if (magic == Magic::DeviceHello || magic == Magic::DmMailboxPrefUpdate) return nullptr;
+        if (magic == Magic::KeylogHead || magic == Magic::KeylogConsistency) return nullptr;
 
         switch (state) {
             case DeviceState::None:
                 return "DEVICE_REQUIRED";
             case DeviceState::Linked:
-                return magic == MAGIC_LINK_WAIT ? "DEVICE_NOT_LINKED" : nullptr;
+                return magic == Magic::LinkWait ? "DEVICE_NOT_LINKED" : nullptr;
             case DeviceState::First:
-                return magic == MAGIC_DM_KEY_UPLOAD || magic == MAGIC_DEVICE_LIST_PUBLISH || magic == MAGIC_PREKEY_UPLOAD
+                return magic == Magic::DmKeyUpload || magic == Magic::DeviceListPublish || magic == Magic::PrekeyUpload
                     ? nullptr : "DEVICE_NOT_LINKED";
             case DeviceState::Unlinked:
-                return magic == MAGIC_LINK_WAIT || magic == MAGIC_LINK_MSG || magic == MAGIC_LINK_END
-                        || magic == MAGIC_DEVICE_LIST_FETCH || magic == MAGIC_DM_KEY_UPLOAD
-                        || magic == MAGIC_DEVICE_LIST_PUBLISH
+                return magic == Magic::LinkWait || magic == Magic::LinkMsg || magic == Magic::LinkEnd
+                        || magic == Magic::DeviceListFetch || magic == Magic::DmKeyUpload
+                        || magic == Magic::DeviceListPublish
                     ? nullptr : "DEVICE_NOT_LINKED";
         }
         return "DEVICE_REQUIRED";

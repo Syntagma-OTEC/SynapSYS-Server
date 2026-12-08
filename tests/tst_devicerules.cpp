@@ -274,44 +274,44 @@ private slots:
 
     void framesByState() {
         // Before a device is named, nothing of direct messages but naming it and the mailbox switch.
-        QVERIFY(devices::gateRefusal(MAGIC_DEVICE_HELLO, DeviceState::None) == nullptr);
-        QVERIFY(devices::gateRefusal(MAGIC_DM_MAILBOX_PREF_UPDATE, DeviceState::None) == nullptr);
-        QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_DM_MESSAGE_SEND, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
-        QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_PREKEY_UPLOAD, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
+        QVERIFY(devices::gateRefusal(Magic::DeviceHello, DeviceState::None) == nullptr);
+        QVERIFY(devices::gateRefusal(Magic::DmMailboxPrefUpdate, DeviceState::None) == nullptr);
+        QCOMPARE(QString::fromLatin1(devices::gateRefusal(Magic::DmMessageSend, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
+        QCOMPARE(QString::fromLatin1(devices::gateRefusal(Magic::PrekeyUpload, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
 
         // The key log's heads and proofs are public: any state may ask (17b-2).
         for (const DeviceState state : { DeviceState::None, DeviceState::First, DeviceState::Unlinked, DeviceState::Linked }) {
-            QVERIFY(devices::gateRefusal(MAGIC_KEYLOG_HEAD, state) == nullptr);
-            QVERIFY(devices::gateRefusal(MAGIC_KEYLOG_CONSISTENCY, state) == nullptr);
+            QVERIFY(devices::gateRefusal(Magic::KeylogHead, state) == nullptr);
+            QVERIFY(devices::gateRefusal(Magic::KeylogConsistency, state) == nullptr);
         }
 
         // Other categories are never this rule's.
-        QVERIFY(devices::gateRefusal(MAGIC_CHAT_SEND, DeviceState::None) == nullptr);
-        QVERIFY(devices::gateRefusal(MAGIC_BLOCK_SET, DeviceState::Unlinked) == nullptr);
-        QVERIFY(!devices::isDmRequest(MAGIC_DM_MESSAGE_RECEIVE));
-        QVERIFY(devices::isDmRequest(MAGIC_LINK_MSG));
+        QVERIFY(devices::gateRefusal(Magic::ChatSend, DeviceState::None) == nullptr);
+        QVERIFY(devices::gateRefusal(Magic::BlockSet, DeviceState::Unlinked) == nullptr);
+        QVERIFY(!devices::isDmRequest(Magic::DmMessageReceive));
+        QVERIFY(devices::isDmRequest(Magic::LinkMsg));
 
         // The first device sets itself up.
-        for (const quint32 allowed : { MAGIC_DM_KEY_UPLOAD, MAGIC_DEVICE_LIST_PUBLISH, MAGIC_PREKEY_UPLOAD })
+        for (const Magic allowed : { Magic::DmKeyUpload, Magic::DeviceListPublish, Magic::PrekeyUpload })
             QVERIFY(devices::gateRefusal(allowed, DeviceState::First) == nullptr);
-        for (const quint32 refused : { MAGIC_DM_MESSAGE_SEND, MAGIC_PREKEY_BUNDLE_REQUEST, MAGIC_LINK_WAIT, MAGIC_LINK_JOIN,
-                                       MAGIC_DEVICE_LIST_FETCH, MAGIC_DM_REQUEST })
+        for (const Magic refused : { Magic::DmMessageSend, Magic::PrekeyBundleRequest, Magic::LinkWait, Magic::LinkJoin,
+                                       Magic::DeviceListFetch, Magic::DmRequest })
             QCOMPARE(QString::fromLatin1(devices::gateRefusal(refused, DeviceState::First)), QStringLiteral("DEVICE_NOT_LINKED"));
 
         // A device the list does not hold links, looks at its own list, or starts over; it may
         // send a list too, which the handler takes only with a backup code's admit token (17d-3).
-        for (const quint32 allowed : { MAGIC_LINK_WAIT, MAGIC_LINK_MSG, MAGIC_LINK_END, MAGIC_DEVICE_LIST_FETCH, MAGIC_DM_KEY_UPLOAD,
-                                       MAGIC_DEVICE_LIST_PUBLISH })
+        for (const Magic allowed : { Magic::LinkWait, Magic::LinkMsg, Magic::LinkEnd, Magic::DeviceListFetch, Magic::DmKeyUpload,
+                                       Magic::DeviceListPublish })
             QVERIFY(devices::gateRefusal(allowed, DeviceState::Unlinked) == nullptr);
-        for (const quint32 refused : { MAGIC_LINK_JOIN, MAGIC_PREKEY_UPLOAD, MAGIC_DM_MESSAGE_SEND,
-                                       MAGIC_DM_MAILBOX_ACK, MAGIC_PREKEY_BUNDLE_REQUEST })
+        for (const Magic refused : { Magic::LinkJoin, Magic::PrekeyUpload, Magic::DmMessageSend,
+                                       Magic::DmMailboxAck, Magic::PrekeyBundleRequest })
             QCOMPARE(QString::fromLatin1(devices::gateRefusal(refused, DeviceState::Unlinked)), QStringLiteral("DEVICE_NOT_LINKED"));
 
         // A linked device does everything but wait to be linked.
-        for (const quint32 allowed : { MAGIC_DM_MESSAGE_SEND, MAGIC_LINK_JOIN, MAGIC_LINK_MSG, MAGIC_DEVICE_LIST_PUBLISH,
-                                       MAGIC_PREKEY_BUNDLE_REQUEST, MAGIC_DM_MAILBOX_ACK })
+        for (const Magic allowed : { Magic::DmMessageSend, Magic::LinkJoin, Magic::LinkMsg, Magic::DeviceListPublish,
+                                       Magic::PrekeyBundleRequest, Magic::DmMailboxAck })
             QVERIFY(devices::gateRefusal(allowed, DeviceState::Linked) == nullptr);
-        QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_LINK_WAIT, DeviceState::Linked)), QStringLiteral("DEVICE_NOT_LINKED"));
+        QCOMPARE(QString::fromLatin1(devices::gateRefusal(Magic::LinkWait, DeviceState::Linked)), QStringLiteral("DEVICE_NOT_LINKED"));
     }
 
     void helloTellsLastActivityToTheAccountsOwnDevices() {

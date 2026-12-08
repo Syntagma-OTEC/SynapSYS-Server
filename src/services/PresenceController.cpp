@@ -170,8 +170,8 @@ void PresenceController::broadcastActiveUsersOrThrow() {
         const bool isFresh = fresh.count(t.channel->socket()) > 0;
         // Asked from memory, after the lock is dropped, like the entries above.
         const bool admin = hasPermission(context.roles.serverPermissions(t.userId), ViewAccountIds);
-        if (isFresh) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_UPDATE, 0, whole(admin));
-        else         t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_DELTA, 0, delta(admin));
+        if (isFresh) t.channel->layer->sendSecureJson(t.channel->socket(), Magic::UserListUpdate, 0, whole(admin));
+        else         t.channel->layer->sendSecureJson(t.channel->socket(), Magic::UserListDelta, 0, delta(admin));
     }
 }
 

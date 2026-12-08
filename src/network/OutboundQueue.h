@@ -80,10 +80,10 @@ namespace synapsys::network {
         OutboundQueue& operator=(const OutboundQueue&) = delete;
 
         /** @brief Queues one sealed frame, writing what the socket takes at once. Never waits; over the cap it is refused and the connection ended. @return false if over. */
-        bool enqueue(quint32 magic, QByteArray&& frame) override;
+        bool enqueue(Magic magic, QByteArray&& frame) override;
 
         /** @brief Whether the connection is still there for the frame just queued. Never waits, not even for its own handler (held back instead). */
-        bool settle(quint32 magic) override;
+        bool settle(Magic magic) override;
 
         /**
          * @brief Ends the connection once what is queued has left. Never waits.

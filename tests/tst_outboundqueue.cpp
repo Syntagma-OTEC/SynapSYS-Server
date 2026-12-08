@@ -51,7 +51,7 @@ private:
         const QByteArray frame(256 * 1024, 'x');
         while (!queue.ahead()) {
             QByteArray copy = frame;
-            QVERIFY(queue.enqueue(0, std::move(copy)));
+            QVERIFY(queue.enqueue(Magic::None, std::move(copy)));
         }
     }
 
@@ -66,7 +66,7 @@ private slots:
 
         // It used to wait here for up to the stall budget.
         const auto started = std::chrono::steady_clock::now();
-        QVERIFY(pair->queue->settle(0));
+        QVERIFY(pair->queue->settle(Magic::None));
         QVERIFY(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(500));
     }
 
@@ -150,7 +150,7 @@ private slots:
         pair->queue->endAfterFlush(std::chrono::milliseconds(OutboundQueue::kFinalFlushMs));
         QVERIFY(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(100));
         QVERIFY(pair->queue->ending());
-        QVERIFY(!pair->queue->enqueue(0, QByteArray("late")));
+        QVERIFY(!pair->queue->enqueue(Magic::None, QByteArray("late")));
 
         // A reading peer gets all of it, then the end.
         char buffer[65536];
@@ -184,7 +184,7 @@ private slots:
         pair->peer = -1;
 
         QTest::failOnWarning(QRegularExpression(QStringLiteral("Dropping socket")));
-        QVERIFY(!pair->queue->enqueue(0, QByteArray(64, 'x')));
+        QVERIFY(!pair->queue->enqueue(Magic::None, QByteArray(64, 'x')));
     }
 
     void aPeerThatStoppedReadingEndsWithAWarning() {

@@ -132,7 +132,7 @@ namespace {
 
 void ChatHandler::handleChat(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_ERROR);
+    r.answersOn(Magic::Error);
     if (!r.wellFormed) return;
     const QJsonObject& obj = r.body;
 
@@ -191,7 +191,7 @@ void ChatHandler::handleChat(ClientRequest& r) {
     QStringList forumTags;
     QString forumThreadName;
     if (forumPost) {
-        const auto tags = model::forum::tagIdsFrom(obj.value("tags"), model::forum::kMaxTagsPerPost);
+        const auto tags = model::ids::shortIdsFrom(obj.value("tags"), 0, model::forum::kMaxTagsPerPost);
         forumThreadName = cleanName(obj.value("threadName").toString());
         if (!tags || !obj.value("threadName").isString() || forumThreadName.isEmpty()
             || forumThreadName.size() > model::kThreadNameMax)
@@ -328,13 +328,13 @@ void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLaye
     }
     if (missed.isEmpty()) return;
 
-    secureLayer->sendSecure(clientSocket, MAGIC_THREAD_UPDATE, 0,
+    secureLayer->sendSecure(clientSocket, Magic::ThreadUpdate, 0,
                             {{"op", "unreached"}, {"threadId", QString::number(threadId)}, {"userIds", missed}});
 }
 
 void ChatHandler::handleMessageHistoryRequest(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_CHANNEL_HISTORY);
+    r.answersOn(Magic::ChannelHistory);
 
     if (!r.wellFormed || !r.body.contains("channelId")) return r.fail(ErrorCode::NoChannelid);
 
@@ -522,7 +522,7 @@ void ChatHandler::handleMessageLookup(ClientRequest& r) {
 
 void ChatHandler::handleMessageEdit(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_MSG_EDIT);
+    r.answersOn(Magic::MsgEdit);
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
@@ -603,7 +603,7 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
 
 void ChatHandler::handleMessageDelete(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_MSG_DELETE);
+    r.answersOn(Magic::MsgDelete);
 
     if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
 
@@ -716,7 +716,7 @@ void ChatHandler::handlePinSet(ClientRequest& r) {
         told["pinnedBy"] = QString::number(actorId);
         told["pinnedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     }
-    ctx.messageController.broadcastToChannel(told, MAGIC_PIN_BROADCAST, channelId.toULongLong());
+    ctx.messageController.broadcastToChannel(told, Magic::PinBroadcast, channelId.toULongLong());
     if (pin) ctx.messageController.postPinNotice(channelId, actorId, r.client.user.username(), messageId);
 
     // The audit names the message, never its text.
@@ -813,7 +813,7 @@ void ChatHandler::handleReactionSet(ClientRequest& r) {
 
     ctx.messageController.broadcastToChannel(QJsonObject{
         {"channelId", where}, {"messageId", messageId}, {"key", key},
-        {"userId", QString::number(userId)}, {"on", on} }, MAGIC_REACTION_BROADCAST, where.toULongLong());
+        {"userId", QString::number(userId)}, {"on", on} }, Magic::ReactionBroadcast, where.toULongLong());
 
     if (on && ctx.reflexes) ctx.reflexes->reactionAdded(userId, where.toULongLong(), messageId.toULongLong(), key);
 }
@@ -837,7 +837,7 @@ void ChatHandler::clearReaction(ClientRequest& r, const QString& messageId, cons
 
     ctx.messageController.broadcastToChannel(QJsonObject{
         {"channelId", where}, {"messageId", messageId}, {"key", key}, {"cleared", true} },
-        MAGIC_REACTION_BROADCAST, where.toULongLong());
+        Magic::ReactionBroadcast, where.toULongLong());
 
     // Audited like other moderation.
     const uint64_t place = auditPlaceOf(ctx, where.toULongLong());
@@ -1043,7 +1043,7 @@ void ChatHandler::sendFound(ClientRequest& r, int requestId,
 
 void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_MSG_BULK_DELETE);
+    r.answersOn(Magic::MsgBulkDelete);
 
     if (!r.wellFormed) return;
 
@@ -1124,7 +1124,7 @@ void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
 
 void ChatHandler::handleMessageBulkMove(ClientRequest& r) {
     if (!r.loggedIn()) return;
-    r.answersOn(MAGIC_MSG_BULK_MOVE);
+    r.answersOn(Magic::MsgBulkMove);
 
     if (!r.wellFormed) return;
 

@@ -335,7 +335,7 @@ void ThreadHandler::handleToForum(ClientRequest& r) {
 
     const uint64_t id = r.named("threadId");
     const uint64_t forum = idFrom(r.body["forumId"]);
-    const auto tags = forum::tagIdsFrom(r.body.value("tags"), forum::kMaxTagsPerPost);
+    const auto tags = model::ids::shortIdsFrom(r.body.value("tags"), 0, forum::kMaxTagsPerPost);
     if (id == 0 || forum == 0 || !tags) return r.fail(ErrorCode::InvalidFormat);
 
     const uint64_t actorId = r.userId;

@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief A media channel's gallery: MAGIC_MEDIA_*. */
+    /** @brief A media channel's gallery: Magic::Media*. */
     class MediaHandler : public FramesOf<MediaHandler> {
     public:
         using FramesOf::FramesOf;
@@ -37,11 +37,11 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A media channel, a kind and an item; an album.
-            { MAGIC_MEDIA_LIST,       MAGIC_MEDIA_LIST_RESPONSE,       4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleList> },
-            { MAGIC_MEDIA_ALBUMS,     MAGIC_MEDIA_ALBUMS_RESPONSE,     4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleAlbums> },
-            { MAGIC_MEDIA_ALBUM,      MAGIC_MEDIA_ALBUM_RESPONSE,      4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleAlbum> },
+            { Magic::MediaList,       Magic::MediaListResponse,       4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleList> },
+            { Magic::MediaAlbums,     Magic::MediaAlbumsResponse,     4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleAlbums> },
+            { Magic::MediaAlbum,      Magic::MediaAlbumResponse,      4 * KiB,  Access::LoggedIn, on<&MediaHandler::handleAlbum> },
             // An album's sealed name and up to its whole list of items.
-            { MAGIC_MEDIA_ALBUM_EDIT, MAGIC_MEDIA_ALBUM_EDIT_RESPONSE, 16 * KiB, Access::LoggedIn, on<&MediaHandler::handleAlbumEdit> },
+            { Magic::MediaAlbumEdit, Magic::MediaAlbumEditResponse, 16 * KiB, Access::LoggedIn, on<&MediaHandler::handleAlbumEdit> },
         };
     };
 }

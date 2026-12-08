@@ -29,17 +29,17 @@ namespace synapsys::controller {
         void handleAvatarRequest(ClientRequest& r);
 
     private:
-        /** @brief Hashes accepted in one MAGIC_AVATAR_REQUEST. */
+        /** @brief Hashes accepted in one Magic::AvatarRequest. */
         static constexpr int kMaxAvatarRequest = 64;
 
     public:
         static constexpr FrameSpec kFrames[] = {
             // A name, a password hash, an invite code, a signature, a set of backup-code verifiers.
-            { MAGIC_REGISTER,           MAGIC_REGISTER_RESPONSE,           16 * KiB, Access::PreLogin            , on<&AccountHandler::handleRegister> },
+            { Magic::Register,           Magic::RegisterResponse,           16 * KiB, Access::PreLogin            , on<&AccountHandler::handleRegister> },
             // Eight verifiers with their code and keyring wraps (48 KiB of base64), a recovery key, the password.
-            { MAGIC_BACKUP_REGENERATE,  MAGIC_BACKUP_REGENERATE_RESPONSE,  96 * KiB, Access::DuringPasswordChange, on<&AccountHandler::handleBackupCodeRegenerate> },
-            { MAGIC_RECOVERY_PROVISION, MAGIC_RECOVERY_PROVISION_RESPONSE, 96 * KiB, Access::LoggedIn            , on<&AccountHandler::handleRecoveryProvision> },
-            { MAGIC_AVATAR_REQUEST,     0,                                 kAnyBody, Access::LoggedIn            , on<&AccountHandler::handleAvatarRequest> },
+            { Magic::BackupRegenerate,  Magic::BackupRegenerateResponse,  96 * KiB, Access::DuringPasswordChange, on<&AccountHandler::handleBackupCodeRegenerate> },
+            { Magic::RecoveryProvision, Magic::RecoveryProvisionResponse, 96 * KiB, Access::LoggedIn            , on<&AccountHandler::handleRecoveryProvision> },
+            { Magic::AvatarRequest,     Magic::None,                      kAnyBody, Access::LoggedIn            , on<&AccountHandler::handleAvatarRequest> },
         };
     };
 

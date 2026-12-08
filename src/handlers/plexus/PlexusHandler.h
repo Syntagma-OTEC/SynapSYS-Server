@@ -3,7 +3,7 @@
  * @brief Server Settings › Plexus: the links, as an Administrator or the owner sees and changes them.
  *
  * Only theirs (else NO_PERMISSION), within the query budget; every change is audited and followed by
- * MAGIC_PLEXUS_LINKS_CHANGED. The test hook magics stay out of the shared header: without the hooks they are unknown.
+ * Magic::PlexusLinksChanged. The test hook magics stay out of the shared header: without the hooks they are unknown.
  */
 
 #pragma once
@@ -16,14 +16,14 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief Test hooks only: {alias, kind, body (base64), ttlSeconds?} -> {status, seq} or {error}. */
-    inline constexpr quint32 kPlexusTestEnqueue = 0x001C00F0;
-    inline constexpr quint32 kPlexusTestEnqueueResponse = 0x101C00F0;
+    inline constexpr Magic kPlexusTestEnqueue = static_cast<Magic>(0x001C00F0);
+    inline constexpr Magic kPlexusTestEnqueueResponse = static_cast<Magic>(0x101C00F0);
 
     /** @brief Test hooks only: {} -> {status, received: [...], expired: [...]}. */
-    inline constexpr quint32 kPlexusTestObserved = 0x001C00F1;
-    inline constexpr quint32 kPlexusTestObservedResponse = 0x101C00F1;
+    inline constexpr Magic kPlexusTestObserved = static_cast<Magic>(0x001C00F1);
+    inline constexpr Magic kPlexusTestObservedResponse = static_cast<Magic>(0x101C00F1);
 
-    /** @brief MAGIC_PLEXUS_LINKS_FETCH, _LINK_ADD, _LINK_REMOVE, _LINK_PAUSE, _LINK_APPROVE, _SERVER_BLOCK. */
+    /** @brief Magic::PlexusLinksFetch, _LINK_ADD, _LINK_REMOVE, _LINK_PAUSE, _LINK_APPROVE, _SERVER_BLOCK. */
     class PlexusHandler : public FramesOf<PlexusHandler> {
     public:
         using FramesOf::FramesOf;
@@ -58,17 +58,17 @@ namespace synapsys::controller {
 
     public:
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_PLEXUS_LINKS_FETCH,  MAGIC_PLEXUS_LINKS_FETCH_RESPONSE,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleFetch> },
-            { MAGIC_PLEXUS_LINK_ADD,     MAGIC_PLEXUS_LINK_ADD_RESPONSE,     kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleAdd> },
-            { MAGIC_PLEXUS_LINK_REMOVE,  MAGIC_PLEXUS_LINK_REMOVE_RESPONSE,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleRemove> },
-            { MAGIC_PLEXUS_LINK_PAUSE,   MAGIC_PLEXUS_LINK_PAUSE_RESPONSE,   kAnyBody, Access::LoggedIn, on<&PlexusHandler::handlePause> },
-            { MAGIC_PLEXUS_LINK_APPROVE, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleApprove> },
-            { MAGIC_PLEXUS_SERVER_BLOCK, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleBlock> },
-            { MAGIC_PLEXUS_USER_BLOCK,   MAGIC_PLEXUS_USER_BLOCK_RESPONSE,   4 * KiB,  Access::LoggedIn, on<&PlexusHandler::handleUserBlock> },
+            { Magic::PlexusLinksFetch,  Magic::PlexusLinksFetchResponse,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleFetch> },
+            { Magic::PlexusLinkAdd,     Magic::PlexusLinkAddResponse,     kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleAdd> },
+            { Magic::PlexusLinkRemove,  Magic::PlexusLinkRemoveResponse,  kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleRemove> },
+            { Magic::PlexusLinkPause,   Magic::PlexusLinkPauseResponse,   kAnyBody, Access::LoggedIn, on<&PlexusHandler::handlePause> },
+            { Magic::PlexusLinkApprove, Magic::PlexusLinkApproveResponse, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleApprove> },
+            { Magic::PlexusServerBlock, Magic::PlexusServerBlockResponse, kAnyBody, Access::LoggedIn, on<&PlexusHandler::handleBlock> },
+            { Magic::PlexusUserBlock,   Magic::PlexusUserBlockResponse,   4 * KiB,  Access::LoggedIn, on<&PlexusHandler::handleUserBlock> },
         };
     };
 
-    /** @brief Tells everyone online who may see the Plexus page that it changed (MAGIC_PLEXUS_LINKS_CHANGED). */
+    /** @brief Tells everyone online who may see the Plexus page that it changed (Magic::PlexusLinksChanged). */
     void plexusLinksChanged(ServerContext& ctx);
 
     /** @brief The operator blocked a person on another server (@p shown as PlexusDm::setUserBlock() names them): banned from every hub hosted here. */

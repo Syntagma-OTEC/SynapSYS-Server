@@ -31,13 +31,13 @@ namespace synapsys::model {
         bool away = false;  ///< Whether this session says its device has been left alone; see Presence.h.
         QString resumeChain; ///< The chain of resume tokens this session logged in on, or empty; see UserDatabase::resume().
         QString servedPictureHash; ///< The server's animated picture this connection was sent already; sent once.
-        uint64_t viewing = 0; ///< The channel this session shows, as it last said (MAGIC_VIEWING); 0 for none. Typing there reaches it.
+        uint64_t viewing = 0; ///< The channel this session shows, as it last said (Magic::Viewing); 0 for none. Typing there reaches it.
         bool viaCode = false; ///< Signed in with the account's Apoptosis Code, or resumed a chain that was; see AuthHandler::apoptosisJson().
         QByteArray powChallenge; ///< The proof of work the next password login on this connection must carry; empty for none.
         int powBits = 0;         ///< How many leading zero bits it asks for.
-        QString deviceId;        ///< The device this connection named (MAGIC_DEVICE_HELLO), 32 hex digits; empty before.
+        QString deviceId;        ///< The device this connection named (Magic::DeviceHello), 32 hex digits; empty before.
         DeviceState deviceState = DeviceState::None; ///< Whether that device is in the account's list; see DeviceState.h.
-        QByteArray deviceNonce;  ///< 32 random bytes the next MAGIC_DEVICE_HELLO signs; sent with the login and each hello answer, spent by each hello.
+        QByteArray deviceNonce;  ///< 32 random bytes the next Magic::DeviceHello signs; sent with the login and each hello answer, spent by each hello.
 
         /** @brief Constructs a Client object. */
         Client(SocketType s, const User& u) : socket(s), user(u) {}

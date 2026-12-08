@@ -78,7 +78,7 @@ namespace synapsys::services {
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
         struct Host {
             /** @brief Sends a frame to every session of these accounts; how many took it. */
-            std::function<int(const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload)> toAccounts;
+            std::function<int(const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload)> toAccounts;
 
             /** @brief Tells every member online the hub list changed (HUB_CHANGED). */
             std::function<void()> hubsChanged;

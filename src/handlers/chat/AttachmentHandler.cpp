@@ -529,7 +529,7 @@ void AttachmentHandler::fetchHubFile(ClientRequest& r) {
     ctx.plexusHubs->fetchFile(r.userId, hostFp, hub, id, index,
                               [weak](quint8 status, const QJsonObject& payload) {
         const auto channel = weak.lock();
-        if (channel && channel->usable()) channel->layer->sendSecure(channel->socket(), MAGIC_ATTACH_FETCH_RESPONSE, status, payload);
+        if (channel && channel->usable()) channel->layer->sendSecure(channel->socket(), Magic::AttachFetchResponse, status, payload);
     });
 }
 

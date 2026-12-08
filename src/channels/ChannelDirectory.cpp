@@ -652,7 +652,7 @@ void ChannelDirectory::pushTreesNow() {
     if (!roles_) {
         const QByteArray json = QJsonDocument(QJsonObject{ {"channels", whole} }).toJson(QJsonDocument::Compact);
         for (const auto& t : targets)
-            if (t.channel->layer) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, json);
+            if (t.channel->layer) t.channel->layer->sendSecureJson(t.channel->socket(), Magic::ChannelStructure, 0, json);
         return;
     }
 
@@ -802,7 +802,7 @@ void ChannelDirectory::pushTreesNow() {
                                                 .toJson(QJsonDocument::Compact));
         }
 
-        if (!t.channel->layer || !t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, *json))
+        if (!t.channel->layer || !t.channel->layer->sendSecureJson(t.channel->socket(), Magic::ChannelStructure, 0, *json))
             std::cerr << "Failed sending the channel tree to socket " << t.channel->socket() << std::endl;
     }
 }

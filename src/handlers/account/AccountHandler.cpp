@@ -95,7 +95,7 @@ namespace {
             // Behind: what is gathered goes now, the rest once the peer has taken it.
             if (network::OutboundQueue::ownerAhead()) {
                 if (!frame.isEmpty()) {
-                    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
+                    secureLayer->sendSecure(clientSocket, Magic::AvatarResponse, 0, {{"avatars", frame}});
                     frame = QJsonObject();
                     frameBytes = 0;
                 }
@@ -133,7 +133,7 @@ namespace {
                 }
 
                 if (!frame.isEmpty() && frameBytes + size > kAvatarFrameBytes) {
-                    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
+                    secureLayer->sendSecure(clientSocket, Magic::AvatarResponse, 0, {{"avatars", frame}});
                     frame = QJsonObject();
                     frameBytes = 0;
                 }
@@ -146,7 +146,7 @@ namespace {
         // Hashes with no row are left out. The client does not ask twice, so a replaced avatar costs one request, not a loop.
         QJsonObject last{{"avatars", frame}};
         if (!answer->deferred.isEmpty()) last["deferred"] = answer->deferred;
-        secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, last);
+        secureLayer->sendSecure(clientSocket, Magic::AvatarResponse, 0, last);
     }
 }
 
@@ -559,8 +559,8 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
 }
 
 void AccountHandler::handleAvatarRequest(ClientRequest& r) {
-    // Its row has no response of its own: everything goes on MAGIC_AVATAR_RESPONSE.
-    r.answersOn(MAGIC_AVATAR_RESPONSE);
+    // Its row has no response of its own: everything goes on Magic::AvatarResponse.
+    r.answersOn(Magic::AvatarResponse);
     if (!r.loggedIn()) return;
 
     // Each answer can carry kMaxAvatarRequest pictures.

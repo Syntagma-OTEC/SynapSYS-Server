@@ -64,27 +64,27 @@ namespace {
     // A refused DM send or edit names its conversation (an edit its message): the sender matches answers
     // to sends in order and fails only the one refused, or its oldest when the id came back empty.
     // A refused device list fetch names the account asked about.
-    void nameDmSend(quint32 magic, const QByteArray& body, QJsonObject& refusal) {
+    void nameDmSend(Magic magic, const QByteArray& body, QJsonObject& refusal) {
         // A remote one names its server too, as it named it: only then, so a local refusal keeps its shape.
         const auto nameServer = [&refusal](const QJsonObject& request, const char* key) {
             const QJsonValue v = request.value(QLatin1String(key));
             if (v.isString() && v.toString().size() <= 64) refusal[QLatin1String(key)] = v.toString();
         };
 
-        if (magic == MAGIC_DEVICE_LIST_FETCH) {
+        if (magic == Magic::DeviceListFetch) {
             const QJsonObject request = QJsonDocument::fromJson(body).object();
             refusal["userId"] = accountNamed(request, "userId");
             nameServer(request, "server");
             return;
         }
-        if (magic != MAGIC_DM_MESSAGE_SEND && magic != MAGIC_DM_MESSAGE_EDIT) return;
+        if (magic != Magic::DmMessageSend && magic != Magic::DmMessageEdit) return;
 
         const QJsonObject request = QJsonDocument::fromJson(body).object();
         refusal["toUserId"] = accountNamed(request, "toUserId");
         nameServer(request, "toServer");
         if (request.contains(QLatin1String("toServer"))) nameServer(request, "sendId");
 
-        if (magic == MAGIC_DM_MESSAGE_EDIT) {
+        if (magic == Magic::DmMessageEdit) {
             const QString messageId = request.value(QLatin1String("messageId")).toString().trimmed();
             refusal["messageId"] = messageId.size() <= 32 ? messageId : QString();
         }
@@ -280,23 +280,23 @@ bool ClientConnection::consumeHandshake() {
     return true;
 }
 
-const FrameSpec* ClientConnection::specFor(quint32 magic) const {
+const FrameSpec* ClientConnection::specFor(Magic magic) const {
     if (const FrameTable::Route* route = frames_.find(magic)) return route->spec;
     for (const FrameSpec& link : kLinkFrames)
         if (link.magic == magic) return &link;
     return nullptr;
 }
 
-quint32 ClientConnection::responseFor(quint32 magic) const {
+Magic ClientConnection::responseFor(Magic magic) const {
     const FrameSpec* row = specFor(magic);
-    return row ? row->response : 0;
+    return row ? row->response : Magic::None;
 }
 
-void ClientConnection::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
-    // Only where the client waits for an answer. MAGIC_ERROR is no substitute for a
+void ClientConnection::replyFailed(Magic requestMagic, const char* code, const QByteArray& body) {
+    // Only where the client waits for an answer. Magic::Error is no substitute for a
     // fire-and-forget request: the client reads it as being disconnected.
-    const quint32 responseMagic = responseFor(requestMagic);
-    if (responseMagic == 0 || !secureLayer) return;
+    const Magic responseMagic = responseFor(requestMagic);
+    if (responseMagic == Magic::None || !secureLayer) return;
 
     QJsonObject refusal{{"error", QString::fromLatin1(code)}};
     nameDmSend(requestMagic, body, refusal);
@@ -316,7 +316,7 @@ bool ClientConnection::admitHeader(quint32 bodySize) {
     return true;
 }
 
-bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
+bool ClientConnection::admitFrame(Magic magic, qsizetype bodySize) {
     // A link carries the link's frames and nothing else.
     if (isLink() && !isPlexusLinkMagic(magic)) {
         if (mayWarn())
@@ -475,18 +475,18 @@ bool ClientConnection::consumeFrames() {
     return true;
 }
 
-bool ClientConnection::isPlexusLinkMagic(quint32 magic) {
+bool ClientConnection::isPlexusLinkMagic(Magic magic) {
     for (const FrameSpec& link : kLinkFrames)
         if (link.magic == magic) return true;
     return false;
 }
 
-bool ClientConnection::handlePlexusFrame(quint32 magic, const QByteArray& body) {
+bool ClientConnection::handlePlexusFrame(Magic magic, const QByteArray& body) {
     if (!context.plexus) return false;
 
     // Only a connection that has not logged in may become a link, and only by its hello.
     if (!plexus_) {
-        if (loggedIn() || magic != MAGIC_PLEXUS_LINK_HELLO) {
+        if (loggedIn() || magic != Magic::PlexusLinkHello) {
             if (mayWarn())
                 qWarning().nospace() << "Dropping socket " << socket << " - a link frame (0x" << Qt::hex << magic
                                      << Qt::dec << ") from a connection that is not a link";
@@ -518,11 +518,11 @@ void ClientConnection::answerServerInfo() {
         serverInfoSent_ = true;
         QJsonObject full = serverInfo_;
         full["icon"] = profile_->iconBase64;
-        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, full);
+        secureLayer->sendSecure(socket, Magic::ServerInfo, 0, full);
         return;
     }
 
-    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
+    secureLayer->sendSecure(socket, Magic::ServerInfo, 0, serverInfo_);
 }
 
 bool ClientConnection::aheadOfPeer() {
@@ -551,26 +551,26 @@ bool ClientConnection::aheadOfPeer() {
     }
 }
 
-bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
+bool ClientConnection::dispatch(Magic magic, const std::string& messageStr) {
     // What a refusal names the request by, for as long as its handler runs.
     const RequestScope naming(messageStr);
 
     // A bootstrapped account works only until it has chosen its own password.
     // Changing it, logging out and minting backup codes are the whole surface.
     if (const FrameSpec* row = specFor(magic); client.user.mustChangePassword() && !(row && row->access == Access::DuringPasswordChange)) {
-        const quint32 responseMagic = responseFor(magic);
+        const Magic responseMagic = responseFor(magic);
         QJsonObject refusal{{"error", "PASSWORD_CHANGE_REQUIRED"}};
         nameDmSend(magic, QByteArray::fromStdString(messageStr), refusal);
-        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, refusal);
+        secureLayer->sendSecure(socket, responseMagic != Magic::None ? responseMagic : Magic::Error, 1, refusal);
         return true;
     }
 
     // DMs are per device: a connection names its device first; one not on the account's list only links or starts over.
     if (const char* refusal = devices::gateRefusal(magic, client.deviceState); refusal && loggedIn()) {
-        const quint32 responseMagic = responseFor(magic);
-        QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(magic, 16)}};
+        const Magic responseMagic = responseFor(magic);
+        QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(static_cast<quint32>(magic), 16)}};
         nameDmSend(magic, QByteArray::fromStdString(messageStr), answer);
-        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, answer);
+        secureLayer->sendSecure(socket, responseMagic != Magic::None ? responseMagic : Magic::Error, 1, answer);
         return true;
     }
 
@@ -579,7 +579,7 @@ bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
                           || magic == kPlexusTestHubTtl || magic == kPlexusTestHubMove || magic == kTestConsoleLine;
     if (testHook && context.plexus && context.plexus->testHooks()) {
         // Each hook names the magic it answers on itself.
-        ClientRequest hook(Request{ context, magic, 0, messageStr, socket, client, secureLayer.get(), peerIp });
+        ClientRequest hook(Request{ context, magic, Magic::None, messageStr, socket, client, secureLayer.get(), peerIp });
         if (magic == kPlexusTestDmTtl) plexusDm_.handleTestTtl(hook);
         else if (magic == kPlexusTestHubTtl) hubs_.handleTestTtl(hook);
         else if (magic == kPlexusTestHubMove) hubs_.handleTestMove(hook);
@@ -627,7 +627,7 @@ void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
 
-    // The mailbox and the prekey count wait for MAGIC_DEVICE_HELLO: both are the device's, not the account's.
+    // The mailbox and the prekey count wait for Magic::DeviceHello: both are the device's, not the account's.
     if (loggedIn && presenceController) presenceController->userConnected(socket);
 }
 
@@ -687,7 +687,7 @@ void ClientConnection::handlePresenceSet(const std::string& messageStr) {
         client.user.setPresence(*choice);
         const QJsonObject told{{"choice", model::presenceName(*choice)}};
         for (const auto& ch : sessions)
-            context.messageController.sendSecure(ch->socket(), ch->layer.get(), MAGIC_PRESENCE_CHOICE, 0, told);
+            context.messageController.sendSecure(ch->socket(), ch->layer.get(), Magic::PresenceChoice, 0, told);
     }
 
     if (presenceController) presenceController->refreshUserList();

@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_POST_SCHEDULE, MAGIC_POST_SCHEDULED and MAGIC_POST_SCHEDULE_CANCEL. */
+    /** @brief Magic::PostSchedule, Magic::PostScheduled and Magic::PostScheduleCancel. */
     class PostScheduleHandler : public FramesOf<PostScheduleHandler> {
     public:
         using FramesOf::FramesOf;
@@ -34,10 +34,10 @@ namespace synapsys::controller {
 
         static constexpr FrameSpec kFrames[] = {
             // A post's copies, each sealed as a message at its longest, with their covers and roles.
-            { MAGIC_POST_SCHEDULE,        MAGIC_POST_SCHEDULE_RESPONSE,        320 * KiB, Access::LoggedIn, on<&PostScheduleHandler::handleSchedule> },
+            { Magic::PostSchedule,        Magic::PostScheduleResponse,        320 * KiB, Access::LoggedIn, on<&PostScheduleHandler::handleSchedule> },
             // Ids, a version, an index, a flag.
-            { MAGIC_POST_SCHEDULED,       MAGIC_POST_SCHEDULED_RESPONSE,       4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleScheduled> },
-            { MAGIC_POST_SCHEDULE_CANCEL, MAGIC_POST_SCHEDULE_CANCEL_RESPONSE, 4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleCancel> },
+            { Magic::PostScheduled,       Magic::PostScheduledResponse,       4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleScheduled> },
+            { Magic::PostScheduleCancel, Magic::PostScheduleCancelResponse, 4 * KiB,   Access::LoggedIn, on<&PostScheduleHandler::handleCancel> },
         };
     };
 

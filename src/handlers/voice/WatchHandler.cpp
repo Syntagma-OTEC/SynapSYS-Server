@@ -133,13 +133,13 @@ void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly) {
             viewers[QString::number(it.key())] = QJsonObject{ {"load", loadKey(it->load)}, {"percent", it->percent} };
         const QJsonObject body{ {"channelId", QString::number(channelId)}, {"viewers", viewers}, {"viewersOnly", true} };
         for (const services::CallRegistry::Member& m : members) bodies.emplace_back(m.userId, body);
-        sendToUsers(ctx, MAGIC_WATCH_STATE, bodies);
+        sendToUsers(ctx, Magic::WatchState, bodies);
         return;
     }
 
     SharedItem shared;
     for (const services::CallRegistry::Member& m : members) bodies.emplace_back(m.userId, stateFor(ctx, channelId, s, m.userId, &shared));
-    sendToUsers(ctx, MAGIC_WATCH_STATE, bodies);
+    sendToUsers(ctx, Magic::WatchState, bodies);
 }
 
 void viewersChanged(ServerContext& ctx, uint64_t channelId) {

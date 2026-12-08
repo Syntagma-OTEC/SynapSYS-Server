@@ -480,9 +480,9 @@ private slots:
     }
 
     void syncFramesAreForLinkedDevicesOnly() {
-        for (const quint32 magic : { quint32(MAGIC_SYNC_APPEND), quint32(MAGIC_SYNC_READ), quint32(MAGIC_SYNC_COMPACT_BEGIN),
-                                     quint32(MAGIC_SYNC_COMPACT_COMMIT), quint32(MAGIC_SYNC_SET_ENABLED),
-                                     quint32(MAGIC_SYNC_PEER_OFFER), quint32(MAGIC_SYNC_PEER_MSG), quint32(MAGIC_SYNC_PEER_END) }) {
+        for (const Magic magic : { Magic::SyncAppend, Magic::SyncRead, Magic::SyncCompactBegin,
+                                     Magic::SyncCompactCommit, Magic::SyncSetEnabled,
+                                     Magic::SyncPeerOffer, Magic::SyncPeerMsg, Magic::SyncPeerEnd }) {
             QVERIFY(devices::isDmRequest(magic));
             QCOMPARE(devices::gateRefusal(magic, DeviceState::Linked), nullptr);
             QCOMPARE(QString::fromLatin1(devices::gateRefusal(magic, DeviceState::First)), QStringLiteral("DEVICE_NOT_LINKED"));

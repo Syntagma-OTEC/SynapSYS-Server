@@ -30,8 +30,8 @@ bool ClientRequest::loggedIn() {
         if (ctx.state.userOnSocket.count(socket) != 0) return true;
     }
 
-    // On the request's own response where it has one, so whatever waits on it hears; MAGIC_ERROR otherwise.
-    layer->sendSecure(socket, response != 0 ? response : MAGIC_ERROR, 1, {{"error", text(ErrorCode::NotConnected)}});
+    // On the request's own response where it has one, so whatever waits on it hears; Magic::Error otherwise.
+    layer->sendSecure(socket, response != Magic::None ? response : Magic::Error, 1, {{"error", text(ErrorCode::NotConnected)}});
     return false;
 }
 

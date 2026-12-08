@@ -51,9 +51,9 @@ namespace {
         return o.contains(QLatin1String(wanted));
     }
 
-    /** @brief Refusals from here on go on MAGIC_ERROR, naming the conversation they were about, as a local request's do. */
+    /** @brief Refusals from here on go on Magic::Error, naming the conversation they were about, as a local request's do. */
     void refuseAsLocal(ClientRequest& r) {
-        r.answersOn(MAGIC_ERROR);
+        r.answersOn(Magic::Error);
         echoServer(r, "toServer");
         echoUser(r, "toUserId");
     }
@@ -69,24 +69,24 @@ bool PlexusDmHandler::mayNameServer(const std::string& body) {
 }
 
 void PlexusDmHandler::refuseRemote(ClientRequest& r) {
-    // As a malformed request: answered where the frame has an answer, else nothing (MAGIC_ERROR reads as a cut).
-    if (r.magic == MAGIC_BLOCK_SET) r.fail(ErrorCode::InvalidFormat);
+    // As a malformed request: answered where the frame has an answer, else nothing (Magic::Error reads as a cut).
+    if (r.magic == Magic::BlockSet) r.fail(ErrorCode::InvalidFormat);
 }
 
 void PlexusDmHandler::handleRemote(ClientRequest& r) {
     switch (r.magic) {
-        case MAGIC_PREKEY_BUNDLE_REQUEST:
-        case MAGIC_DM_IDENTITY_REQUEST:
-        case MAGIC_DEVICE_LIST_FETCH:   fetch(r); break;
-        case MAGIC_KEYLOG_HEAD:         keyLogHead(r); break;
-        case MAGIC_KEYLOG_CONSISTENCY:  keyLogConsistency(r); break;
-        case MAGIC_DM_REQUEST:          request(r); break;
-        case MAGIC_DM_REQUEST_ACCEPT:
-        case MAGIC_DM_REQUEST_REJECT:   answerRequest(r); break;
-        case MAGIC_DM_SESSION_END:      end(r); break;
-        case MAGIC_DM_MESSAGE_SEND:     send(r, false); break;
-        case MAGIC_DM_MESSAGE_EDIT:     send(r, true); break;
-        case MAGIC_BLOCK_SET:           blockSet(r); break;
+        case Magic::PrekeyBundleRequest:
+        case Magic::DmIdentityRequest:
+        case Magic::DeviceListFetch:   fetch(r); break;
+        case Magic::KeylogHead:         keyLogHead(r); break;
+        case Magic::KeylogConsistency:  keyLogConsistency(r); break;
+        case Magic::DmRequest:          request(r); break;
+        case Magic::DmRequestAccept:
+        case Magic::DmRequestReject:   answerRequest(r); break;
+        case Magic::DmSessionEnd:      end(r); break;
+        case Magic::DmMessageSend:     send(r, false); break;
+        case Magic::DmMessageEdit:     send(r, true); break;
+        case Magic::BlockSet:           blockSet(r); break;
         default: break;
     }
 }
@@ -117,7 +117,7 @@ void PlexusDmHandler::fetch(ClientRequest& r) {
     q.userId = r.userId;
     q.deviceId = r.client.deviceId;
     q.answerMagic = r.response;
-    q.want = r.magic == MAGIC_PREKEY_BUNDLE_REQUEST ? Want::Bundle : r.magic == MAGIC_DM_IDENTITY_REQUEST ? Want::Identity : Want::List;
+    q.want = r.magic == Magic::PrekeyBundleRequest ? Want::Bundle : r.magic == Magic::DmIdentityRequest ? Want::Identity : Want::List;
     q.targetUserId = *target;
     q.knownSize = *knownSize;
     if (const QString error = ctx.plexusDm->ask(*route, q); !error.isEmpty())
@@ -207,7 +207,7 @@ void PlexusDmHandler::answerRequest(ClientRequest& r) {
     const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
     if (!route) return r.fail(ErrorCode::NotLinked);
 
-    const QString error = r.magic == MAGIC_DM_REQUEST_ACCEPT
+    const QString error = r.magic == Magic::DmRequestAccept
         ? ctx.plexusDm->accept(*route, r.userId, r.client.user.username(), r.client.deviceId, *to, toDeviceId)
         : ctx.plexusDm->reject(*route, r.userId, r.client.deviceId, *to, toDeviceId,
                                r.body.value(QLatin1String("reason")).toString() == QLatin1String("KEYS"));
@@ -311,7 +311,7 @@ void PlexusDmHandler::blockSet(ClientRequest& r) {
 
     r.ok({{"server", shown}, {"userId", QString::number(*who)}, {"status", "success"}, {"alias", route->alias}});
 
-    deliverToAccounts(ctx, QSet<uint64_t>{ by }, MAGIC_BLOCKS_CHANGED,
+    deliverToAccounts(ctx, QSet<uint64_t>{ by }, Magic::BlocksChanged,
                       {{"server", route->fp}, {"alias", route->alias}, {"userId", QString::number(*who)}, {"blocked", blocked},
                        {"at", QString::number(atMs)}});
 }
@@ -435,11 +435,11 @@ void PlexusDmHandler::handleTestTtl(ClientRequest& r) {
 services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
     services::PlexusDm::Host host;
 
-    host.toDevice = [&ctx](uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload) {
+    host.toDevice = [&ctx](uint64_t userId, const QString& deviceId, Magic magic, quint8 status, const QJsonObject& payload) {
         return deliverToDevice(ctx, userId, deviceId, magic, payload, status);
     };
 
-    host.toAccounts = [&ctx](const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
+    host.toAccounts = [&ctx](const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload) {
         return deliverToAccounts(ctx, userIds, magic, payload);
     };
 
@@ -472,7 +472,7 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
 void plexusPeersChanged(ServerContext& ctx) {
     const QByteArray json = QJsonDocument(QJsonObject{}).toJson(QJsonDocument::Compact);
     for (const auto& t : ctx.state.signedInSessions(model::everyone()))
-        t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_PLEXUS_PEERS_CHANGED, 0, json);
+        t.channel->layer->sendSecureJson(t.channel->socket(), Magic::PlexusPeersChanged, 0, json);
 }
 
 }

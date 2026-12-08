@@ -19,7 +19,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief Answers MAGIC_AUDIT_LOG_REQUEST. */
+    /** @brief Answers Magic::AuditLogRequest. */
     class AuditHandler : public FramesOf<AuditHandler> {
     public:
         using FramesOf::FramesOf;
@@ -28,7 +28,7 @@ namespace synapsys::controller {
         void handleRequest(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_AUDIT_LOG_REQUEST, MAGIC_AUDIT_LOG_RESPONSE, kAnyBody, Access::LoggedIn, on<&AuditHandler::handleRequest> },
+            { Magic::AuditLogRequest, Magic::AuditLogResponse, kAnyBody, Access::LoggedIn, on<&AuditHandler::handleRequest> },
         };
     };
 

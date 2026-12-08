@@ -18,7 +18,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /** @brief MAGIC_TEMPLATE_*: whether the server may be replaced, and the import itself. */
+    /** @brief Magic::Template*: whether the server may be replaced, and the import itself. */
     class TemplateHandler : public FramesOf<TemplateHandler> {
     public:
         using FramesOf::FramesOf;
@@ -30,9 +30,9 @@ namespace synapsys::controller {
         void handleImport(ClientRequest& r);
 
         static constexpr FrameSpec kFrames[] = {
-            { MAGIC_TEMPLATE_STATE,  MAGIC_TEMPLATE_STATE_RESPONSE,  kAnyBody,   Access::LoggedIn, on<&TemplateHandler::handleState> },
+            { Magic::TemplateState,  Magic::TemplateStateResponse,  kAnyBody,   Access::LoggedIn, on<&TemplateHandler::handleState> },
             // A template's roles, categories and channels with their overwrites, as large as a plan may be.
-            { MAGIC_TEMPLATE_IMPORT, MAGIC_TEMPLATE_IMPORT_RESPONSE, 1024 * KiB, Access::LoggedIn, on<&TemplateHandler::handleImport> },
+            { Magic::TemplateImport, Magic::TemplateImportResponse, 1024 * KiB, Access::LoggedIn, on<&TemplateHandler::handleImport> },
         };
     };
 }

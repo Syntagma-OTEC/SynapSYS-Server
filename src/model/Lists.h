@@ -18,6 +18,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include "Ids.h"
+
 #include <algorithm>
 #include <optional>
 
@@ -33,7 +35,6 @@ namespace synapsys::model::lists {
     inline constexpr int kMaxBodyChars = 4000;
     inline constexpr int kMaxChecklistChars = 200;
     inline constexpr int kMaxNameChars = 40;
-    inline constexpr int kMaxIdChars = 16;
 
     /** @brief Sealed text, in UTF-16 units: room for each at its longest. */
     inline constexpr int kMaxSealedTitleChars = 1024;
@@ -141,30 +142,6 @@ namespace synapsys::model::lists {
         return QString::fromLatin1(colours[std::clamp(index, 0, kColours - 1)]);
     }
 
-    /** @return Whether @p id is a column's or a label's id: lower-case letters and digits, short. */
-    inline bool isId(const QString& id) {
-        if (id.isEmpty() || id.size() > kMaxIdChars) return false;
-        for (const QChar c : id)
-            if (!((c >= QLatin1Char('a') && c <= QLatin1Char('z')) || (c >= QLatin1Char('0') && c <= QLatin1Char('9'))))
-                return false;
-        return true;
-    }
-
-    /** @return The ids in @p value, if it is a list of distinct ones, @p min to @p max of them; nothing for anything else. */
-    inline std::optional<QStringList> idsFrom(const QJsonValue& value, int min, int max) {
-        if (!value.isArray()) return std::nullopt;
-        const QJsonArray list = value.toArray();
-        if (list.size() < min || list.size() > max) return std::nullopt;
-
-        QStringList ids;
-        for (const QJsonValue& v : list) {
-            const QString id = v.toString();
-            if (!v.isString() || !isId(id) || ids.contains(id)) return std::nullopt;
-            ids << id;
-        }
-        return ids;
-    }
-
     /** @return Whether @p due is a due date as items carry one: yyyy-MM-dd, a real day; or empty for none. */
     inline bool isDue(const QString& due) {
         return due.isEmpty() || (due.size() == 10 && QDate::fromString(due, Qt::ISODate).isValid());
@@ -199,7 +176,7 @@ namespace synapsys::model::lists {
                     const QJsonObject e = item.toObject();
                     const QString id = e["id"].toString();
                     const QString name = e["name"].toString().simplified().left(kMaxNameChars);
-                    if (!isId(id) || name.isEmpty() || seen.contains(id)) continue;
+                    if (!ids::isShortId(id) || name.isEmpty() || seen.contains(id)) continue;
                     seen.insert(id);
                     out.append({ id, name, std::clamp(e["colour"].toInt(), 0, kColours - 1) });
                 }
@@ -299,10 +276,10 @@ namespace synapsys::model::lists {
         static ItemInfo fromJson(const QJsonObject& o) {
             ItemInfo i;
             i.id = o["id"].toString().toULongLong();
-            i.column = isId(o["column"].toString()) ? o["column"].toString() : QString();
+            i.column = ids::isShortId(o["column"].toString()) ? o["column"].toString() : QString();
             i.position = std::max(0, o["position"].toInt());
             i.title = o["title"].toString().left(kMaxSealedTitleChars);
-            i.label = isId(o["label"].toString()) ? o["label"].toString() : QString();
+            i.label = ids::isShortId(o["label"].toString()) ? o["label"].toString() : QString();
             i.assignee = o["assignee"].toString().toULongLong();
             i.due = isDue(o["due"].toString()) ? o["due"].toString() : QString();
             i.repeat = std::clamp(o["repeat"].toInt(), int(NoRepeat), kRepeats - 1);

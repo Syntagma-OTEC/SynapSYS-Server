@@ -6,7 +6,7 @@
 namespace synapsys::controller {
 
 namespace {
-    bool before(const FrameTable::Route& route, quint32 magic) { return route.spec->magic < magic; }
+    bool before(const FrameTable::Route& route, Magic magic) { return route.spec->magic < magic; }
 }
 
 void FrameTable::add(const FrameSpec* rows, std::size_t count, void* owner) {
@@ -18,7 +18,7 @@ void FrameTable::add(const FrameSpec* rows, std::size_t count, void* owner) {
     }
 }
 
-const FrameTable::Route* FrameTable::find(quint32 magic) const {
+const FrameTable::Route* FrameTable::find(Magic magic) const {
     const auto at = std::lower_bound(rows_.begin(), rows_.end(), magic, before);
     return at != rows_.end() && at->spec->magic == magic ? &*at : nullptr;
 }

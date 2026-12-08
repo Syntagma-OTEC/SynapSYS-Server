@@ -115,7 +115,7 @@ namespace synapsys::controller {
             for (const auto& target : targets) {
                 if (!target || target->socket() < 0) continue;
                 if (target->layer)
-                    target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, notice);
+                    target->layer->sendSecure(target->socket(), Magic::Error, 1, notice);
 
                 if (target->outbound)
                     target->outbound->endAfterFlush(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
@@ -255,7 +255,7 @@ namespace synapsys::controller {
         return static_cast<int>(targets.size());
     }
 
-    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload,
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, Magic magic, const QJsonObject& payload,
                          quint8 status) {
         const auto targets = ctx.state.signedInSessions([&](const model::Client& c) {
             return static_cast<uint64_t>(c.user.userId()) == userId && c.deviceId == deviceId && c.deviceState == model::DeviceState::Linked;
@@ -267,7 +267,7 @@ namespace synapsys::controller {
         return delivered;
     }
 
-    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
+    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload) {
         if (userIds.isEmpty()) return 0;
 
         const auto targets = ctx.state.signedInSessions(model::users(userIds));
@@ -520,7 +520,7 @@ namespace synapsys::controller {
         return ctx.services.slowMode.take(channel, userId, seconds, QDateTime::currentMSecsSinceEpoch());
     }
 
-    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body) {
+    int sendToUser(ServerContext& ctx, uint64_t userId, Magic magic, const QJsonObject& body) {
         const auto targets = ctx.state.signedInSessions([userId](const model::Client& c) { return static_cast<uint64_t>(c.user.userId()) == userId; });
 
         int sent = 0;
@@ -529,7 +529,7 @@ namespace synapsys::controller {
         return sent;
     }
 
-    int sendToUsers(ServerContext& ctx, quint32 magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies) {
+    int sendToUsers(ServerContext& ctx, Magic magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies) {
         if (bodies.empty()) return 0;
 
         QHash<uint64_t, qsizetype> wanted;

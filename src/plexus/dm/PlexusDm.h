@@ -52,10 +52,10 @@ namespace synapsys::services {
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
         struct Host {
             /** @brief Sends a frame to one device's connection; false when it has none. */
-            std::function<bool(uint64_t userId, const QString& deviceId, quint32 magic, quint8 status, const QJsonObject& payload)> toDevice;
+            std::function<bool(uint64_t userId, const QString& deviceId, Magic magic, quint8 status, const QJsonObject& payload)> toDevice;
 
             /** @brief Sends a frame to every session of these accounts; how many took it. */
-            std::function<int(const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload)> toAccounts;
+            std::function<int(const QSet<uint64_t>& userIds, Magic magic, const QJsonObject& payload)> toAccounts;
 
             /** @brief Tells every member online the linked servers changed (PLEXUS_PEERS_CHANGED). */
             std::function<void()> peersChanged;
@@ -87,7 +87,7 @@ namespace synapsys::services {
         struct Question {
             uint64_t userId = 0;
             QString deviceId;
-            quint32 answerMagic = 0;      ///< PREKEY_BUNDLE_RESPONSE, DM_IDENTITY_RESPONSE, DEVICE_LIST_FETCH_RESPONSE or PLEXUS_DM_LOOKUP_RESPONSE.
+            Magic answerMagic{};      ///< PREKEY_BUNDLE_RESPONSE, DM_IDENTITY_RESPONSE, DEVICE_LIST_FETCH_RESPONSE or PLEXUS_DM_LOOKUP_RESPONSE.
             plexusdm::Want want = plexusdm::Want::Bundle;
             bool byName = false;
             QString name;
@@ -348,11 +348,11 @@ namespace synapsys::services {
                     const QString& error = QString(), std::optional<quint32> listVersion = std::nullopt);
 
         /** @brief Holds a control for an own device (a copy, an ending, a status) and pushes it. @p fromDeviceId: for a status, its target. */
-        void holdOwn(uint64_t userId, const QString& deviceId, const QString& fromDeviceId, const QString& kind, quint32 magic,
+        void holdOwn(uint64_t userId, const QString& deviceId, const QString& fromDeviceId, const QString& kind, Magic magic,
                      const QJsonObject& payload);
 
         /** @brief Pushes held or live controls and messages that came over a link. */
-        bool pushControl(const plexusdm::RemoteControl& c, quint32 magic);
+        bool pushControl(const plexusdm::RemoteControl& c, Magic magic);
         bool pushMessage(const Route& route, uint64_t fromUserId, const plexusdm::RemoteMessage& m);
 
         /** @brief Queues an item, with the time to live the kind has. */

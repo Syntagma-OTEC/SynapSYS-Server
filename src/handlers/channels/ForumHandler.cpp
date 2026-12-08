@@ -70,7 +70,7 @@ void ForumHandler::handleList(ClientRequest& r) {
     const QString tag = r.body["tag"].toString();
     const QString query = r.body["query"].toString();
     const int offset = r.body["offset"].toInt(0);
-    if (channel == 0 || (!tag.isEmpty() && !forum::isTagId(tag)) || query.size() > kMaxQueryChars
+    if (channel == 0 || (!tag.isEmpty() && !model::ids::isShortId(tag)) || query.size() > kMaxQueryChars
         || offset < 0 || offset > kMaxOffset)
         return r.fail(ErrorCode::InvalidFormat);
 
@@ -185,7 +185,7 @@ void ForumHandler::handleTags(ClientRequest& r) {
     if (!r.loggedIn()) return;
 
     const uint64_t postId = r.named("postId");
-    const auto tags = forum::tagIdsFrom(r.body.value("tags"), forum::kMaxTagsPerPost);
+    const auto tags = model::ids::shortIdsFrom(r.body.value("tags"), 0, forum::kMaxTagsPerPost);
     if (postId == 0 || !tags) return r.fail(ErrorCode::InvalidFormat);
 
     const auto post = settleable(r, postId);
@@ -232,7 +232,7 @@ void ForumHandler::handleSettingsSave(ClientRequest& r) {
 
     const uint64_t channel = r.named("channelId");
     const QString content = r.body["content"].toString();
-    const auto tagIds = forum::tagIdsFrom(r.body.value("tagIds"), forum::kMaxTags);
+    const auto tagIds = model::ids::shortIdsFrom(r.body.value("tagIds"), 0, forum::kMaxTags);
     // Sealed words: the transform keeps two code points of its own.
     if (channel == 0 || !r.body["content"].isString() || content.size() > forum::kMaxSettingsContentChars
         || content.toUcs4().size() < 3 || !tagIds || !r.body.value("qa").isBool())
