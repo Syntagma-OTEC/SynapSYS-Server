@@ -1420,6 +1420,14 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                54,
+                "an account the operator restricted: kept as it is, but it cannot sign in",
+                {
+                    R"SQL(ALTER TABLE users ADD COLUMN IF NOT EXISTS restricted TINYINT(1) NOT NULL DEFAULT 0)SQL",
+                }
+            },
+
             // Template for the next one; ADD COLUMN IF NOT EXISTS makes a re-run after a partial failure safe.
             // {
             //     2,

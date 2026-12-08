@@ -135,7 +135,7 @@ void RecoveryHandler::handleRecoveryVerify(ClientRequest& r) {
 
     // By account id only: getUser() also matches usernames, and a username can look like someone else's account id.
     User user = ctx.userDatabase.getUserByAccountId(accountId);
-    if (user.userId() == 0) return r.fail(ErrorCode::AccountNotFound);
+    if (user.userId() == 0 || user.isRestricted()) return r.fail(ErrorCode::AccountNotFound);
 
     if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt))
         return r.fail(ErrorCode::UpdateFailed);

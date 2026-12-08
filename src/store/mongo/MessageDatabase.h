@@ -13,6 +13,8 @@
 #include <mongocxx/instance.hpp>
 #include <mongocxx/uri.hpp>
 #include <QHash>
+#include <QJsonObject>
+#include <QVector>
 #include <QSet>
 #include <QStringList>
 #include <map>
@@ -205,6 +207,17 @@ namespace synapsys::services {
 
         /** @brief The channel key createChannel() generated. */
         uint32_t getChannelKey(uint64_t channelId);
+
+        /** @brief One page of a data export: documents as JSON with sealed text opened, and where the next starts (empty: none). */
+        struct ExportPage {
+            QVector<QJsonObject> docs;
+            QString next;
+            int failed = 0;     ///< Matched but failing their seal: left out.
+            int unopened = 0;   ///< Sealed values that did not open: written empty.
+        };
+
+        /** @brief Up to @p limit documents of any collection of this database that @p filter matches, in _id order, after @p after. */
+        ExportPage exportDocs(const std::string& collection, bsoncxx::document::view filter, const QString& after, int limit = 200);
 
         /** @brief Forgets the keys kept for channels or threads that were deleted, so asking for one fails again. */
         void forgetChannelKeys(const std::vector<uint64_t>& ids);

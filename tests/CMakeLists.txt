@@ -33,6 +33,8 @@ add_test(NAME shared_manifest
 synapsys_add_test(tst_ratelimiter)
 synapsys_add_test(tst_limiterdefaults)
 synapsys_add_test(tst_accountdata)
+# The shared zip writer of the data export, and its reader.
+synapsys_add_test(tst_zip)
 synapsys_add_test(tst_admission)
 synapsys_add_test(tst_wirestrings)
 synapsys_add_test(tst_auditactions)

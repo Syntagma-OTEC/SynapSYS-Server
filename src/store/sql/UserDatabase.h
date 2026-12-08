@@ -14,6 +14,7 @@
 #include <QSqlError>
 #include <QString>
 #include <QHash>
+#include <QJsonObject>
 #include <QSet>
 #include <QStringList>
 #include <QVector>
@@ -411,6 +412,18 @@ namespace synapsys::services {
         /** @brief Marks whether an account must choose a password before doing anything else. @return false if the row was not updated. */
         bool setMustChangePassword(uint64_t userId, bool value);
 
+        /** @brief A data export's rows: @p columns of the rows of @p table whose @p column is @p userId, and how many failed their seal. */
+        struct ExportRows {
+            QVector<QJsonObject> rows;
+            int failed = 0;
+        };
+
+        /** @brief The rows of @p table naming @p userId in @p column, each through its seal; throws on a database error. */
+        ExportRows exportRows(const QString& table, const QString& column, uint64_t userId, const QStringList& columns);
+
+        /** @brief Restricts an account (kept as it is, no sign-in) or lifts that. @return false if the row was not updated. */
+        bool setRestricted(uint64_t userId, bool value);
+
         /**
          * @brief Takes an account's password away, for an operator who thinks it leaked. @return false if the row was not updated.
          * The account comes back only through recovery (a backup code or its recovery phrase), which sets a new one.
@@ -675,6 +688,9 @@ namespace synapsys::services {
 
         /** @return Whether resume tokens are handed out and taken; RESUME_DAYS of 0 turns them off. */
         bool resumesEnabled() const { return resumeDays_ > 0; }
+
+        /** @return RESUME_DAYS: how long an unused sign-in lasts; 0 for none. */
+        int resumeDays() const { return resumeDays_; }
 
         /**
          * @brief Starts a device's chain of resume tokens after a password login, setting @p chain to its id.

@@ -124,6 +124,10 @@ namespace synapsys::controller {
         /** @brief The countdown ran out: the input thread shuts the server down, as it does for /shutdown 0. */
         std::atomic<bool>        shutdownDue_{false};
 
+        /** @brief Writes one /export at a time; joined before the windows go. */
+        std::thread       exportThread_;
+        std::atomic<bool> exporting_{false};
+
         /** @brief The input thread, once it runs: the one thread that may draw at once. */
         std::atomic<std::thread::id> inputThreadId_{};
 
@@ -181,6 +185,9 @@ namespace synapsys::controller {
         void whois(const QStringList& args);
         void banUser(const QStringList& args);
         void unbanUser(const QStringList& args);
+        /** @brief /restrict and /unrestrict: the account is kept as it is and cannot sign in, or may again. */
+        void restrictUser(const QStringList& args, bool restricted);
+        void exportUser(const QStringList& args);
         void listRoles();
         /** @brief /promote and /demote: gives or takes one role by name, not bound by the hierarchy. */
         void changeRole(const QStringList& args, bool give);

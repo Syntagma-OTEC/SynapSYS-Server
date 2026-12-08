@@ -286,7 +286,7 @@ bool AuthHandler::handleLogin(ClientRequest& r) {
 
         // Without the avatar and the rest, so the time taken does not depend on what the account keeps.
         storedUser = ctx.userDatabase.getUserForLogin(0, username.toStdString());
-        const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
+        const bool known = !storedUser.username().isEmpty() && storedUser.maySignIn();
         const QString accountId = known ? storedUser.accountId() : QString();
 
         // Read before either hash, so nothing between them depends on the account.
@@ -480,7 +480,7 @@ bool AuthHandler::handleResume(ClientRequest& r) {
     User storedUser = ctx.userDatabase.getUserAnyStatus(userId);
 
     // A chain outlives nothing about its account: closed, it ends.
-    if (storedUser.userId() == 0 || storedUser.username().isEmpty() || !storedUser.isActive()) {
+    if (storedUser.userId() == 0 || storedUser.username().isEmpty() || !storedUser.maySignIn()) {
         ctx.userDatabase.endResumeChain(resumption.chain);
         return refuse();
     }
@@ -626,7 +626,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         }
 
         const User fresh = ctx.userDatabase.getUserAnyStatus(userId);
-        if (fresh.userId() == 0 || !fresh.isActive() || fresh.hashedPassword() != storedUser.hashedPassword()
+        if (fresh.userId() == 0 || !fresh.maySignIn() || fresh.hashedPassword() != storedUser.hashedPassword()
             || fresh.mustChangePassword() != storedUser.mustChangePassword()) break;
         if (!resuming.chain.isEmpty() && !ctx.userDatabase.resumeChainStands(resuming.chain, userId)) break;
     }

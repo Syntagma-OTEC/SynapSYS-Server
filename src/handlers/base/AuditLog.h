@@ -28,6 +28,9 @@ namespace synapsys::controller {
     /** @return The channel a thread belongs to, or @p channelId itself: a thread's id would outlive the thread. */
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId);
 
-    /** @brief Removes entries older than AUDIT_LOG_DAYS (90 by default). @return How many went. */
+    /** @brief How many days entries are kept: AUDIT_LOG_DAYS, 90 by default. */
+    int auditLogDays();
+
+    /** @brief Removes entries older than auditLogDays(). @return How many went. */
     int pruneAuditLog(ServerContext& ctx);
 }

@@ -15,6 +15,7 @@
 #include <QSqlError>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QSqlRecord>
 #include <QDateTime>
 #include <QTimeZone>
 #include <QRegularExpression>
@@ -193,6 +194,7 @@ User UserDatabase::userFromRow(const QSqlQuery& query, int parts) const {
               query.value("is_active").toBool(),
               parts & RowAccount ? codeEntriesOf(query.value("backup_codes").toString()) : QStringList(),
               !(parts & RowMailbox) || query.value("dm_mailbox_on").toBool());
+    user.setRestricted(query.value("restricted").toBool());
     if (parts & RowAccount) {
         user.setMustChangePassword(query.value("must_change_password").toBool());
         user.setLoginSalt(query.value("login_salt").toString());
@@ -1628,6 +1630,7 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
+          AND restricted = 0
         FOR UPDATE
     )SQL").arg(userColumns()));
     query.bindValue(":account_id", accountId);
@@ -4392,6 +4395,51 @@ bool UserDatabase::revokePassword(uint64_t userId) {
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
     return writeUserRow(guard.db(), query, userId, "revokePassword") == 1;
+}
+
+UserDatabase::ExportRows UserDatabase::exportRows(const QString& table, const QString& column, uint64_t userId,
+                                                 const QStringList& columns) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    const QString selected = rowseal::isSealed(table) ? rowseal::selectList(table) : QStringLiteral("*");
+    query.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = :user_id").arg(selected, table, column));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) throw std::runtime_error("cannot read " + table.toStdString() + ": " + query.lastError().text().toStdString());
+
+    ExportRows out;
+    while (query.next()) {
+        const QSqlRecord record = query.record();
+        if (!rowseal::verify(table, record)) {
+            ++out.failed;
+            continue;
+        }
+        QJsonObject row;
+        for (const QString& c : columns) {
+            const QVariant v = record.value(c);
+            switch (v.typeId()) {
+            case QMetaType::LongLong:
+            case QMetaType::ULongLong: row.insert(c, v.toString()); break;
+            case QMetaType::QDateTime: row.insert(c, v.toDateTime().toUTC().toString(Qt::ISODate)); break;
+            case QMetaType::QByteArray: row.insert(c, QString::fromLatin1(v.toByteArray().toHex())); break;
+            default: row.insert(c, QJsonValue::fromVariant(v));
+            }
+        }
+        out.rows.append(row);
+    }
+    return out;
+}
+
+bool UserDatabase::setRestricted(uint64_t userId, bool value) {
+    const MemberWrite touched{ *this, userId };
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(QStringLiteral("UPDATE users SET restricted = :value WHERE user_id = :user_id"));
+    query.bindValue(":value", value ? 1 : 0);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    return writeUserRow(guard.db(), query, userId, "setRestricted") == 1;
 }
 
 bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {

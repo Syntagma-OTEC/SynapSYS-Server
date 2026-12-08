@@ -137,6 +137,12 @@ namespace synapsys::model {
         /** @return false if the account is banned or deactivated. */
         bool        isActive()       const { return isActive_; }
 
+        /** @return Whether the operator restricted the account: its data is kept as it is and it cannot sign in. */
+        bool        isRestricted()   const { return restricted_; }
+
+        /** @return Whether the account may sign in: active and not restricted. */
+        bool        maySignIn()      const { return isActive_ && !restricted_; }
+
         /** @return The stored backup-code hashes. Never sent to a client. */
         QStringList backupCodes()    const { return backupCodes_; }
 
@@ -198,6 +204,8 @@ namespace synapsys::model {
 
         /** @brief false marks the account banned or deactivated. */
         void setIsActive(bool v)                 { isActive_ = v; }
+
+        void setRestricted(bool v)               { restricted_ = v; }
 
         void setBackupCodes(const QStringList& v){ backupCodes_ = v; }
 
@@ -292,6 +300,8 @@ namespace synapsys::model {
         QDateTime   createdAt_;
 
         bool        isActive_       = false;
+
+        bool        restricted_     = false;
 
         QStringList backupCodes_;
 

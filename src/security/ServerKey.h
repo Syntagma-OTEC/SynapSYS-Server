@@ -86,4 +86,7 @@ namespace synapsys::services::serverkey {
     /** @brief The file @p name in the key file's directory, where every file of the server's own sits. */
     std::string besideKey(const std::string& name);
 
+    /** @brief The folder beside the key that data exports are written to; Second Apoptosis empties it. */
+    inline constexpr const char* kExportsFolder = "exports";
+
 }

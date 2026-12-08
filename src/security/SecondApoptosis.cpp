@@ -2,6 +2,7 @@
 #include "src/security/ServerKey.h"
 #include "src/utils/dotenv.h"
 
+#include <QDir>
 #include <sodium.h>
 
 #include <array>
@@ -75,6 +76,9 @@ bool fire() {
 
     // Sealed under that key, the identity is unopenable and in a new server's way. The caller wipes its key in memory.
     serverkey::erase(serverkey::identityFilePath());
+
+    // Data exports are members' data in the clear, which no key wipe reaches.
+    QDir(QString::fromStdString(serverkey::besideKey(serverkey::kExportsFolder))).removeRecursively();
 
     // The code is no use without the key, and says nothing anyone needs.
     const std::string file = path();

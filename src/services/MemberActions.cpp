@@ -74,6 +74,19 @@ bool MemberActions::unban(const CheckedActor& by, const model::User& target) {
     return true;
 }
 
+std::optional<int> MemberActions::setRestricted(const CheckedActor& by, const model::User& target, bool restricted) {
+    const auto userId = static_cast<uint64_t>(target.userId());
+    if (!ctx_.userDatabase.setRestricted(userId, restricted)) return std::nullopt;
+
+    // Nothing leaves and nothing is hidden: the account only stops signing in until it is let back in.
+    audit(by, restricted ? model::AuditAction::MemberRestrict : model::AuditAction::MemberUnrestrict, userId);
+    if (!restricted) return 0;
+
+    const int ended = controller::disconnectUserSessions(ctx_, userId, QStringLiteral("ACCOUNT_RESTRICTED"));
+    if (ctx_.presence) ctx_.presence->refreshUserList();
+    return ended;
+}
+
 int MemberActions::kick(const CheckedActor& by, uint64_t targetId) {
     audit(by, model::AuditAction::MemberKick, targetId);
     const int ended = controller::disconnectUserSessions(ctx_, targetId, QStringLiteral("KICKED_BY_ADMIN"));

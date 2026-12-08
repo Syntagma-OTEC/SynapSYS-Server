@@ -43,9 +43,13 @@ namespace synapsys::controller {
         return entry.id;
     }
 
-    int pruneAuditLog(ServerContext& ctx) {
+    int auditLogDays() {
         static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
-        const qint64 cutoffMs = QDateTime::currentMSecsSinceEpoch() - qint64(days) * 24 * 3600 * 1000;
+        return days;
+    }
+
+    int pruneAuditLog(ServerContext& ctx) {
+        const qint64 cutoffMs = QDateTime::currentMSecsSinceEpoch() - qint64(auditLogDays()) * 24 * 3600 * 1000;
 
         // The same layout generateSnowflake() writes: milliseconds above bit 22.
         return ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);

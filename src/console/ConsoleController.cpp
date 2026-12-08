@@ -6,6 +6,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/base/Timers.h"
 #include "src/services/MemberActions.h"
+#include "src/services/export/DataExport.h"
 #include "src/model/Role.h"
 #include "src/shared/IdentityFingerprint.h"
 #include "src/utils/FileLogger.h"
@@ -83,6 +84,9 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "kick",             "/kick <user>",                      1, "Disconnect every session of a user",              [&](const QStringList& args) { kickUser(args); } },
         { "ban",              "/ban <user>",                       1, "Deactivate an account and disconnect it",         [&](const QStringList& args) { banUser(args); } },
         { "unban",            "/unban <user>",                     1, "Reactivate a banned account",                     [&](const QStringList& args) { unbanUser(args); } },
+        { "restrict",         "/restrict <user>",                  1, "Keep an account as it is and stop it signing in", [&](const QStringList& args) { restrictUser(args, true); } },
+        { "unrestrict",       "/unrestrict <user>",                1, "Let a restricted account sign in again",          [&](const QStringList& args) { restrictUser(args, false); } },
+        { "export",           "/export <user>",                    1, "Write an account's data to a zip beside the key", [&](const QStringList& args) { exportUser(args); } },
         { "roles",            "/roles",                            0, "List the roles and their permissions",            [&](const QStringList&)      { listRoles(); } },
         { "promote",          "/promote <user> <role>",            2, "Give a user a role, by name",                     [&](const QStringList& args) { changeRole(args, true); } },
         { "demote",           "/demote <user> <role>",             2, "Take a role away from a user",                    [&](const QStringList& args) { changeRole(args, false); } },
@@ -126,6 +130,7 @@ ConsoleController::~ConsoleController() {
     if (shutdownTimer_.joinable()) shutdownTimer_.join();
 
     if (inputThread_.joinable()) inputThread_.join();
+    if (exportThread_.joinable()) exportThread_.join();
 
     if (!torndown_) teardownCurses();
 }
@@ -927,7 +932,7 @@ void ConsoleController::listUsers(const QStringList& args) {
         ++shown;
         log("  - " + u.username().toStdString()
             + "  [" + ctx_.roles.topRole(static_cast<uint64_t>(u.userId())).name.toStdString() + "]"
-            + (u.isActive() ? "" : "  BANNED")
+            + (u.isActive() ? "" : "  BANNED") + (u.isRestricted() ? "  RESTRICTED" : "")
             + (online.contains(u.userId()) ? "  online" : "")
             + "  since " + u.createdAt().toString("yyyy-MM-dd").toStdString());
     }
@@ -957,7 +962,7 @@ void ConsoleController::whois(const QStringList& args) {
     log("  User id:     " + std::to_string(u.userId()));
     logSensitive("  Account id:  " + u.accountId().toStdString());
     log("  Roles:       " + (roleNames.isEmpty() ? std::string("(none)") : roleNames.join(", ").toStdString()));
-    log("  Status:      " + std::string(u.isActive() ? "active" : "banned"));
+    log("  Status:      " + std::string(!u.isActive() ? "banned" : u.isRestricted() ? "restricted" : "active"));
     log("  Created:     " + u.createdAt().toString("yyyy-MM-dd HH:mm").toStdString());
     log("  Must change password: " + std::string(u.mustChangePassword() ? "yes" : "no"));
     log("  Online:      " + (sockets.empty() ? std::string("no") : "socket " + sockets));
@@ -992,6 +997,52 @@ void ConsoleController::unbanUser(const QStringList& args) {
         return;
     }
     log("[INFO] Unbanned " + u.username().toStdString());
+}
+
+void ConsoleController::restrictUser(const QStringList& args, bool restricted) {
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) return;
+    if (u.isRestricted() == restricted) {
+        log((restricted ? "[ERR] Already restricted: " : "[ERR] Not restricted: ") + u.username().toStdString());
+        return;
+    }
+    if (restricted && ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) {
+        log("[ERR] The owner cannot be restricted; transfer ownership first");
+        return;
+    }
+
+    services::MemberActions members(ctx_);
+    const auto n = members.setRestricted(*members.authorize(services::Actor::console(), u.userId()), u, restricted);
+    if (!n) {
+        log("[ERR] Could not change the restriction of " + u.username().toStdString());
+        return;
+    }
+    log(restricted ? "[INFO] Restricted " + u.username().toStdString() + " (" + std::to_string(*n) + " session(s) ended)"
+               : "[INFO] " + u.username().toStdString() + " may sign in again");
+}
+
+void ConsoleController::exportUser(const QStringList& args) {
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) return;
+    if (exporting_.exchange(true)) {
+        log("[ERR] An export is still being written; wait for it");
+        return;
+    }
+    if (exportThread_.joinable()) exportThread_.join();
+
+    const std::string name = u.username().toStdString();
+    log("[INFO] Writing the data of " + name + "...");
+    exportThread_ = std::thread([this, id = static_cast<uint64_t>(u.userId()), name] {
+        try {
+            QString why;
+            const std::string path = services::DataExport(ctx_).toFile(id, model::kAuditConsole, &why);
+            log(path.empty() ? "[ERR] The export of " + name + " failed: " + why.toStdString()
+                               : "[INFO] Exported " + name + " to " + path);
+        } catch (const std::exception& e) {
+            log(std::string("[ERR] The export failed: ") + e.what());
+        }
+        exporting_ = false;
+    });
 }
 
 void ConsoleController::listRoles() {

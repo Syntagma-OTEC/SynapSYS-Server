@@ -201,8 +201,14 @@ void TestSecondApoptosis::fireRemovesKeyAndCodeAndRepeats() {
     fill(code, "a code for the console");
     makeKeyFile(pass);
     QVERIFY(secondapoptosis::set(code));
+    const QString exports = dir_.path() + "/" + serverkey::kExportsFolder;
+    QVERIFY(QDir().mkpath(exports));
+    QFile left(exports + "/1-20261208-101010.zip");
+    QVERIFY(left.open(QIODevice::WriteOnly) && left.write("members' data in the clear") > 0);
+    left.close();
 
     QVERIFY(secondapoptosis::fire());
+    QVERIFY(!QFileInfo::exists(exports));
     QVERIFY(!QFile::exists(QString::fromStdString(keyPath())));
     QVERIFY(!QFile::exists(QString::fromStdString(secondapoptosis::path())));
     QVERIFY(!secondapoptosis::isSet());

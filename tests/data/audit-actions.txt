@@ -162,3 +162,6 @@ settings plexus.hub_move_start
 settings plexus.hub_move_answer
 settings plexus.hub_move_done
 settings plexus.hub_move_failed
+members member.restrict
+members member.unrestrict
+members member.export

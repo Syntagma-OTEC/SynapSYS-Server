@@ -1510,6 +1510,113 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
     });
 }
 
+namespace {
+    /** @brief An _id as the end of a page: i:<int64>, s:<text> or o:<object id>; empty for any other type. */
+    QString idMark(const bsoncxx::document::element& id) {
+        switch (id.type()) {
+        case bsoncxx::type::k_int64:  return QStringLiteral("i:") + QString::number(id.get_int64().value);
+        case bsoncxx::type::k_string: return QStringLiteral("s:") + QString::fromUtf8(id.get_string().value.data(), qsizetype(id.get_string().value.size()));
+        case bsoncxx::type::k_oid:    return QStringLiteral("o:") + QString::fromStdString(id.get_oid().value.to_string());
+        default:                      return {};
+        }
+    }
+
+    std::optional<bsoncxx::types::bson_value::value> markedId(const QString& mark) {
+        const std::string rest = mark.mid(2).toStdString();
+        if (mark.startsWith(QLatin1String("i:"))) return bsoncxx::types::bson_value::value(bsoncxx::types::b_int64{ std::stoll(rest) });
+        if (mark.startsWith(QLatin1String("s:"))) return bsoncxx::types::bson_value::value(rest);
+        if (mark.startsWith(QLatin1String("o:"))) return bsoncxx::types::bson_value::value(bsoncxx::oid(rest));
+        return std::nullopt;
+    }
+
+    /** @brief What an export writes of a document: 64-bit numbers as text, dates as ISO text, sealed text opened, other bytes left out. */
+    class ExportJson {
+    public:
+        ExportJson(const std::string& collection, const bsoncxx::document::view& doc) : collection_(collection), doc_(doc) {}
+
+        QJsonObject object(const bsoncxx::document::view& at, const std::string& prefix) {
+            QJsonObject out;
+            for (const auto& e : at) {
+                const std::string key(e.key());
+                const std::string path = prefix.empty() ? key : prefix + "." + key;
+                const QJsonValue v = e.type() == bsoncxx::type::k_binary ? opened(at, key, path) : value(e.get_value(), path);
+                if (!v.isUndefined()) out.insert(QString::fromStdString(key), v);
+            }
+            return out;
+        }
+
+        int unopened = 0;
+
+    private:
+        QJsonValue opened(const bsoncxx::document::view& at, const std::string& key, const std::string& path) {
+            const auto bin = at[key].get_binary();
+            if (bin.sub_type != bsoncxx::binary_sub_type::k_user) return QJsonValue::Undefined;
+            const QString text = getSealedIn(collection_, doc_, at, key.c_str(), path.c_str());
+            if (text.isEmpty() && bin.size > 0) ++unopened;
+            return text;
+        }
+
+        QJsonValue value(const bsoncxx::types::bson_value::view& v, const std::string& path) {
+            switch (v.type()) {
+            case bsoncxx::type::k_double: return v.get_double().value;
+            case bsoncxx::type::k_int32:  return v.get_int32().value;
+            case bsoncxx::type::k_int64:  return QString::number(v.get_int64().value);
+            case bsoncxx::type::k_bool:   return v.get_bool().value;
+            case bsoncxx::type::k_string: return QString::fromUtf8(v.get_string().value.data(), qsizetype(v.get_string().value.size()));
+            case bsoncxx::type::k_oid:    return QString::fromStdString(v.get_oid().value.to_string());
+            case bsoncxx::type::k_null:   return QJsonValue::Null;
+            case bsoncxx::type::k_date:
+                return QDateTime::fromMSecsSinceEpoch(v.get_date().to_int64(), QTimeZone::UTC).toString(Qt::ISODateWithMs);
+            case bsoncxx::type::k_document: return object(v.get_document().value, path);
+            case bsoncxx::type::k_array: {
+                QJsonArray out;
+                for (const auto& e : v.get_array().value) {
+                    const QJsonValue j = e.type() == bsoncxx::type::k_document ? object(e.get_document().value, path)
+                                                                              : value(e.get_value(), path);
+                    if (!j.isUndefined()) out.append(j);
+                }
+                return out;
+            }
+            default: return QJsonValue::Undefined;
+            }
+        }
+
+        const std::string& collection_;
+        const bsoncxx::document::view doc_;
+    };
+}
+
+MessageDatabase::ExportPage MessageDatabase::exportDocs(const std::string& collection, bsoncxx::document::view filter,
+                                                        const QString& after, int limit) {
+    const std::string name = collection == "messages" ? collName() : collection;
+    bsoncxx::builder::basic::document query;
+    query.append(bsoncxx::builder::concatenate(filter));
+    if (const auto id = markedId(after)) query.append(kvp("_id", make_document(kvp("$gt", id->view()))));
+
+    mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+    opts.sort(make_document(kvp("_id", 1)));
+    opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+    ExportPage page;
+    int seen = 0;
+    withCollection(*pool_, dbName(), name, [&](auto coll) {
+        for (const auto& doc : coll.find(query.view(), opts)) {
+            ++seen;
+            page.next = idMark(doc["_id"]);
+            if (!docseal::verify(name, doc)) {
+                ++page.failed;
+                continue;
+            }
+            ExportJson json(name, doc);
+            page.docs.append(json.object(doc, std::string()));
+            page.unopened += json.unopened;
+        }
+    });
+    if (seen < limit) page.next.clear();
+    return page;
+}
+
 uint32_t MessageDatabase::getChannelKey(uint64_t channelId) {
     // A channel keeps its key for life, and a thread uses its channel's: read from the database once, then kept
     // until the channel or thread goes (forgetChannelKeys). Every chat message a reflex hears asks for it.

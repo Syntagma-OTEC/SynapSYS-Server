@@ -73,6 +73,9 @@ namespace synapsys::services {
         /** @brief Opens a banned account again. @return false if not opened. */
         bool unban(const CheckedActor& by, const model::User& target);
 
+        /** @brief Restricts an account (kept as it is, no sign-in, its sessions end) or lets it back in. @return Sessions ended; nullopt if unchanged. */
+        std::optional<int> setRestricted(const CheckedActor& by, const model::User& target, bool restricted);
+
         /** @brief Ends every session of @p targetId. @return How many ended. */
         int kick(const CheckedActor& by, uint64_t targetId);
 

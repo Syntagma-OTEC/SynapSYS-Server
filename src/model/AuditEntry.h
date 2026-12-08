@@ -170,7 +170,9 @@ namespace synapsys::model {
     /* A hub move on the old host or the target (details: hub, name, the other end, the reason). */ \
     X(PlexusHubMoveStart, "plexus.hub_move_start") \
     X(PlexusHubMoveAnswer, "plexus.hub_move_answer") X(PlexusHubMoveDone, "plexus.hub_move_done") \
-    X(PlexusHubMoveFailed, "plexus.hub_move_failed")
+    X(PlexusHubMoveFailed, "plexus.hub_move_failed") \
+    /* Data rights: an account restricted or let back in by the operator, a copy of an account's data made. */ \
+    X(MemberRestrict, "member.restrict") X(MemberUnrestrict, "member.unrestrict") X(MemberExport, "member.export")
 
     /** @brief The actions an entry may record. */
     enum class AuditAction : int {
