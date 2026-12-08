@@ -4,6 +4,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/services/MediaAlbums.h"
+#include "src/services/export/ExportDownloads.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/utils/dotenv.h"
@@ -399,6 +400,10 @@ void AttachmentHandler::handleFetch(ClientRequest& r) {
 
     if (r.body.contains(QLatin1String("hub"))) return fetchHubFile(r);
 
+    // The asker's own data export, by the id its answer gave.
+    if (ctx.exports)
+        if (const QJsonObject chunk = ctx.exports->chunk(r.userId, id, index); !chunk.isEmpty()) return r.ok(chunk);
+
     const auto record = ctx.messageController.attachments().find(id);
     if (!record || index < 0 || index >= record->chunkCount) return r.fail(ErrorCode::NotFound);
 
@@ -478,6 +483,7 @@ void AttachmentHandler::handleRelease(ClientRequest& r) {
 
     const QString id = r.body["attachmentId"].toString();
     if (!isAttachmentId(id)) return;
+    if (ctx.exports && ctx.exports->release(r.userId, id)) return;
 
     if (uploads_.contains(id)) {
         abandon(id);

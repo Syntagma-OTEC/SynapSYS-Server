@@ -4,11 +4,13 @@
 #include "src/app/ServerContext.h"
 #include "src/app/ServerServices.h"
 #include "src/handlers/base/AuditLog.h"
+#include "src/handlers/chat/AttachmentHandler.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/security/ServerKey.h"
 #include "src/services/InviteCodeService.h"
 #include "src/services/RoleService.h"
 #include "src/services/ServerProfile.h"
+#include "src/services/export/SealedChunks.h"
 #include "src/shared/NCCrypt.h"
 #include "src/shared/Zip.h"
 #include "src/store/mongo/AttachmentDatabase.h"
@@ -147,14 +149,15 @@ bool DataExport::write(uint64_t userId, QIODevice& out, QString* why) {
     }
 }
 
-std::string DataExport::toFile(uint64_t userId, uint64_t actorId, QString* why) {
+std::string DataExport::toFile(uint64_t userId, uint64_t actorId, QString* why, const unsigned char* sealKey) {
     const std::string dir = QFileInfo(QString::fromStdString(serverkey::besideKey(serverkey::kExportsFolder))).absoluteFilePath().toStdString();
     if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
         if (why) *why = QStringLiteral("cannot make %1: %2").arg(QString::fromStdString(dir), QString::fromUtf8(std::strerror(errno)));
         return {};
     }
     const std::string path = dir + "/" + std::to_string(userId) + "-"
-                           + QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")).toStdString() + ".zip";
+                           + QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")).toStdString()
+                           + (sealKey ? ".sealed" : ".zip");
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         if (why) *why = QStringLiteral("cannot make %1: %2").arg(QString::fromStdString(path), QString::fromUtf8(std::strerror(errno)));
@@ -162,8 +165,14 @@ std::string DataExport::toFile(uint64_t userId, uint64_t actorId, QString* why) 
     }
 
     QFile file;
-    bool ok = file.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle) && write(userId, file, why) && file.flush()
-           && ::fsync(fd) == 0;
+    bool ok = file.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle);
+    if (ok && sealKey) {
+        sealedchunks::Writer sealed(file, sealKey, controller::kAttachmentChunkBytes);
+        ok = write(userId, sealed, why) && sealed.finish();
+    } else if (ok) {
+        ok = write(userId, file, why);
+    }
+    ok = ok && file.flush() && ::fsync(fd) == 0;
     file.close();
     if (!ok) {
         ::unlink(path.c_str());

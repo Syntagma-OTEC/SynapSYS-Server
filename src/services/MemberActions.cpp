@@ -7,6 +7,7 @@
 #include "src/plexus/calls/PlexusCalls.h"
 #include "src/reflexes/ReflexEngine.h"
 #include "src/services/PresenceController.h"
+#include "src/services/export/ExportDownloads.h"
 #include "src/voice/CallService.h"
 
 #include <QDebug>
@@ -176,6 +177,7 @@ bool MemberActions::deleteAccount(const CheckedActor& by, const model::User& tar
     ctx_.roles.forgetUser(userId);
     ctx_.services.invites.forgetUser(QString::number(userId));
     ctx_.services.blocks.forgetUser(userId);
+    if (ctx_.exports) ctx_.exports->forget(userId);
     if (ctx_.calls) ctx_.calls->registry().forget(userId);
 
     // No trace also takes their name off the time-outs, locks and invite pause they set as a moderator; those stay.

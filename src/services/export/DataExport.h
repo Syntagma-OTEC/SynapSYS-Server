@@ -26,8 +26,8 @@ namespace synapsys::services {
         /** @brief The archive of @p userId's data onto @p out. @return false when a store failed; @p why says which. */
         bool write(uint64_t userId, QIODevice& out, QString* why = nullptr);
 
-        /** @brief write() into a new private file in the exports folder beside the key, audited for @p actorId. @return Its path, empty on failure. */
-        std::string toFile(uint64_t userId, uint64_t actorId, QString* why = nullptr);
+        /** @brief write() into a new private file in the exports folder, audited for @p actorId; sealed in sealedchunks records under @p sealKey if given. @return Its path, empty on failure. */
+        std::string toFile(uint64_t userId, uint64_t actorId, QString* why = nullptr, const unsigned char* sealKey = nullptr);
 
     private:
         /** @brief What one row gave: how many, and what did not read. */

@@ -6,6 +6,7 @@
 #include "src/handlers/base/Timers.h"
 #include "src/reflexes/ReflexEngine.h"
 #include "src/services/MemberActions.h"
+#include "src/services/export/ExportDownloads.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/CredentialVerifier.h"
@@ -613,6 +614,25 @@ void AccountHandler::handleAccountDelete(ClientRequest& r) {
     // No name: whoever asked for their metadata to go should not find it here.
     qInfo().noquote() << "An account was deleted by its holder"
                       << (options.removeMessages ? "(messages removed)" : "(messages kept)");
+}
+
+void AccountHandler::handleDataExport(ClientRequest& r) {
+    if (!r.loggedIn()) return;
+    if (!r.wellFormed) return r.fail(ErrorCode::InvalidJson);
+    if (!ctx.exports) return r.fail(ErrorCode::ServerError);
+    if (!verifyCurrentPassword(r)) return;
+
+    QJsonObject ready;
+    int retryAfter = 0;
+    switch (ctx.exports->request(r.userId, &ready, &retryAfter)) {
+    case services::ExportDownloads::Answer::Ready:
+        ready.insert(QStringLiteral("status"), QStringLiteral("success"));
+        return r.ok(ready);
+    case services::ExportDownloads::Answer::TooSoon:
+        return r.fail(ErrorCode::RateLimited, {{"retryAfterSeconds", retryAfter}});
+    default:
+        return r.ok({{"status", "success"}, {"building", true}});
+    }
 }
 
 void AccountHandler::handleBackupCodeRegenerate(ClientRequest& r) {

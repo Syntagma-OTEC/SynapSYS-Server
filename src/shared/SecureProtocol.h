@@ -71,6 +71,9 @@ enum class Magic : quint32 {
     ApoptosisSetResponse          = 0x10030005,  // server -> client | status, apoptosis
     ApoptosisRemove               = 0x00030006,  // client -> server | current
     ApoptosisRemoveResponse       = 0x10030006,  // server -> client | status, apoptosis
+    DataExport                    = 0x00030007,  // client -> server | current; a copy of the account's own data
+    DataExportResponse            = 0x10030007,  // server -> client | status, building or exportId, size, chunkCount, expiresAt
+    DataExportNotice              = 0x20030007,  // server -> every session of the account | state: building|ready|failed, the ready fields
 
     // --- Chat / messaging (0x04) -------------------------------------------------
     ChatSend                      = 0x00040001,  // client -> server | send a message
@@ -110,9 +113,9 @@ enum class Magic : quint32 {
     AttachBeginResponse           = 0x10090001,  // server -> client | ref, attachmentId, chunkSize, chunkCount
     AttachChunk                   = 0x00090002,  // client -> server | attachmentId, index, data
     AttachChunkResponse           = 0x10090002,  // server -> client | attachmentId, index, stored? (true after the last)
-    AttachFetch                   = 0x00090003,  // client -> server | attachmentId, index
+    AttachFetch                   = 0x00090003,  // client -> server | attachmentId (or a DataExport's exportId), index
     AttachFetchResponse           = 0x10090003,  // server -> client | attachmentId, index, chunkCount, size, data
-    AttachRelease                 = 0x00090004,  // client -> server | attachmentId
+    AttachRelease                 = 0x00090004,  // client -> server | attachmentId (or a DataExport's exportId)
 
     // --- GIF search (0x0A) -------------------------------------------------------
     GifSearch                     = 0x000A0001,  // client -> server | ref, q, page; an empty q is trending
@@ -737,7 +740,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 71;
+    constexpr quint8 kProtocolVersion = 72;
 
     /** @brief Largest body a frame may declare: a size near the top of 32 bits is an attack on the parser, not a frame. */
     constexpr quint32 kMaxFrameBody = 16u * 1024u * 1024u;

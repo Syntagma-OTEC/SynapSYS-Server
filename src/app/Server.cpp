@@ -292,6 +292,8 @@ int Server::run(QCoreApplication& app) {
     watchSessions_ = std::make_unique<synapsys::services::WatchSessions>();
     serverContext_->watchSessions = watchSessions_.get();
     serverContext_->keyLog = keyLog_.get();
+    exports_ = std::make_unique<synapsys::services::ExportDownloads>(*serverContext_);
+    serverContext_->exports = exports_.get();
     messageController_->setMediaItemsGone([ctx = &*serverContext_](const std::vector<uint64_t>& ids) {
         synapsys::controller::watch::itemsGone(*ctx, ids);
     });
@@ -518,6 +520,8 @@ int Server::run(QCoreApplication& app) {
     if (calls_) calls_->stop();
     // Its jobs reach the message controller and the roster; nothing schedules any more.
     if (scheduler_) scheduler_->stop();
+    // An export being built reads the databases; its files go with their keys.
+    exports_.reset();
     // The retention sweep it handed off reaches the databases: done before they go.
     synapsys::controller::stopRetentionSweeps();
     // Nothing can ask for a tree any more; the one being sent is let finish.

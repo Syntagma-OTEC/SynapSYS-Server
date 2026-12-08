@@ -81,7 +81,7 @@ void TestAdmission::everyMagicAsToday() {
         const QString line = QString::fromUtf8(file.readLine()).trimmed();
         if (!line.isEmpty() && !line.startsWith(QLatin1Char('#'))) pinned << line;
     }
-    QCOMPARE(pinned.size(), 606);
+    QCOMPARE(pinned.size(), 609);
     QCOMPARE(now.size(), pinned.size());
     for (qsizetype i = 0; i < now.size(); ++i) QCOMPARE(now[i], pinned[i]);
 }

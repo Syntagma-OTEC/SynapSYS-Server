@@ -112,6 +112,9 @@ that never travels. Both sit outside the layout.
 - `Magic::ApoptosisSetResponse` `0x10030005` server -> client, {status, apoptosis} or {error}
 - `Magic::ApoptosisRemove` `0x00030006` client -> server, {current}: removes the extra sign-in a used code left
 - `Magic::ApoptosisRemoveResponse` `0x10030006` server -> client, {status, apoptosis} or {error}
+- `Magic::DataExport` `0x00030007` client -> server, {current}: a copy of the account's own data, once a day
+- `Magic::DataExportResponse` `0x10030007` server -> client, {status, building} or {status, exportId, size, chunkCount, expiresAt} (one still ready) or {error, retryAfterSeconds?}
+- `Magic::DataExportNotice` `0x20030007` server -> every session of the account, {state: building|ready|failed}, ready with exportId, size, chunkCount, expiresAt; fetched by ATTACH_FETCH with the exportId, deleted by ATTACH_RELEASE or after 7 days
 
 ### Chat / messaging (0x04)
 
@@ -179,7 +182,7 @@ A file crosses as an opaque blob, encrypted on the client under a key of its own
 - `Magic::AttachBeginResponse` `0x10090001` server -> client, {ref, attachmentId, chunkSize, chunkCount} or {ref, error}
 - `Magic::AttachChunk` `0x00090002` client -> server, {attachmentId, index, data}
 - `Magic::AttachChunkResponse` `0x10090002` server -> client, {attachmentId, index}, plus stored: true after the last; or {attachmentId, error}
-- `Magic::AttachFetch` `0x00090003` client -> server, {attachmentId, index}
+- `Magic::AttachFetch` `0x00090003` client -> server, {attachmentId, index}; an exportId of the asker's fetches its data export
 - `Magic::AttachFetchResponse` `0x10090003` server -> client, {attachmentId, index, chunkCount, size, data} or {attachmentId, error}
 - `Magic::AttachRelease` `0x00090004` client -> server, {attachmentId}: a DM file now held by its recipient, or an upload that will not be sent
 
@@ -1223,3 +1226,4 @@ The header keeps no history. This is when each part of the protocol appeared.
 | 69 | The Plexus security pass |
 | 70 | Friends |
 | 71 | Required roles: a category or channel role entry can be `required` |
+| 72 | Download my data: DATA_EXPORT, its notice, the archive fetched as an attachment |

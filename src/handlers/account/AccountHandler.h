@@ -25,6 +25,9 @@ namespace synapsys::controller {
         /** @brief Stores a new recovery key and fresh backup codes in one write, with the current password. */
         void handleRecoveryProvision(ClientRequest& r);
 
+        /** @brief Starts a copy of the account's own data, with the current password, once a day; answers the ready one if there is one. */
+        void handleDataExport(ClientRequest& r);
+
         /** @brief Sends the pictures behind hashes from a roster the client was sent, at most kMaxAvatarRequest. */
         void handleAvatarRequest(ClientRequest& r);
 
@@ -40,6 +43,7 @@ namespace synapsys::controller {
             { Magic::BackupRegenerate,  Magic::BackupRegenerateResponse,  96 * KiB, Access::DuringPasswordChange, on<&AccountHandler::handleBackupCodeRegenerate> },
             { Magic::RecoveryProvision, Magic::RecoveryProvisionResponse, 96 * KiB, Access::LoggedIn            , on<&AccountHandler::handleRecoveryProvision> },
             { Magic::AvatarRequest,     Magic::None,                      kAnyBody, Access::LoggedIn            , on<&AccountHandler::handleAvatarRequest> },
+            { Magic::DataExport,        Magic::DataExportResponse,        4 * KiB,  Access::LoggedIn            , on<&AccountHandler::handleDataExport> },
         };
     };
 

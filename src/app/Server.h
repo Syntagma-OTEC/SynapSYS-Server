@@ -21,6 +21,7 @@
 #include "src/services/MediaAlbums.h"
 #include "src/voice/WatchSessions.h"
 #include "src/services/RoleMenus.h"
+#include "src/services/export/ExportDownloads.h"
 #include "src/channels/MessageController.h"
 #include "src/console/ConsoleController.h"
 #include "src/services/PresenceController.h"
@@ -134,6 +135,7 @@ private:
     std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls, over plexusHubs_ and plexusCalls_.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
+    std::unique_ptr<synapsys::services::ExportDownloads> exports_;  ///< Members' own exports; reset before the databases close.
 
     // Built once in run(): services_ once its members exist, serverContext_ after the message controller, with later
     // services set into it as they start. Optional because both hold references; declared last so they go first.

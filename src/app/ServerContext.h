@@ -17,7 +17,7 @@ using synapsys::services::UserDatabase;
 using synapsys::controller::ChannelDirectory;
 using synapsys::controller::MessageController;
 
-namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; class PlexusHubCalls; }
+namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; class PlexusHubCalls; class ExportDownloads; }
 
 namespace synapsys::model {
     /** @brief References to everything a request handler may need. */
@@ -56,5 +56,6 @@ namespace synapsys::model {
         services::PlexusCalls* plexusCalls = nullptr;   ///< DM calls across links; set once at startup, before any connection.
         services::PlexusHubs* plexusHubs = nullptr;     ///< Plexus Hubs; set once at startup, before any connection.
         services::PlexusHubCalls* plexusHubCalls = nullptr;   ///< Calls in hub voice and streaming channels; set once at startup.
+        services::ExportDownloads* exports = nullptr;   ///< Members' own data exports; set once at startup, before any connection.
     };
 }
