@@ -462,6 +462,8 @@ with a certificate from an authority); plain `turn:` is the default.
 | `/promote <user> <role>` | Give a user a role, by name |
 | `/demote <user> <role>` | Take a role away |
 | `/owner <user>` | Make a user the owner, taking it from the current one |
+| `/restrict <user>`, `/unrestrict <user>` | Stop an account signing in, ending its sessions and keeping everything it wrote; let it back in |
+| `/export <user>` | Write an account's data to a .zip in `exports/` beside the key (see [Answering data requests](#answering-data-requests)) |
 | `/forcepw <user>` | Revoke the password and end every session; the member signs in again with a backup code or recovery phrase (or, without either, must change it at next login) |
 | `/invite [hours]` | Single-use registration code |
 | `/invites`, `/revoke <code>` | List codes; withdraw an unused one |
@@ -518,10 +520,6 @@ convenience.
 the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
 half-migrated schema. Back up before upgrading. A database older than the
-baseline (version 27) is refused: start a server from before that baseline on
-it once to bring it up to date.
-
-A database older than the
 baseline (version 27) is refused: start a server from before that baseline on
 it once to bring it up to date.
 
@@ -615,6 +613,28 @@ when one does not answer. A target of `.` says the name has no server. The
 name has to reach the server directly: an HTTP proxy in front of it cannot
 carry the connection. DNS only decides where to connect, never whom to trust:
 the identity key pinned at the first connection is checked every time.
+
+## Answering data requests
+
+Members get a copy of their own data themselves, under Settings → Profile &
+Settings → Privacy → Your data: once a day, after typing their password again,
+built in the background and deleted from the server once their app has it or
+after seven days. The app adds the files they sent in channels, which the
+server cannot open. Their direct messages are not in it: they live on their
+devices and are exported per conversation.
+
+A request that reaches you another way, from someone who can no longer sign
+in or by mail, is what `/export <user>` is for. It writes the same archive to
+`exports/` beside `server.key`, readable by the server's user alone, and
+records it in the audit log. It is not encrypted and holds no channel files:
+check who is asking before you hand it over, send it by a safe way, and delete
+it afterwards. Second Apoptosis empties the folder. README.html in the archive
+says what each file holds, what is only counted and what is left out and why:
+direct messages, mailboxes, key material, other people's data, reflex rows
+that cannot be matched to the account, and what linked servers hold, which the
+member asks of each server. For a request to restrict processing,
+`/restrict <user>` ends the account's sessions and stops it signing in, keeping
+the account and its messages as they are, until `/unrestrict <user>`.
 
 ## Repository layout
 
