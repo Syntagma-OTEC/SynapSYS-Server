@@ -3,7 +3,8 @@
 This document describes the protocol between a SynapSYS client and its server, and between two linked servers. The code
 side is `src/shared/SecureProtocol.h` and `src/shared/SecureLayer.h`, which are byte-identical in the client and the
 server repository, as this file is. Each section title below matches a `// --- <Section> (0xNN)` line of the header, so a
-search for one finds the other. The current protocol version is the header's `kProtocolVersion`.
+search for one finds the other. The current protocol version is the header's `kProtocolVersion`, and `kProtocolMin`
+is the oldest one it still talks to (see Compatibility).
 
 ## Overview
 
@@ -12,8 +13,10 @@ search for one finds the other. The current protocol version is the header's `kP
 A client opens a TCP connection and sends one line of plain JSON:
 `{"type": "HANDSHAKE", "pubkey": <base64 X25519 key>, "nonce": <base64, 32 random bytes>}`. The key is fresh for this
 connection. The server answers in plain JSON with `{"type": "HANDSHAKE_OK", "pubkey": <its fresh X25519 key>, "proto":
-<protocol version>}`, or `{"type": "SERVER_FULL"}` when it takes no more connections. A client refuses a server that
-speaks another version. Before the key is agreed, a client drops a server that sends more than a handshake answer needs.
+<protocol version>, "protoMin": <the oldest version it talks to>}`, or `{"type": "SERVER_FULL"}` when it takes no more
+connections. A client goes on only when `protocolAccepts(proto, protoMin)` holds, and otherwise tells the user whether
+the app or the server needs an update. A server that dials another for a Plexus link checks the same. Before the key is
+agreed, a client drops a server that sends more than a handshake answer needs.
 
 Both sides then compute the X25519 shared point and derive one XChaCha20-Poly1305 key per direction:
 
@@ -1187,43 +1190,21 @@ fcf4e679abb16afc03d0ac570f003cf8).
 
 Server-side limits that an operator sets (attachment size, hub counts, call sizes) are in the server's README.
 
-## Changelog
+## Compatibility
 
-The header keeps no history. This is when each part of the protocol appeared.
+Every 1.x client talks to every 1.x server, and every 1.x server to every other over a link.
+
+- A new feature adds a new magic or an optional field. A field never changes its meaning, and a frame never loses one.
+- A side ignores magics and fields it does not know. A server answers nothing to an unknown request and drops a
+  connection only after eight of them. Reflex definitions are the exception: the server refuses a field it does not
+  know with `UNKNOWN_FIELD`, because it could not run the reflex.
+- A newer side checks the other side's version, which the handshake signature covers, before it uses a newer frame.
+- `kProtocolMin` goes up only with a breaking change, and a breaking change waits for 2.0.
+- Links agree on `linkVersions` and on features in their hello. Calls and hubs across servers arrive as new features,
+  never as a changed meaning.
+
+## Changelog
 
 | Version | Change |
 |---|---|
-| 4 | `Magic::UserStatusUpdate` retired: the roster's changes say who came and went |
-| 13 | Buttons under reflex posts, forms a reflex asks with |
-| 14 | Reflex saves name themselves (`ref`); switching a reflex on is checked as a save (`confirmEveryone`) |
-| 15 | Role dropdowns under reflex posts |
-| 16 | Menu action icons |
-| 24 | Mailbox acknowledgement |
-| 25 | Voice and streaming channel calls |
-| 26 | Rooms and talk modes |
-| 27 | Certificate pins for the media server (`tlsPins`) |
-| 28 | Streaming: watch only, screens and cameras |
-| 29 | DM calls |
-| 30 | Calendar events for reflexes |
-| 31 | Channels that reflexes make |
-| 32 | Roles channels |
-| 33 | Stage rooms |
-| 34 | Sounds and albums in media channels |
-| 35 | Watch together |
-| 47 | Private thread limit, picker pages in forums, docs comment pages, call members sent with defaults left out, watch state for viewers only |
-| 51 | Screen sharing in voice rooms |
-| 54 | Linked devices |
-| 59 | Plexus links |
-| 60 | Cross-server DMs |
-| 61 | Files, profiles, blocks and forgetting across links (link feature dm/v2) |
-| 62 | Canceled requests |
-| 63 | DM calls across links (link feature call/v1) |
-| 64 | Plexus Hub (link feature hub/v1) |
-| 65 | Hub roles, moderation, pins and threads |
-| 66 | Files and search in hubs |
-| 67 | Voice and streaming channels in hubs |
-| 68 | Moving a hub to another host |
-| 69 | The Plexus security pass |
-| 70 | Friends |
-| 71 | Required roles: a category or channel role entry can be `required` |
-| 72 | Download my data: DATA_EXPORT, its notice, the archive fetched as an attachment |
+| 1 | SynapSYS 1.0: the protocol as this document describes it. Versions before 1.0 are not compatible with it. |

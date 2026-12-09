@@ -739,8 +739,15 @@ enum LayerFlags : quint8 {
 
 namespace synapsys::network {
 
-    /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 72;
+    /** @brief Version of the handshake and framing both sides implement; 1.x only adds frames and optional fields. */
+    constexpr quint8 kProtocolVersion = 1;
+
+    constexpr quint8 kProtocolMin = 1;  ///< The oldest peer version this side still talks to.
+
+    /** @brief Whether a peer that speaks @p version and talks down to @p min can talk with this side. */
+    constexpr bool protocolAccepts(int version, int min) {
+        return min >= 1 && min <= version && version <= 0xFF && min <= kProtocolVersion && version >= kProtocolMin;
+    }
 
     /** @brief Largest body a frame may declare: a size near the top of 32 bits is an attack on the parser, not a frame. */
     constexpr quint32 kMaxFrameBody = 16u * 1024u * 1024u;

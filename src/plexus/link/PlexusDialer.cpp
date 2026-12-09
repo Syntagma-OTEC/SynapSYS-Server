@@ -55,9 +55,6 @@ namespace {
     /** @brief How long one wait may run before the stop flag is looked at again. */
     constexpr int kSliceMs = 250;
 
-    /** @brief The oldest protocol whose servers speak links. */
-    constexpr int kFirstLinkProtocol = 59;
-
     /** @brief One outgoing socket, closed unless released, with deadline-bound reads and writes. */
     class Socket {
     public:
@@ -426,7 +423,8 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     const auto proto = wholeNumber(ack.value(QStringLiteral("proto")), 0, 255);
     if (ack.value(QStringLiteral("type")).toString() != QLatin1String("HANDSHAKE_OK") || !proto)
         return unreachable(QStringLiteral("not a SynapSYS server"));
-    if (*proto < kFirstLinkProtocol) return unreachable(QStringLiteral("the server is too old for Plexus links"));
+    if (!network::protocolAccepts(static_cast<int>(*proto), ack.value(QStringLiteral("protoMin")).toInt(-1)))
+        return unreachable(QStringLiteral("the server speaks a protocol version this one does not"));
 
     const auto serverPub = exactBase64(ack.value(QStringLiteral("pubkey")), crypto_box_PUBLICKEYBYTES);
     if (!serverPub) return unreachable(QStringLiteral("not a SynapSYS server"));

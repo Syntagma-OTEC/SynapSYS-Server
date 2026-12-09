@@ -36,6 +36,8 @@ private slots:
     void frameAssociatedData();
     void vectors_data();
     void vectors();
+    void protocolRange_data();
+    void protocolRange();
 };
 
 void TestTranscripts::framing() {
@@ -139,6 +141,28 @@ void TestTranscripts::vectors() {
     QVERIFY(bytes.startsWith(label));
     QCOMPARE(bytes.size(), size);
     QCOMPARE(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(), sha256);
+}
+
+void TestTranscripts::protocolRange_data() {
+    QTest::addColumn<int>("version");
+    QTest::addColumn<int>("min");
+    QTest::addColumn<bool>("accepted");
+
+    const int v = net::kProtocolVersion;
+    QTest::newRow("same") << v << int(net::kProtocolMin) << true;
+    QTest::newRow("newer peer, still talks down to us") << v + 1 << v << true;
+    QTest::newRow("newer peer, needs a newer us") << v + 1 << v + 1 << false;
+    QTest::newRow("older than we talk to") << net::kProtocolMin - 1 << net::kProtocolMin - 1 << false;
+    QTest::newRow("no min, as before 1.0") << 72 << -1 << false;
+    QTest::newRow("min above its version") << v << v + 1 << false;
+    QTest::newRow("version past a byte") << 256 << v << false;
+}
+
+void TestTranscripts::protocolRange() {
+    QFETCH(int, version);
+    QFETCH(int, min);
+    QFETCH(bool, accepted);
+    QCOMPARE(net::protocolAccepts(version, min), accepted);
 }
 
 QTEST_APPLESS_MAIN(TestTranscripts)

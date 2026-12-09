@@ -257,6 +257,7 @@ bool ClientConnection::consumeHandshake() {
     QJsonObject ack;
     ack["type"]   = "HANDSHAKE_OK";
     ack["proto"]  = static_cast<int>(synapsys::network::kProtocolVersion);
+    ack["protoMin"] = static_cast<int>(synapsys::network::kProtocolMin);
     ack["pubkey"] = QString::fromLatin1(serverPub.toBase64());
 
     // Queued, so a peer that handshakes and then does not read costs no worker; it is
