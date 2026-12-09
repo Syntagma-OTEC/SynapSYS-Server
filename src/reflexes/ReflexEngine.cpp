@@ -193,9 +193,8 @@ namespace synapsys::controller {
     void ReflexEngine::load() {
         pausedAll_ = ctx_.userDatabase.serverSettings().value(kPausedAllSetting) == QLatin1String("1");
 
-        // The key accounts are tagged with, then rows kept the old way brought up to date, before anyone connects.
+        // The key accounts are tagged with, before anyone connects.
         loadTagKey();
-        migrateRows();
 
         // The saved values first: a reflex is read against the ones there are.
         loadValues();

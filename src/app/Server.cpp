@@ -370,6 +370,13 @@ int Server::run(QCoreApplication& app) {
     synapsys::controller::scheduleModerationTimers(*serverContext_);
     synapsys::controller::scheduleWaitingPosts(*serverContext_);
 
+    // Reflex rows of the first shape were brought up to date by every start before 1.0; none may be left.
+    if (serverContext_->messages.hasReflexRowsOfOldShape()) {
+        std::cerr << "FATAL: the database holds reflex rows in a shape from before 1.0. Start the last server\n"
+                     "       release before 1.0 on it once, which brings them up to date, then this one.\n";
+        return -1;
+    }
+
     // The reflexes, and the roles they gave for a while that are still to be taken back.
     reflexes_ = std::make_unique<synapsys::controller::ReflexEngine>(*serverContext_);
     reflexes_->load();

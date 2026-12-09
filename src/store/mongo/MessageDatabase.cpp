@@ -5133,14 +5133,6 @@ std::optional<MessageDatabase::ReflexRow> MessageDatabase::reflexRow(ReflexRows 
     });
 }
 
-std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsById(ReflexRows where, const std::vector<uint64_t>& ids) {
-    if (ids.empty()) return {};
-    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
-        auto in = idArray(ids);
-        return reflexRowsFrom(reflexRowsCollection(where), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view()));
-    });
-}
-
 std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsNaming(ReflexRows where, const QString& tag) {
     if (tag.isEmpty() || !namesPeople(where)) return {};
     return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
@@ -5148,13 +5140,14 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsNaming(Reflex
     });
 }
 
-std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsOfOldShape(ReflexRows where, int limit) {
-    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        if (limit > 0) opts.limit(limit);
-SYNAPSYS_MONGO_OPTIONS_END
-        return reflexRowsFrom(reflexRowsCollection(where), coll.find(make_document(kvp("v", make_document(kvp("$exists", false)))).view(), opts));
+bool MessageDatabase::hasReflexRowsOfOldShape() {
+    return withDb(*pool_, dbName(), [&](auto db) {
+        mongocxx::options::count one;
+        one.limit(1);
+        for (ReflexRows where : { ReflexRows::Runs, ReflexRows::Waiting, ReflexRows::Posts })
+            if (db[reflexRowsCollection(where)].count_documents(make_document(kvp("v", make_document(kvp("$exists", false)))).view(), one) > 0)
+                return true;
+        return false;
     });
 }
 
@@ -5162,24 +5155,15 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(con
     if (ids.empty()) return {};
 
     // Only who decided each: the steps and what set it off (the data) stay in the database.
-    std::vector<ReflexRow> out;
-    std::vector<uint64_t> whole;
-    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
         auto in = idArray(ids);
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("data", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (ReflexRow& r : reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts),
-                                           { "data" })) {
-            if (r.v == 0) whole.push_back(r.id);
-            else out.push_back(std::move(r));
-        }
+        return reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts),
+                              { "data" });
     });
-
-    // A first-shape (v 0) post carries its decision inside its data.
-    for (ReflexRow& r : reflexRowsById(ReflexRows::Posts, whole)) out.push_back(std::move(r));
-    return out;
 }
 
 void MessageDatabase::setReflexPostDecided(uint64_t id, const QString& decided) {

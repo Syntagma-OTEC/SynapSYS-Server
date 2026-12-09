@@ -5,6 +5,8 @@
 #include "src/security/ServerKeyStartup.h"
 #include "src/security/StorageEraser.h"
 #include "src/security/ApoptosisSwitch.h"
+#include "src/security/BackupSeal.h"
+#include "src/store/sql/SchemaMigrations.h"
 
 #include <sodium.h>
 
@@ -113,6 +115,25 @@ int main(int argc, char* argv[]) {
 
     QCoreApplication app(argc, argv);
 
+    if (sodium_init() < 0) {
+        std::cerr << "FATAL: libsodium could not be initialised\n";
+        return 1;
+    }
+
+    // The backup tools work without the .env: what they need comes on the command line.
+    const std::string option = argc > 1 ? argv[1] : "";
+    if (option == "--schema-version") {
+        std::cout << synapsys::services::schemaMigrations().back().version << "\n";
+        return 0;
+    }
+    if (option == "--backup-keys" && argc == 3) return synapsys::services::backupseal::makeKeysCommand(argv[2]);
+    if (option == "--seal-backup" && argc == 3) return synapsys::services::backupseal::sealCommand(argv[2]);
+    if (option == "--open-backup" && argc == 5) return synapsys::services::backupseal::openCommand(argv[2], argv[3], argv[4]);
+    if (option == "--backup-keys" || option == "--seal-backup" || option == "--open-backup") {
+        std::cerr << "Usage: --backup-keys <secret-key-file> | --seal-backup <public-key> | --open-backup <secret-key-file> <in> <out|->\n";
+        return 2;
+    }
+
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--version" || arg == "-v") {
@@ -154,11 +175,6 @@ int main(int argc, char* argv[]) {
         static_cast<qint64>(dotenv::config.get<int>("LOG_MAX_MB", 16)) * 1024 * 1024,
         dotenv::config.get<int>("LOG_KEEP", 5)
     );
-
-    if (sodium_init() < 0) {
-        std::cerr << "FATAL: libsodium could not be initialised\n";
-        return 1;
-    }
 
     {
         const std::string dropSetting = dotenv::config.get<std::string>("SECOND_APOPTOSIS_DROP", "off");

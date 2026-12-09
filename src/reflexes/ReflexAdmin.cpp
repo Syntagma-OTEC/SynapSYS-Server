@@ -45,14 +45,6 @@ namespace synapsys::controller {
         return plain ? QJsonDocument::fromJson(plain->toUtf8()).object() : QJsonObject();
     }
 
-    QJsonObject ReflexEngine::openRun(const MessageDatabase::ReflexRow& row) const {
-        // A v2 row is sealed whole; an older one has only what set it off sealed.
-        if (row.v >= 2) return openRow(row.data, row.id);
-        QJsonObject data = QJsonDocument::fromJson(row.data.toUtf8()).object();
-        data["event"] = openRow(data.value("event").toString(), row.id);
-        return data;
-    }
-
     void ReflexEngine::saveRun(uint64_t runId, uint64_t reflex, qint64 at, const QJsonObject& data) {
         MessageDatabase::ReflexRow row{ runId, reflex, at, sealRow(data, runId) };
         row.people = peopleOf(data.value("event").toObject());
@@ -146,57 +138,6 @@ namespace synapsys::controller {
             if (const QString tag = tagOf(id); !tag.isEmpty()) out << tag;
         out.sort();
         return out;
-    }
-
-    void ReflexEngine::migrateRows() {
-        // A batch at a time, a failed row not tried twice. No tag key, nothing moves; a row that won't open is left for the right data key.
-        if (tagOf(1).isEmpty()) return;
-        auto& store = ctx_.messages;
-        constexpr int kBatch = 500;
-        QSet<uint64_t> done;
-        const auto batch = [&](Rows where) {
-            std::vector<MessageDatabase::ReflexRow> rows;
-            for (MessageDatabase::ReflexRow& row : store.reflexRowsOfOldShape(where, kBatch))
-                if (!done.contains(row.id)) rows.push_back(std::move(row));
-            for (const MessageDatabase::ReflexRow& row : rows) done.insert(row.id);
-            return rows;
-        };
-
-        for (auto rows = batch(Rows::Runs); !rows.empty(); rows = batch(Rows::Runs))
-            for (const MessageDatabase::ReflexRow& row : rows) {
-                const QJsonObject data = openRun(row);
-                if (data.isEmpty() || data.value("event").toObject().isEmpty()) continue;
-                saveRun(row.id, row.owner, row.at, data);
-            }
-
-        for (auto rows = batch(Rows::Waiting); !rows.empty(); rows = batch(Rows::Waiting))
-            for (MessageDatabase::ReflexRow row : rows) {
-                const QJsonObject data = openRow(row.data, row.id);
-                if (data.isEmpty()) continue;
-                row.people = peopleOf(data.value("event").toObject(), data.value("asked").toString().toULongLong());
-                row.v = 2;
-                store.saveReflexRow(Rows::Waiting, row);
-            }
-
-        // Posts: the definition kept apart once; the decision written first to its own field, so a post is never without it.
-        for (auto rows = batch(Rows::Posts); !rows.empty(); rows = batch(Rows::Posts))
-            for (const MessageDatabase::ReflexRow& row : rows) {
-                const QJsonObject data = openRow(row.data, row.id);
-                if (data.isEmpty()) continue;
-                const uint64_t defId = keepPostDefinition(row.owner, data.value("definition").toObject());
-                if (defId == 0) continue;
-                if (const QJsonObject decided = data.value("decided").toObject(); !decided.isEmpty())
-                    store.setReflexPostDecided(row.id, sealDecided(decided, row.id));
-
-                const QJsonObject event = data.value("event").toObject();
-                MessageDatabase::ReflexRow kept{ row.id, row.owner, row.at,
-                                                 sealRow(QJsonObject{ {"channel", data.value("channel")}, {"path", data.value("path")},
-                                                                      {"event", event} }, row.id) };
-                kept.people = peopleOf(event);
-                kept.v = 2;
-                kept.def = defId;
-                store.saveReflexRow(Rows::Posts, kept);
-            }
     }
 
     // --- Test runs ---
@@ -320,7 +261,7 @@ namespace synapsys::controller {
     QJsonArray ReflexEngine::history(uint64_t id) const {
         QJsonArray out;
         for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
-            QJsonObject run = openRun(row);
+            QJsonObject run = openRow(row.data, row.id);
             run.remove("event");
             run["id"] = QString::number(row.id);
             run["reflex"] = QString::number(row.owner);
@@ -349,7 +290,7 @@ namespace synapsys::controller {
     QString ReflexEngine::runAgain(uint64_t actorId, uint64_t id, uint64_t runId) {
         const auto row = ctx_.messages.reflexRow(Rows::Runs, runId);
         if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
-        const Event event = Event::fromJson(openRun(*row).value("event").toObject());
+        const Event event = Event::fromJson(openRow(row->data, row->id).value("event").toObject());
 
         // A press ran a button's steps, so there is nothing to run again. A message the saver no longer sees is not quoted again.
         if (event.pressed) return QStringLiteral("NOT_FOUND");

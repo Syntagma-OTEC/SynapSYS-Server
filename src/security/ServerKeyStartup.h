@@ -15,10 +15,15 @@
 
 #include "src/utils/SecretBuffer.h"
 
+#include <string>
+
 namespace synapsys::services::serverkey {
 
     /** @brief Opens or creates the key file and installs the data key for FieldCipher. @return false after saying why, when the server must not start. */
     bool unlockAtStart();
+
+    /** @brief Asks for a new passphrase, twice at a terminal, and wraps @p key under it in @p file. @return false after saying why. */
+    bool askNewPassphrase(const std::string& file, const utils::SecretBuffer& key);
 
     /** @brief Removes the key file this start wrote, if any: over databases sealed under another key it would only hide that next start. */
     void discardIfCreatedThisStart();

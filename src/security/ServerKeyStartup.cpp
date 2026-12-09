@@ -189,54 +189,53 @@ namespace {
         std::cerr << "FATAL: the key file did not open.\n";
         return false;
     }
+}
 
-    /** @brief Asks for a new passphrase, twice at a terminal, and wraps @p key under it. */
-    bool createNew(const std::string& file, const SecretBuffer& key) {
-        SecretBuffer passphrase(kMaxPassphraseBytes);
-        SecretBuffer again(kMaxPassphraseBytes);
+bool askNewPassphrase(const std::string& file, const SecretBuffer& key) {
+    SecretBuffer passphrase(kMaxPassphraseBytes);
+    SecretBuffer again(kMaxPassphraseBytes);
 
-        const int tries = input::interactive() ? 3 : 1;
-        for (int attempt = 1; attempt <= tries; ++attempt) {
-            const std::string first = std::string(green()) + "New passphrase: " + plain();
-            input::Read read = input::read(first.c_str(), passphrase);
-            if (read != input::Read::Ok) { reportRead(read); return false; }
+    const int tries = input::interactive() ? 3 : 1;
+    for (int attempt = 1; attempt <= tries; ++attempt) {
+        const std::string first = std::string(green()) + "New passphrase: " + plain();
+        input::Read read = input::read(first.c_str(), passphrase);
+        if (read != input::Read::Ok) { reportRead(read); return false; }
 
-            if (passphrase.size() < kMinPassphraseBytes) {
-                std::cerr << "At least " << kMinPassphraseBytes << " characters." << std::endl;
-                continue;
-            }
-
-            // A code left from before would destroy this key at the next start.
-            if (secondapoptosis::matches(passphrase)) {
-                passphrase.clear();
-                std::cerr << "It must differ from the Second Apoptosis code." << std::endl;
-                continue;
-            }
-
-            if (input::interactive()) {
-                const std::string second = std::string(green()) + "Again: " + plain();
-                read = input::read(second.c_str(), again);
-                if (read != input::Read::Ok) { reportRead(read); return false; }
-                const bool same = again.sameAs(passphrase);
-                again.clear();
-                if (!same) {
-                    std::cerr << "The two do not match." << std::endl;
-                    continue;
-                }
-            }
-
-            const Result result = create(file, passphrase, key);
-            passphrase.clear();
-            if (result != Result::Ok) {
-                std::cerr << "FATAL: " << file << ": " << describe(result) << ".\n";
-                return false;
-            }
-            return true;
+        if (passphrase.size() < kMinPassphraseBytes) {
+            std::cerr << "At least " << kMinPassphraseBytes << " characters." << std::endl;
+            continue;
         }
 
-        std::cerr << "FATAL: no passphrase was set.\n";
-        return false;
+        // A code left from before would destroy this key at the next start.
+        if (secondapoptosis::matches(passphrase)) {
+            passphrase.clear();
+            std::cerr << "It must differ from the Second Apoptosis code." << std::endl;
+            continue;
+        }
+
+        if (input::interactive()) {
+            const std::string second = std::string(green()) + "Again: " + plain();
+            read = input::read(second.c_str(), again);
+            if (read != input::Read::Ok) { reportRead(read); return false; }
+            const bool same = again.sameAs(passphrase);
+            again.clear();
+            if (!same) {
+                std::cerr << "The two do not match." << std::endl;
+                continue;
+            }
+        }
+
+        const Result result = create(file, passphrase, key);
+        passphrase.clear();
+        if (result != Result::Ok) {
+            std::cerr << "FATAL: " << file << ": " << describe(result) << ".\n";
+            return false;
+        }
+        return true;
     }
+
+    std::cerr << "FATAL: no passphrase was set.\n";
+    return false;
 }
 
 bool unlockAtStart() {
@@ -283,7 +282,7 @@ bool unlockAtStart() {
                       << " characters." << std::endl;
         }
 
-        if (!createNew(file, key)) return false;
+        if (!askNewPassphrase(file, key)) return false;
 
         // Only a key made just now: one moved from the .env is the real one.
         if (!moved) g_createdThisStart = file;

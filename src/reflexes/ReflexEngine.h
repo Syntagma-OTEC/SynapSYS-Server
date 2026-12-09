@@ -584,9 +584,6 @@ namespace synapsys::controller {
         QString sealRow(const QJsonObject& data, uint64_t rowId) const;
         QJsonObject openRow(const QString& sealed, uint64_t rowId) const;
 
-        /** @return A run in the history, opened, in either shape: {trigger, member, actor, state, ..., event}. */
-        QJsonObject openRun(const services::MessageDatabase::ReflexRow& row) const;
-
         /** @brief Keeps a run in the history, sealed whole, with the tags of whom it names. */
         void saveRun(uint64_t runId, uint64_t reflex, qint64 at, const QJsonObject& data);
 
@@ -599,8 +596,6 @@ namespace synapsys::controller {
         /** @return The tags of everyone an event names, and of @p also. */
         QStringList peopleOf(const QJsonObject& event, uint64_t also = 0) const;
 
-        /** @brief Brings rows kept in the first shape to the present one; once, at startup, before anyone connects. */
-        void migrateRows();
         model::ServerContext& ctx_;
         mutable std::shared_mutex mutex_;
         QHash<uint64_t, Entry> entries_;

@@ -413,8 +413,7 @@ namespace synapsys::controller {
         // Only who decided each, from a field of its own: the definitions and events stay where they are.
         QHash<uint64_t, QJsonObject> out;
         for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexPostDecisions(messageIds)) {
-            QJsonObject decided = openDecided(row.decided, row.id);
-            if (decided.isEmpty() && row.v == 0) decided = openRow(row.data, row.id).value("decided").toObject();
+            const QJsonObject decided = openDecided(row.decided, row.id);
             if (!decided.isEmpty()) out.insert(row.id, QJsonObject{ {"decided", decided} });
         }
         return out;
@@ -729,7 +728,7 @@ namespace synapsys::controller {
         auto& store = ctx_.messages;
         store.removeReflexRow(Rows::Waiting, runId);
         if (const auto row = store.reflexRow(Rows::Runs, runId)) {
-            QJsonObject data = openRun(*row);
+            QJsonObject data = openRow(row->data, row->id);
             data["state"] = state;
             data["reason"] = reason;
             data["args"] = args;
@@ -1436,16 +1435,14 @@ namespace synapsys::controller {
 
         auto& store = ctx_.messages;
         for (const MessageDatabase::ReflexRow& row : store.reflexRowsNaming(Rows::Runs, tag)) {
-            QJsonObject data = openRun(row);
+            QJsonObject data = openRow(row.data, row.id);
             for (const char* who : { "member", "actor" })
                 if (data.value(QLatin1String(who)).toString() == id) data[QLatin1String(who)] = QStringLiteral("0");
             if (QJsonObject args = data.value("args").toObject(); args.value("by").toString() == id) {
                 args.remove("by");
                 data["args"] = args;
             }
-            MessageDatabase::ReflexRow kept = rewritten(row, data);
-            kept.v = 2;
-            store.saveReflexRow(Rows::Runs, kept);
+            store.saveReflexRow(Rows::Runs, rewritten(row, data));
         }
 
         for (const MessageDatabase::ReflexRow& row : store.reflexRowsNaming(Rows::Waiting, tag))
@@ -1531,7 +1528,7 @@ namespace synapsys::controller {
         QSet<QString> fired;
         for (uint64_t id : watching)
             for (const MessageDatabase::ReflexRow& row : ctx_.messages.reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
-                const Event event = Event::fromJson(openRun(row).value("event").toObject());
+                const Event event = Event::fromJson(openRow(row.data, row.id).value("event").toObject());
                 if (const QString key = event.extra.value(QStringLiteral("event.occurrence")).text; !key.isEmpty()) fired.insert(key);
             }
         std::lock_guard lock(eventsMutex_);

@@ -542,9 +542,6 @@ namespace synapsys::services {
         /** @return One row; nullopt when it is not there. */
         std::optional<ReflexRow> reflexRow(ReflexRows where, uint64_t id);
 
-        /** @return The rows of these ids that there are, in one query: a page of history's posts. */
-        std::vector<ReflexRow> reflexRowsById(ReflexRows where, const std::vector<uint64_t>& ids);
-
         /** @brief Keeps a row, in place of one with its id. */
         void saveReflexRow(ReflexRows where, const ReflexRow& row);
 
@@ -560,10 +557,10 @@ namespace synapsys::services {
         /** @return The rows that name an account, by its keyed tag (ReflexRow::people). */
         std::vector<ReflexRow> reflexRowsNaming(ReflexRows where, const QString& tag);
 
-        /** @return The rows of a collection still in the first shape (ReflexRow::v 0), at most @p limit. */
-        std::vector<ReflexRow> reflexRowsOfOldShape(ReflexRows where, int limit);
+        /** @return Whether runs, waiting runs or posts still hold a row of the first shape (no v), from before 1.0. */
+        bool hasReflexRowsOfOldShape();
 
-        /** @return Posts by id with only who decided each, for a history page; a v 0 post comes whole, its decision in its data. */
+        /** @return Posts by id with only who decided each, for a history page. */
         std::vector<ReflexRow> reflexPostDecisions(const std::vector<uint64_t>& ids);
 
         /** @brief Sets who decided a post, sealed; empty takes the decision off. */
