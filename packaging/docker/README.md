@@ -76,31 +76,56 @@ docker attach synapsys
 
 Comments go on lines of their own: a `#` after a value becomes part of it.
 
-## What to back up
+## Backups
 
-- `data/server`: the server's key, its identity (what clients pin), the
-  Second Apoptosis code, invite codes and the log. Without the key and the
-  passphrase, the encrypted data cannot be read again.
-- `.env`: the passwords and LiveKit's keys.
-- The databases, in the Docker volumes `synapsys_mariadb` and
-  `synapsys_mongodb`, e.g. with `mariadb-dump` and `mongodump` through
-  `docker compose exec`. `docker compose down` keeps them; `down -v`
-  deletes them.
-
-## Updating
-
-From a release: `docker load -i` the new archive's image, then, in the
-folder the server was set up in, `docker compose up -d` and `docker attach
-synapsys`; it picks up the new image by its name. From the source:
+`synapsys-backup` (beside `compose.yaml` in a release, `../synapsys-backup`
+in the source tree) backs up both databases (the volumes `synapsys_mariadb`
+and `synapsys_mongodb`), `.env` and `data/`, sealed so that only a key kept
+away from this machine opens them. Once:
 
 ```bash
-git pull
-docker compose up -d --build
+./synapsys-backup --new-key /media/usb/synapsys-backup.key
+```
+
+asks for a passphrase for that key, writes it to the file and adds
+`BACKUP_PUBLIC_KEY` to `.env`. Keep the file and its passphrase off this
+machine. Then `./synapsys-backup` writes `backups/synapsys-DATE-TIME.backup`
+and keeps the newest seven; it asks for nothing, so cron can run it while the
+server runs. Copy the backups elsewhere. What a backup holds and leaves out:
+the server's README, "Backups, restore and upgrades".
+
+To restore, here or on a new machine: unpack the release (or take this folder
+of the source tree) and `docker load` the image, then in that folder
+
+```bash
+./synapsys-restore synapsys-DATE-TIME.backup /media/usb/synapsys-backup.key
+docker compose up -d
 docker attach synapsys
 ```
 
-Keep `.env` and `data/` from before; a new archive's own `setup.sh` is only
-for a new server. A server set up before the relay existed runs without it
+and type the server passphrase it had then. No `setup.sh`: the backup brings
+`.env`. Over a server that holds data, `--force` replaces it.
+`docker compose down` keeps the volumes; `down -v` deletes them.
+
+## Updating
+
+In the folder the server was set up in, from a release or from the source:
+
+```bash
+./synapsys-upgrade ~/synapsys-server-VERSION-docker-x86_64.tar.gz
+git pull && ../synapsys-upgrade --build
+```
+
+It stops the server, backs up, loads the new image (and puts the release's
+`compose.yaml`, README and scripts in place), then starts the new server in
+your terminal: type the passphrase as at any start. Once it takes connections
+it is stopped again; then `docker compose up -d` and `docker attach synapsys`.
+If it ends before that, you choose to start it again or roll back: the old
+image, files and databases come back. A server from before these scripts:
+unpack the new release elsewhere, `docker load` its image, and run its
+`synapsys-backup --new-key` and `synapsys-upgrade` by their path in the
+server's folder. `.env` and `data/` stay as they are; a new archive's own
+`setup.sh` is only for a new server. A server set up before the relay existed runs without it
 until `.env` has the lines `setup.sh` writes under "The relay for calls with
 people on linked servers" (`COMPOSE_PROFILES=relay`, `TURN_RELAY_IP` (empty),
 `TURN_EXTERNAL_IP`, `TURN_URLS`, and `TURN_SECRET` and `TURN_CLI_PASSWORD`

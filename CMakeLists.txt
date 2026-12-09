@@ -161,6 +161,10 @@ install(FILES assets/icon.png
 install(FILES packaging/linux/env.example
         DESTINATION .)
 
+# Backup, restore and upgrade, run in this folder (README, "Backups, restore and upgrades").
+install(PROGRAMS packaging/synapsys-ops.sh packaging/synapsys-backup packaging/synapsys-restore packaging/synapsys-upgrade
+        DESTINATION .)
+
 # The operator's manual: every .env setting, the console commands, roles and
 # migrations. The package is meant to be run from where it is unpacked, so the
 # manual belongs next to the binary it describes.

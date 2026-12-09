@@ -211,6 +211,13 @@ MAX_HUB_MEMBERS=5000
 MAX_HUB_SERVERS=32
 MAX_HUB_FILES_MB=10240
 
+# Backups (synapsys-backup, synapsys-restore, synapsys-upgrade; read by them, not the server).
+# BACKUP_PUBLIC_KEY seals every backup: synapsys-backup --new-key FILE makes the pair and adds it here; the
+# secret key FILE and its passphrase open them and are kept away from this machine. BACKUP_DIR is where
+# they go, BACKUP_KEEP how many are kept.
+BACKUP_PUBLIC_KEY=
+BACKUP_DIR=backups
+BACKUP_KEEP=7
 # on arms the Apoptosis Codes; on for the drop also deletes both databases
 # once the key is destroyed by Second Apoptosis. Read once at start.
 SYNAPSYS_APOPTOSIS=off

@@ -6,8 +6,9 @@
 #   synapsys-server-VERSION-linux-musl-ARCH.tar.gz   musl: built on Alpine, Qt and every
 #                                                    other library in lib/
 #   synapsys-server-VERSION-docker-ARCH.tar.gz       the image, which is the musl archive on
-#                                                    Alpine, with compose.yaml, setup.sh and
-#                                                    README.md to run it
+#                                                    Alpine, with compose.yaml, setup.sh,
+#                                                    README.md and the backup, restore and
+#                                                    upgrade scripts to run it
 #   SHA256SUMS
 #
 # Each is compiled once: the image is made from the musl build's cache.
@@ -42,6 +43,7 @@ stage=$(mktemp -d)
 mkdir "$stage/$name"
 
 cp packaging/docker/compose.yaml packaging/docker/setup.sh packaging/docker/README.md "$stage/$name/"
+cp packaging/synapsys-ops.sh packaging/synapsys-backup packaging/synapsys-restore packaging/synapsys-upgrade "$stage/$name/"
 docker save synapsys-server:latest -o "$stage/$name/synapsys-server.image.tar"
 tar -C "$stage" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
 rm -rf "$stage"

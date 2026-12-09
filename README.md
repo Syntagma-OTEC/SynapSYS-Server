@@ -21,6 +21,7 @@ cannot read any direct message.** Both statements matter; see
 | mongo-cxx-driver | MongoDB access |
 | ncurses | Operator console |
 | Qt MySQL driver plugin | Runtime only (`libqt6sql6-mysql` on Debian/Ubuntu) |
+| MariaDB client, MongoDB Database Tools, bash | Backups, restore and upgrades of a release archive install (`mariadb-dump`, `mongodump`, `mongorestore`) |
 
 That last one is a **runtime** dependency and is deliberately not bundled — see
 [THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) for why.
@@ -519,7 +520,8 @@ convenience.
 **Schema migrations** run at startup, in order, recorded in `schema_version`;
 the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
-half-migrated schema. Back up before upgrading. A database older than the
+half-migrated schema. `synapsys-upgrade` backs up first and rolls back when
+the new server does not come up (see below). A database older than the
 baseline (version 27) is refused: start a server from before that baseline on
 it once to bring it up to date.
 
@@ -577,6 +579,55 @@ on, who saved it) together with it. Its first start adds that to every stored
 reflex, picking up after an interruption, notes in `reflex-control-v1` beside
 the key file that it is done (keep it with `server.key` too), and builds three
 new indexes on the messages collection, which takes a while on a large one.
+
+**Backups, restore and upgrades.** The release archive carries three scripts;
+run them in the server's folder, as the user who owns it (`--help` lists their
+options; Docker: [packaging/docker](packaging/docker/README.md)). A backup
+holds both databases, the `.env` and the server's files beside the key file
+(`server.key`, `server.identity`, `sealed-text-v2` and the other notes, the
+invite codes, the assets), sealed to a public key: the machine that makes it
+cannot open it. Once:
+
+```bash
+./synapsys-backup --new-key /media/usb/synapsys-backup.key
+```
+
+asks for a passphrase, writes the secret key to that file, wrapped under it,
+and adds `BACKUP_PUBLIC_KEY` to the `.env`. Keep the file and its passphrase
+away from the server: together they open every backup. From then on
+`./synapsys-backup` writes `backups/synapsys-DATE-TIME.backup` (`BACKUP_DIR`)
+and keeps the newest seven (`BACKUP_KEEP`). It asks for nothing, so cron can
+run it while the server runs; copy the backups to another machine.
+
+```
+15 3 * * *  cd /opt/synapsys && ./synapsys-backup >/dev/null
+```
+
+Left out: `exports/`, the log, `console-secrets.txt`, and the integrity anchor
+and journal (the first start after a restore pins the databases as restored).
+With `SYNAPSYS_APOPTOSIS=on` the key files (`server.key`, `server.identity`)
+are left out too, so that no backup undoes Second Apoptosis; keep a copy of
+them yourself, or take them in with `--with-keys`.
+
+`./synapsys-restore BACKUP KEYFILE` asks for the backup passphrase and puts
+back the databases, the `.env` and the files. Stop the server first. On a new
+machine: unpack the release, create the database users and the empty
+databases the backup's `.env` names, restore, and start the server with the
+passphrase it had when the backup was made. Over a server that holds data it
+asks for `--force` and replaces everything; a `.env` that differed is kept as
+`.env.before-restore`. A backup without key files takes them from
+`--keys FOLDER`, or keeps the folder's own. A backup from a newer server than
+the one in the folder is refused.
+
+Stop the server, then `./synapsys-upgrade NEW-RELEASE.tar.gz`. It backs up, swaps in the new release's files (data and
+`assets/` stay), and starts the new server in your terminal: type the
+passphrase as at any start. Once it takes connections it is stopped again, and
+you start it the way you always do. If it ends before that (a migration that
+failed, a wrong passphrase), you choose to start it again or roll back:
+program, databases and files as they were. The copy a rollback needs is kept
+unsealed only in a private folder beside the server's files during the run. A
+server from before these scripts: unpack the new release elsewhere and run its
+scripts by their path, in the server's folder.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel

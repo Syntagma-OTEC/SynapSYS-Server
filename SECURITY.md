@@ -1526,6 +1526,15 @@ server's rules that the owner can erase the server.
   swap and the databases' own files are not sealed by the server.
 - **Backups:** a database backup without the key file and the passphrase can't
   be read. One kept with the key file is protected by the passphrase alone.
+  `synapsys-backup` seals each backup, key file included, to a public key (a
+  file key sealed with X25519, the data in XChaCha20-Poly1305 records): the
+  server can make backups but not open them. The secret key is in a file of
+  its own, wrapped under a passphrase of its own (Argon2id), kept off the
+  server. While Apoptosis Codes are on, the key files stay out of backups
+  unless the operator takes them in, so a backup does not bring back what
+  Second Apoptosis destroyed. During an upgrade an unsealed copy waits in a
+  private folder beside the server's files, for a rollback, and is deleted
+  when the upgrade ends.
 - **Swap:** the passphrase and the data key are kept in memory that is never
   swapped out, but the keys made from it and what the server reads from the
   databases are not. Encrypt or turn off swap.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Backs up, swaps in a new release, starts it and rolls back if it does not come up; run it in the server's folder, --help says how.
+exec bash "$(dirname "$0")/synapsys-ops.sh" upgrade "$@"
