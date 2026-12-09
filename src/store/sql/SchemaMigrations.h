@@ -23,7 +23,7 @@ namespace synapsys::services {
     };
 
     /** @brief The baseline's version: the whole schema for a new database (recorded 0); one recorded between 0 and this is refused. */
-    inline constexpr int kBaselineVersion = 1;
+    inline constexpr int kBaselineVersion = 54;
 
     /**
      * @brief Every migration, ascending by version, the baseline first.

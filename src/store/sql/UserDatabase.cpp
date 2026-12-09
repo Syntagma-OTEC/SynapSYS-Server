@@ -349,9 +349,16 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
     // Below the baseline a database misses changes the baseline folded in, and nothing here brings it up to date.
     if (currentVersion > 0 && currentVersion < kBaselineVersion) {
         std::cerr << "migrations: this database is at schema version " << currentVersion
-                  << ", older than this server can open (" << kBaselineVersion
-                  << " or later). Start a server from before the version " << kBaselineVersion
-                  << " baseline on it once, or create a new database.\n";
+                  << ", older than this server can upgrade (" << kBaselineVersion
+                  << " or later). Upgrade it with a SynapSYS release from before 1.0 first, then start this one.\n";
+        return false;
+    }
+
+    // A newer server made it: its changes are unknown here, so nothing is touched.
+    if (currentVersion > schemaMigrations().back().version) {
+        std::cerr << "migrations: this database is at schema version " << currentVersion
+                  << ", newer than this server knows (" << schemaMigrations().back().version
+                  << "). Start the release that made it; nothing was changed.\n";
         return false;
     }
 
