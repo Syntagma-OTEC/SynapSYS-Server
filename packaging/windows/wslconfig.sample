@@ -1,0 +1,16 @@
+# Copy to %UserProfile%\.wslconfig on the Windows side, then run `wsl --shutdown` once (docs/WINDOWS.md).
+[wsl2]
+# The databases and LiveKit need a fixed share; by default WSL may take half the RAM and give it back slowly.
+memory=8GB
+swap=4GB
+# Windows 11 22H2 and newer: the distro uses the host's own addresses, so clients reach it as they reach the host,
+# UDP for calls included. Leave it and [experimental] out on Windows 10, which only has NAT (synapsys-wsl.ps1 forward).
+networkingMode=mirrored
+
+[general]
+# Never stop an idle distro: the server runs without a window open.
+instanceIdleTimeout=-1
+
+[experimental]
+# Mirrored mode: a client on this PC may connect by the PC's LAN address, not only by localhost.
+hostAddressLoopback=true

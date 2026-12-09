@@ -19,6 +19,12 @@
 set -eu
 cd "$(dirname "$0")"
 
+# A Windows drive under WSL: slow, and it cannot keep server.key and the .env private (docs/WINDOWS.md).
+case $(pwd -P) in /mnt/*)
+    echo "setup.sh: $(pwd -P) is on a Windows drive; copy this folder into the distro's own disk (your home folder) first." >&2
+    exit 1 ;;
+esac
+
 if [ -e .env ]; then
     uid=$(sed -n 's/^[[:space:]]*SYNAPSYS_UID[[:space:]]*=[[:space:]]*//p' .env | tail -n 1)
     gid=$(sed -n 's/^[[:space:]]*SYNAPSYS_GID[[:space:]]*=[[:space:]]*//p' .env | tail -n 1)

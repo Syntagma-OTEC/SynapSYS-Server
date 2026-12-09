@@ -33,6 +33,8 @@ server with its databases, LiveKit and LiveKit's TLS front through Docker
 Compose, from a release's image or from this source. One script writes every setting, password and certificate; you
 choose the passphrase at the first start.
 
+On Windows the server runs in WSL2, with Docker or the tarball: [WINDOWS.md](docs/WINDOWS.md).
+
 ## Building
 
 See [BUILD.md](docs/BUILD.md). `packaging/release.sh` builds what a release
@@ -750,8 +752,8 @@ src/
   utils/           Helpers: dotenv, Clock, BlockingHttp, image and GIF checks, the file logger,
                    secret buffers, keyed mutexes
 tests/             Qt Test suite, run via ctest; tests/data holds the snapshots and corpora they read
-docs/              Build guide, licence and trademark terms, the protocol, and DEVELOPING.md
-packaging/         Release builds and Docker
+docs/              Build guide, licence and trademark terms, the protocol, the Windows guide and DEVELOPING.md
+packaging/         Release builds, Docker and the Windows side of a WSL2 server
 ```
 
 Names say what a class is. New code keeps to these suffixes; older names stay

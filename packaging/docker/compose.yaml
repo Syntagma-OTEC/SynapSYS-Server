@@ -124,18 +124,60 @@ services:
     restart: unless-stopped
     network_mode: host
     user: "${SYNAPSYS_UID:-10001}:${SYNAPSYS_GID:-10001}"
-    # Its own configuration only: the image's default command looks up its public address on the internet.
-    entrypoint: ["turnserver", "-c", "/etc/coturn/turnserver.conf"]
+    # Its own configuration only (the default looks up its address online), written to /tmp: the container is read-only.
+    entrypoint:
+      - sh
+      - -c
+      - printf '%s\n' "$$TURNSERVER_CONF" > /tmp/turnserver.conf && exec turnserver -c /tmp/turnserver.conf
     command: []
-    configs:
-      - source: turnserver
-        target: /etc/coturn/turnserver.conf
+    environment:
+      TURNSERVER_CONF: |
+        # TURN for members' calls hosted on linked servers: UDP and TCP on TURN_PORT,
+        # relayed over UDP from TURN_MIN_PORT-TURN_MAX_PORT, to allowlisted peers only.
+        # On every address of this machine, or only TURN_RELAY_IP (then mapped to
+        # TURN_EXTERNAL_IP); a line whose setting is empty stays empty.
+        listening-port=${TURN_PORT:-3479}
+        ${TURN_RELAY_IP:+listening-ip=}${TURN_RELAY_IP:-}
+        ${TURN_RELAY_IP:+relay-ip=}${TURN_RELAY_IP:-}
+        ${TURN_EXTERNAL_IP:+external-ip=}${TURN_EXTERNAL_IP:-}${TURN_RELAY_IP:+/}${TURN_RELAY_IP:-}
+        min-port=${TURN_MIN_PORT:-49152}
+        max-port=${TURN_MAX_PORT:-50175}
+        realm=synapsys
+        use-auth-secret
+        static-auth-secret=${TURN_SECRET:-}
+        fingerprint
+        no-tls
+        no-dtls
+        no-tcp-relay
+        no-multicast-peers
+        denied-peer-ip=0.0.0.0-255.255.255.255
+        denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+        userdb=/var/lib/synapsys-turn/turndb
+        # A call's device opens a few allocations per address family and interface, more after a resume.
+        user-quota=64
+        total-quota=${TURN_TOTAL_QUOTA:-1024}
+        # Bytes a second per session: about 8 Mbit/s.
+        max-bps=1000000
+        stale-nonce=600
+        no-software-attribute
+        no-rfc5780
+        no-stun-backward-compatibility
+        response-origin-only-with-rfc5780
+        # The console, for the server to cut the relay sessions of a server unlinked or blocked.
+        cli-ip=127.0.0.1
+        cli-port=${TURN_CLI_PORT:-5766}
+        cli-password=${TURN_CLI_PASSWORD:-}
+        pidfile=/tmp/turnserver.pid
+        log-file=stdout
+        simple-log
     volumes:
       - ./data/turn:/var/lib/synapsys-turn
     read_only: true
     tmpfs:
       - /tmp
     cap_drop: [ALL]
+    # The image's turnserver binary carries this capability; it does not start without it.
+    cap_add: [NET_BIND_SERVICE]
     security_opt:
       - no-new-privileges:true
 
@@ -158,46 +200,6 @@ configs:
         pwd: process.env.MONGO_PASSWORD,
         roles: [{ role: "readWrite", db: "synapsys" }, { role: "dbAdmin", db: "synapsys" }]
       });
-  turnserver:
-    content: |
-      # TURN for members' calls hosted on linked servers: UDP and TCP on TURN_PORT,
-      # relayed over UDP from TURN_MIN_PORT-TURN_MAX_PORT, to allowlisted peers only.
-      # On every address of this machine, or only TURN_RELAY_IP (then mapped to
-      # TURN_EXTERNAL_IP); a line whose setting is empty stays empty.
-      listening-port=${TURN_PORT:-3479}
-      ${TURN_RELAY_IP:+listening-ip=}${TURN_RELAY_IP:-}
-      ${TURN_RELAY_IP:+relay-ip=}${TURN_RELAY_IP:-}
-      ${TURN_EXTERNAL_IP:+external-ip=}${TURN_EXTERNAL_IP:-}${TURN_RELAY_IP:+/}${TURN_RELAY_IP:-}
-      min-port=${TURN_MIN_PORT:-49152}
-      max-port=${TURN_MAX_PORT:-50175}
-      realm=synapsys
-      use-auth-secret
-      static-auth-secret=${TURN_SECRET:-}
-      fingerprint
-      no-tls
-      no-dtls
-      no-tcp-relay
-      no-multicast-peers
-      denied-peer-ip=0.0.0.0-255.255.255.255
-      denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-      userdb=/var/lib/synapsys-turn/turndb
-      # A call's device opens a few allocations per address family and interface, more after a resume.
-      user-quota=64
-      total-quota=${TURN_TOTAL_QUOTA:-1024}
-      # Bytes a second per session: about 8 Mbit/s.
-      max-bps=1000000
-      stale-nonce=600
-      no-software-attribute
-      no-rfc5780
-      no-stun-backward-compatibility
-      response-origin-only-with-rfc5780
-      # The console, for the server to cut the relay sessions of a server unlinked or blocked.
-      cli-ip=127.0.0.1
-      cli-port=${TURN_CLI_PORT:-5766}
-      cli-password=${TURN_CLI_PASSWORD:-}
-      pidfile=/tmp/turnserver.pid
-      log-file=stdout
-      simple-log
   caddyfile:
     content: |
       {

@@ -1,0 +1,8 @@
+# Copy to /etc/wsl.conf inside the distro, then run `wsl --shutdown` once on the Windows side (docs/WINDOWS.md).
+[boot]
+# Starts Docker, or the server's own unit, with the distro.
+systemd=true
+
+[automount]
+# The Windows drives stay reachable, but the server's files never live there (setup.sh refuses /mnt).
+options="metadata,umask=077"
