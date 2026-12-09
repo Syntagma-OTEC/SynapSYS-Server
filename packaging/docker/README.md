@@ -7,7 +7,7 @@ and coturn, the relay members' calls with people on linked servers go
 through. No database, certificate, LiveKit or relay setup by hand.
 
 You need Docker with the Compose plugin (`docker compose version`) and
-OpenSSL. The server's image is Alpine Linux with the release's musl tarball
+OpenSSL; the backup scripts need bash and flock (util-linux) too. The server's image is Alpine Linux with the release's musl tarball
 in it, about 60 MB.
 
 ## Getting the image

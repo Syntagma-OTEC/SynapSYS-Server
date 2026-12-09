@@ -104,25 +104,26 @@ server_bin() {
 }
 
 # Runs a database tool against this server's databases: mariadb, mariadb-dump, mongodump or mongorestore.
-# Passwords travel in the environment or a private file, never on a command line of this machine.
+# Passwords travel in a private file, never on a command line or in the environment.
 db_tool() {
     local tool=$1
     shift
     case $kind:$tool in
         docker:mariadb*)
-            docker compose exec -T mariadb sh -c 'MYSQL_PWD=$MARIADB_ROOT_PASSWORD exec "$0" -uroot "$@"' "$tool" "$@" ;;
+            in_container mariadb '[client]\nuser=root\npassword="%s"\n' MARIADB_ROOT_PASSWORD --defaults-extra-file "$tool" "$@" ;;
         docker:mongo*)
-            docker compose exec -T mongodb sh -c 'f=/tmp/.tool.$$; (umask 077; printf "password: %s\n" "$MONGO_INITDB_ROOT_PASSWORD" > "$f")
-                "$0" --config "$f" --username root --authenticationDatabase admin --quiet "$@"; s=$?; rm -f "$f"; exit $s' "$tool" "$@" ;;
+            in_container mongodb 'password: %s\n' MONGO_INITDB_ROOT_PASSWORD --config "$tool" \
+                --username root --authenticationDatabase admin --quiet "$@" ;;
         tarball:mariadb*)
-            local host user client=$tool
+            local host client=$tool
             host=$(setting USR_DB_HOST)
-            user=$(setting USR_DB_USER)
             command -v "$client" >/dev/null || client=${tool/mariadb-dump/mysqldump}
             command -v "$client" >/dev/null || client=${client/mariadb/mysql}
             command -v "$client" >/dev/null || die "$tool (or its MySQL name) is needed and was not found."
-            MYSQL_PWD=$(setting USR_DB_PASS) "$client" -h "${host:-127.0.0.1}" -P "$(setting USR_DB_PORT | grep . || echo 3306)" \
-                -u "$user" "$@" ;;
+            printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword="%s"\n' "${host:-127.0.0.1}" \
+                "$(setting USR_DB_PORT | grep . || echo 3306)" "$(setting USR_DB_USER)" \
+                "$(setting USR_DB_PASS | sed 's/[\\"]/\\&/g')" > "$work/my.cnf"
+            "$client" --defaults-extra-file="$work/my.cnf" "$@" ;;
         tarball:mongo*)
             command -v "$tool" >/dev/null || die "$tool is needed (MongoDB Database Tools) and was not found."
             local uri
@@ -130,6 +131,17 @@ db_tool() {
             printf "uri: '%s'\n" "$(printf '%s' "${uri:-mongodb://localhost:27017}" | sed "s/'/''/g")" > "$work/mongo.yaml"
             "$tool" --config "$work/mongo.yaml" --quiet "$@" ;;
     esac
+}
+
+# Runs TOOL in the compose SERVICE with the root password from the container's variable SECRET written by FORMAT into
+# a private file there, handed over as OPTION=FILE: in_container SERVICE FORMAT SECRET OPTION TOOL ARGS...
+in_container() {
+    local service=$1
+    shift
+    docker compose exec -T "$service" sh -c 'f=/tmp/.tool.$$
+        (umask 077; eval "p=\${$2}"; printf "$1" "$p" > "$f")
+        o=$3 t=$4; shift 4
+        "$t" "$o=$f" "$@"; s=$?; rm -f "$f"; exit $s' sh "$@"
 }
 
 # A binary from before these options would start a server instead: asked with nothing to read, it stops at once.
@@ -228,7 +240,7 @@ seal_archive() {
     name=$dir/synapsys-$(date -u +%Y%m%d-%H%M%S).backup
     tar -C "$work/x" -czf - . | server_bin --seal-backup "$key" > "$name.part"
     mv "$name.part" "$name"
-    ls -1 "$dir" | { grep -E '^synapsys-[0-9]{8}-[0-9]{6}\.backup$' || true; } | sort | head -n -"$keep" | while read -r old; do
+    ls -1 "$dir" | { grep -E '^synapsys-[0-9]{8}-[0-9]{6}\.backup$' || true; } | sort -r | tail -n +$((keep + 1)) | while read -r old; do
         rm -f "$dir/$old"
     done
     echo "$name"
@@ -356,7 +368,9 @@ new_key() {
     if [ -n "$(setting BACKUP_PUBLIC_KEY)" ]; then
         say "BACKUP_PUBLIC_KEY is set in .env already; replace it by hand with the line above to use the new pair."
     elif grep -q '^[[:space:]]*BACKUP_PUBLIC_KEY[[:space:]]*=' .env; then
-        sed -i "s/^[[:space:]]*BACKUP_PUBLIC_KEY[[:space:]]*=.*/BACKUP_PUBLIC_KEY=$pub/" .env
+        # Written back into the same file: Docker mounts it, and it keeps its owner and mode.
+        sed "s/^[[:space:]]*BACKUP_PUBLIC_KEY[[:space:]]*=.*/BACKUP_PUBLIC_KEY=$pub/" .env > "$work/env"
+        cat "$work/env" > .env
         say "BACKUP_PUBLIC_KEY set in .env."
     else
         printf 'BACKUP_PUBLIC_KEY=%s\n' "$pub" >> .env

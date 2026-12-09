@@ -21,7 +21,7 @@ cannot read any direct message.** Both statements matter; see
 | mongo-cxx-driver | MongoDB access |
 | ncurses | Operator console |
 | Qt MySQL driver plugin | Runtime only (`libqt6sql6-mysql` on Debian/Ubuntu) |
-| MariaDB client, MongoDB Database Tools, bash | Backups, restore and upgrades of a release archive install (`mariadb-dump`, `mongodump`, `mongorestore`) |
+| bash, flock (util-linux), MariaDB client, MongoDB Database Tools | The backup, restore and upgrade scripts (`mariadb-dump`, `mongodump`, `mongorestore` for a release archive install) |
 
 That last one is a **runtime** dependency and is deliberately not bundled — see
 [THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) for why.
