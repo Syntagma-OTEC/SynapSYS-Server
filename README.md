@@ -521,10 +521,12 @@ convenience.
 the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
 half-migrated schema. `synapsys-upgrade` backs up first and rolls back when
-the new server does not come up (see below). The first migration is the whole
-schema as of version 54. A database below 54, from a server before 1.0, is
-refused: upgrade it with a release from before 1.0 first, then with this one.
-A database newer than the server is refused too, and nothing in it changes.
+the new server does not come up (see below). Version 1 is the whole schema of
+1.0. A database from a server before 1.0 opens at its last schema, 54, and is
+renumbered as 1; an older one is refused: upgrade it with the last release
+before 1.0 first, then with this one. A database newer than the server is
+refused too, and nothing in it changes. Backups and upgrades ask the server
+program the same question before they touch anything.
 
 **The server key and passphrase.** Usernames, bios, statuses and recovery
 salts, and in MongoDB everything people write (messages, posts, docs, list

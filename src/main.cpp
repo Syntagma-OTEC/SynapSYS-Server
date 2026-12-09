@@ -122,9 +122,10 @@ int main(int argc, char* argv[]) {
 
     // The backup tools work without the .env: what they need comes on the command line.
     const std::string option = argc > 1 ? argv[1] : "";
-    if (option == "--schema-version") {
-        std::cout << synapsys::services::schemaMigrations().back().version << "\n";
-        return 0;
+    if (option == "--schema-check" && argc == 4) {
+        const std::string why = synapsys::services::schemaRefusal(std::atoi(argv[2]), argv[3]);
+        (why.empty() ? std::cout : std::cerr) << (why.empty() ? "fits" : why) << "\n";
+        return why.empty() ? 0 : 1;
     }
     if (option == "--backup-keys" && argc == 3) return synapsys::services::backupseal::makeKeysCommand(argv[2]);
     if (option == "--seal-backup" && argc == 3) return synapsys::services::backupseal::sealCommand(argv[2]);

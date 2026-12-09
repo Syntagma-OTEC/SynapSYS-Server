@@ -8,7 +8,7 @@ namespace synapsys::services {
         static const std::vector<Migration> migrations = {
             {
                 kBaselineVersion,
-                "baseline schema",
+                kBaselineName,
                 {
                     // Accounts. Names, bios, statuses and recovery salts are sealed by FieldCipher, bound to column and row;
                     // username_index and username_skeleton are its keyed hashes. presence: 0 online, 1 idle, 2 do not disturb, 3 invisible.
@@ -932,7 +932,7 @@ namespace synapsys::services {
 
             // Template for the next one; ADD COLUMN IF NOT EXISTS makes a re-run after a partial failure safe.
             // {
-            //     55,
+            //     2,
             //     "short description",
             //     {
             //         R"SQL(
@@ -944,5 +944,15 @@ namespace synapsys::services {
         };
 
         return migrations;
+    }
+
+    std::string schemaRefusal(int version, const std::string& first) {
+        const std::string at = "this database is at schema version " + std::to_string(version);
+        if (beforeOneZero(version, first) && version < kLastBeforeOneZero)
+            return at + " from before 1.0, older than this server upgrades. Upgrade it with the last SynapSYS release "
+                        "before 1.0 first, then start this one.";
+        const int newest = beforeOneZero(version, first) ? kLastBeforeOneZero : schemaMigrations().back().version;
+        if (version > newest) return at + ", which this server does not know. Start the release that made it; nothing was changed.";
+        return {};
     }
 } // namespace synapsys::services

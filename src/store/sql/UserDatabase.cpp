@@ -336,30 +336,33 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
     }
 
     QSqlQuery readVersion(db);
-    if (!readVersion.exec("SELECT COALESCE(MAX(version), 0) FROM schema_version")
+    if (!readVersion.exec("SELECT COALESCE(MAX(version), 0), COALESCE(MAX(IF(version = 1, name, NULL)), '') FROM schema_version")
         || !readVersion.next()) {
         std::cerr << "migrations: cannot read current schema version: "
                 << qSqlError(readVersion).toStdString() << '\n';
         return false;
     }
 
-    const int currentVersion = readVersion.value(0).toInt();
+    int currentVersion = readVersion.value(0).toInt();
+    const std::string first = readVersion.value(1).toString().toStdString();
     freshSchema_ = currentVersion == 0;
 
-    // Below the baseline a database misses changes the baseline folded in, and nothing here brings it up to date.
-    if (currentVersion > 0 && currentVersion < kBaselineVersion) {
-        std::cerr << "migrations: this database is at schema version " << currentVersion
-                  << ", older than this server can upgrade (" << kBaselineVersion
-                  << " or later). Upgrade it with a SynapSYS release from before 1.0 first, then start this one.\n";
+    // Refused before any write: an older database misses what the baseline folded in, a newer one holds the unknown.
+    if (const std::string why = schemaRefusal(currentVersion, first); !why.empty()) {
+        std::cerr << "migrations: " << why << '\n';
         return false;
     }
 
-    // A newer server made it: its changes are unknown here, so nothing is touched.
-    if (currentVersion > schemaMigrations().back().version) {
-        std::cerr << "migrations: this database is at schema version " << currentVersion
-                  << ", newer than this server knows (" << schemaMigrations().back().version
-                  << "). Start the release that made it; nothing was changed.\n";
-        return false;
+    if (beforeOneZero(currentVersion, first)) {
+        QSqlQuery renumber(db);
+        const QString row = QStringLiteral("INSERT INTO schema_version (version, name) VALUES (%1, '%2')")
+                                .arg(QString::number(kBaselineVersion), QString::fromUtf8(kBaselineName));
+        if (!db.transaction() || !renumber.exec("DELETE FROM schema_version") || !renumber.exec(row) || !db.commit()) {
+            std::cerr << "migrations: cannot renumber the schema ledger: " << qSqlError(renumber).toStdString() << '\n';
+            db.rollback();
+            return false;
+        }
+        currentVersion = kBaselineVersion;
     }
 
     int applied = 0;

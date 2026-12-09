@@ -146,20 +146,20 @@ in_container() {
 
 # A binary from before these options would start a server instead: asked with nothing to read, it stops at once.
 check_binary() {
-    [[ $(server_bin --schema-version </dev/null 2>/dev/null | tr -d '\r') =~ ^[0-9]+$ ]] \
+    [ "$(server_bin --schema-check 0 '' </dev/null 2>/dev/null | tr -d '\r')" = fits ] \
         || die "the server program here is older than these scripts: run them from a newer release (synapsys-upgrade)."
 }
 
-# The newest schema the program that runs in this folder migrates to.
-newest_schema() {
-    local newest
-    if [ "$kind" = tarball ]; then
-        newest=$(./SynapSYS-Server --schema-version </dev/null 2>/dev/null | tr -d '\r' || true)
-    else
-        newest=$(server_bin --schema-version </dev/null | tr -d '\r')
-    fi
-    [[ $newest =~ ^[0-9]+$ ]] || die "the server program in this folder is older than these scripts: install their release first."
-    echo "$newest"
+# Dies unless the program that runs in this folder opens the backup's databases; that program holds the rule.
+schema_fits() {
+    local run=server_bin why
+    if [ "$kind" = tarball ]; then run=./SynapSYS-Server; fi
+    why=$("$run" --schema-check "$(manifest schema)" "$(manifest baseline)" </dev/null 2>&1 | tr -d '\r' || true)
+    case $why in
+        fits) ;;
+        "this database"*) die "$why" ;;
+        *) die "the server program in this folder is older than these scripts: install their release first." ;;
+    esac
 }
 
 databases_up() {
@@ -212,15 +212,17 @@ data_files() {
 
 # The plain backup in $work/x: what it is, both databases and the data files.
 make_archive() {
-    local x=$work/x schema
+    local x=$work/x row schema baseline
     mkdir "$x"
     databases_up
-    schema=$(db_tool mariadb -N -B -e 'SELECT COALESCE(MAX(version), 0) FROM schema_version' "$users_db")
+    row=$(db_tool mariadb -N -B -e \
+        "SELECT COALESCE(MAX(version), 0), COALESCE(MAX(IF(version = 1, name, NULL)), '') FROM schema_version" "$users_db")
+    schema=${row%%$'\t'*} baseline=${row#*$'\t'}
     db_tool mariadb-dump --single-transaction --quick --hex-blob --no-tablespaces "$users_db" > "$x/users.sql"
     db_tool mongodump --archive --db "$messages_db" > "$x/messages.archive"
     data_files | tar --null -T - --numeric-owner -cf "$x/files.tar"
-    printf 'format=1\nkind=%s\nschema=%s\nmade=%s\nkeys=%s\nusers=%s\nmessages=%s\n' \
-        "$kind" "$schema" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$keys" "$users_db" "$messages_db" > "$x/MANIFEST"
+    printf 'format=1\nkind=%s\nschema=%s\nbaseline=%s\nmade=%s\nkeys=%s\nusers=%s\nmessages=%s\n' \
+        "$kind" "$schema" "$baseline" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$keys" "$users_db" "$messages_db" > "$x/MANIFEST"
 }
 
 manifest() {
@@ -382,7 +384,7 @@ new_key() {
 # --- synapsys-restore
 
 restore_main() {
-    local force=no backup secret newest
+    local force=no backup secret
     keys_dir=
     while [ $# -gt 0 ]; do
         case $1 in
@@ -414,9 +416,7 @@ restore_main() {
     tar -C "$work" -xf "$work/x/files.tar" .env
     envfile=$work/.env
     read_settings
-    newest=$(newest_schema)
-    [ "$(manifest schema)" -le "$newest" ] \
-        || die "the backup's databases are at schema $(manifest schema), newer than this server knows ($newest): install that release first."
+    schema_fits
 
     if [ "$(manifest keys)" = no ] && [ -z "$keys_dir" ] && [ ! -f "$kp$keyfile" ]; then
         die "the backup holds no key files: give the folder with $keyfile and $identity as --keys."
@@ -456,7 +456,7 @@ upgrade_main() {
         "") usage_upgrade >&2; exit 2 ;;
         -h|--help) usage_upgrade; return ;;
     esac
-    local release=$1 newest answer name
+    local release=$1 answer name
     if [ "$release" != --build ]; then release=$(realpath "$1"); [ -r "$release" ] || die "cannot read $1."; fi
     [ -t 0 ] || die "run it in a terminal: the new server asks for its passphrase there."
     read_settings
@@ -469,10 +469,7 @@ upgrade_main() {
     make_archive
     swap_in "$release"
     check_binary
-    newest=$(newest_schema)
-    if [ "$(manifest schema)" -gt "$newest" ]; then
-        die "the new server knows schema $newest, older than the databases' $(manifest schema): nothing was changed."
-    fi
+    schema_fits
     # Sealed by the new program, so an install from before these scripts gets its first backup too.
     name=$(seal_archive)
     say "sealed the backup $name."
