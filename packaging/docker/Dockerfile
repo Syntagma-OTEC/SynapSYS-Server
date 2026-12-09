@@ -15,6 +15,7 @@
 # the first start.
 #
 # SYNAPSYS_PACKAGE_VERSION names the archive (the project's version if empty).
+# SYNAPSYS_SOURCE_REF is where the server says its source is: commit/<sha> for a nightly, the version's tag if empty.
 
 ARG ALPINE_IMAGE=alpine:3.22
 
@@ -30,7 +31,9 @@ RUN mongo-drivers.sh
 
 COPY . /src/server
 
+ARG SYNAPSYS_SOURCE_REF=
 RUN cmake -S /src/server -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        ${SYNAPSYS_SOURCE_REF:+-DSYNAPSYS_SOURCE_REF=$SYNAPSYS_SOURCE_REF} \
         -DSYNAPSYS_BUILD_TESTS=OFF -DENABLE_PACKAGING=ON \
         -DCMAKE_INSTALL_RPATH='$ORIGIN/lib' -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
  && cmake --build /src/build \

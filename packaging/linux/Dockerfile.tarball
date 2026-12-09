@@ -7,6 +7,7 @@
 #   docker build -f packaging/linux/Dockerfile.tarball --output type=local,dest=dist .
 #
 # SYNAPSYS_PACKAGE_VERSION names the archive (the project's version if empty).
+# SYNAPSYS_SOURCE_REF is where the server says its source is: commit/<sha> for a nightly, the version's tag if empty.
 
 ARG DEBIAN_IMAGE=debian:13-slim
 
@@ -27,7 +28,9 @@ COPY . /src/server
 # The binary looks for the drivers in lib/ beside it; each driver looks for
 # the next one beside itself. It reaches Qt's data through the GOT, as a Qt
 # built for that (Arch's) requires and every other Qt allows.
+ARG SYNAPSYS_SOURCE_REF=
 RUN cmake -S /src/server -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        ${SYNAPSYS_SOURCE_REF:+-DSYNAPSYS_SOURCE_REF=$SYNAPSYS_SOURCE_REF} \
         -DSYNAPSYS_BUILD_TESTS=OFF -DENABLE_PACKAGING=ON \
         -DCMAKE_CXX_FLAGS=-mno-direct-extern-access \
         -DCMAKE_INSTALL_RPATH='$ORIGIN/lib' -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \

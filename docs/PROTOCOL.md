@@ -34,7 +34,9 @@ The first frame under the new keys is `Magic::ServerInfoRequest`. The server ans
 long-term Ed25519 identity key, its name, its icon and a signature over `handshakeTranscript` (see Signed messages). The
 signature covers both ephemeral keys, the client's nonce and the protocol version, so a relay can neither swap a key,
 replay an old answer nor announce an older version. The client pins the identity key on first use and refuses a server
-whose key changed. Nothing else is sent before this check.
+whose key changed. Nothing else is sent before this check. Unsigned beside it: whether Apoptosis Codes are armed,
+and `source`, where the source of the running server is (an http:// or https:// address of at most 512 characters,
+which the client offers as Source code; an older server sends none).
 
 ### Frames
 
@@ -85,7 +87,7 @@ that never travels. Both sit outside the layout.
 ### Connection (0x00)
 
 - `Magic::ServerInfoRequest` `0x00000001` client -> server, first frame after key agreement: {}
-- `Magic::ServerInfo` `0x10000001` server -> client, {identityKey, signature, serverName, icon}
+- `Magic::ServerInfo` `0x10000001` server -> client, {identityKey, signature, serverName, icon, apoptosis {armed}, source?}
 
 ### Auth (0x01)
 

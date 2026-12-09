@@ -61,9 +61,8 @@ namespace {
         return ok && id != 0 ? QString::number(id) : QString();
     }
 
-    // A refused DM send or edit names its conversation (an edit its message): the sender matches answers
-    // to sends in order and fails only the one refused, or its oldest when the id came back empty.
-    // A refused device list fetch names the account asked about.
+    // A refused DM send or edit names its conversation (an edit its message), so the sender fails only that send, or
+    // its oldest when the id came back empty; a refused device list fetch names the account asked about.
     void nameDmSend(Magic magic, const QByteArray& body, QJsonObject& refusal) {
         // A remote one names its server too, as it named it: only then, so a local refusal keeps its shape.
         const auto nameServer = [&refusal](const QJsonObject& request, const char* key) {
@@ -252,6 +251,7 @@ bool ClientConnection::consumeHandshake() {
         {"icon",        QString()},
         // Shown before anyone registers, so members know what the owner can do.
         {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
+        {"source",      synapsys::services::ServerProfile::sourceLink()},
     };
 
     QJsonObject ack;
@@ -615,9 +615,8 @@ bool ClientConnection::dispatch(Magic magic, const std::string& messageStr) {
 }
 
 void ClientConnection::handleLoginCommand(ClientRequest& r, bool resume) {
-    // A successful login's answer (account, channel tree and more) exceeds the pre-login cap, so the
-    // attempt runs under the logged-in one. It is put back however the attempt ends, a throw included,
-    // or a failed login would keep a logged-in connection's room to fill.
+    // A login's answer exceeds the pre-login cap, so the attempt runs under the logged-in one, put back however it
+    // ends (a throw too): a failed login must not keep a logged-in connection's room to fill.
     struct PutBack {
         ClientConnection& controller;
         ~PutBack() { controller.outbound_->setLoggedIn(controller.loggedIn_.load(std::memory_order_relaxed)); }

@@ -23,24 +23,26 @@ cd "$(dirname "$0")/.."
 
 version=${1:-$(sed -n 's/^[[:space:]]*VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -n 1)}
 machine=$(uname -m)
+# Where the server says its source is: a nightly's commit; a release's tag, CMake's default.
+case $version in *-nightly.*) ref=commit/${version##*.} ;; *) ref= ;; esac
 dist=dist
 
 rm -rf "$dist"
 mkdir -p "$dist"
 
 docker build -f packaging/linux/Dockerfile.tarball \
-    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
+    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" --build-arg "SYNAPSYS_SOURCE_REF=$ref" \
     --output "type=local,dest=$dist" .
 
 docker build -f packaging/docker/Dockerfile --target tarball \
-    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
+    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" --build-arg "SYNAPSYS_SOURCE_REF=$ref" \
     --output "type=local,dest=$dist" .
 
 docker build -f packaging/docker/Dockerfile --target sources \
-    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
+    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" --build-arg "SYNAPSYS_SOURCE_REF=$ref" \
     --output "type=local,dest=$dist" .
 docker build -f packaging/docker/Dockerfile --target image \
-    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
+    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" --build-arg "SYNAPSYS_SOURCE_REF=$ref" \
     -t synapsys-server:latest -t "synapsys-server:$version" .
 
 name=synapsys-server-$version-docker-$machine

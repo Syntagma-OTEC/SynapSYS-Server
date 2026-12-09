@@ -36,6 +36,9 @@ namespace synapsys::services {
         /** @brief Largest animated picture, as kMaxAnimatedAvatarBytes: fetched by members, by its hash, after sign-in. */
         static constexpr int kMaxAnimatedBytes = 1024 * 1024;
 
+        /** @brief Longest source link sourceLink() gives; a longer SOURCE_URL stops the start. */
+        static constexpr int kMaxSourceLink = 512;
+
         /** @brief One profile, never changed once made: replaced whole by the next. */
         struct Snapshot {
             QString    name;
@@ -62,6 +65,9 @@ namespace synapsys::services {
 
         /** @brief A picture's hash as the handshake signs it; empty for none. */
         static QByteArray hashOf(const QByteArray& bytes);
+
+        /** @brief Where this server's source is (AGPL section 13): SOURCE_URL, else this build's; empty unless http(s) in bounds. */
+        static QString sourceLink();
 
     private:
         static std::shared_ptr<const Snapshot> make(const QString& name, const QString& motd,

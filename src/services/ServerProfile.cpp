@@ -66,6 +66,16 @@ QByteArray ServerProfile::hashOf(const QByteArray& bytes) {
     return hash;
 }
 
+QString ServerProfile::sourceLink() {
+    static const QString link = [] {
+        QString given = QString::fromStdString(dotenv::config.get<std::string>("SOURCE_URL", ""));
+        if (given.isEmpty()) given = QStringLiteral(SYNAPSYS_SOURCE_URL);
+        const bool web = given.startsWith(QLatin1String("https://")) || given.startsWith(QLatin1String("http://"));
+        return web && given.size() <= kMaxSourceLink ? given : QString();
+    }();
+    return link;
+}
+
 std::shared_ptr<const ServerProfile::Snapshot> ServerProfile::make(const QString& name, const QString& motd,
                                                                     const QByteArray& icon, const QByteArray& animated) {
     auto s = std::make_shared<Snapshot>();

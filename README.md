@@ -158,6 +158,7 @@ MPL package the musl archive and the Docker image carry, at those versions.
 | `SERVER_NAME` | `Unnamed Server` | The server's name, shown to clients during the handshake. Only until the owner saves a profile in Server settings › Server profile; from then on the saved one is used and this line is not read. |
 | `SERVER_ICON_PATH` | `assets/icon.png` | The server's picture, at most 256 KiB, sent to clients during the handshake. Only until the owner saves a profile, as above. |
 | `MOTD` | `Welcome!` | Shown under the server's name after login. Only until the owner saves a profile, as above. |
+| `SOURCE_URL` | this version's source | Where members find the source of this server: Source code in the server's menu opens it. An http:// or https:// address of at most 512 characters, or the server does not start. Leave it out unless you changed the server; see [Licence](#licence). |
 | `SERVER_PROFILE_RATE_LIMIT` | `10` | Saves of the server profile (name, message of the day, picture) per hour, each sent to everyone online. |
 | `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
@@ -786,7 +787,10 @@ in both repositories.
 **AGPL-3.0.** See [LICENSE](LICENSE).
 
 If you run a modified version as a network service, the AGPL requires you to
-offer its source to that service's users. Unmodified, there is nothing to do.
+offer its source to that service's users: publish your changed source and set
+`SOURCE_URL` to it. The server sends that address to every client, which shows it
+as Source code in the server's menu. Unmodified, there is nothing to do: a release
+names its own tag, a nightly its commit (`--licenses` prints it).
 
 - [ADDITIONAL_TERMS.md](docs/ADDITIONAL_TERMS.md) — warranty and liability under
   German law, as § 7(a) permits. It does not restrict any right the AGPL grants.
