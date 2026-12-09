@@ -45,9 +45,10 @@ RUN cd /src/build \
  && tar -C unpacked -xzf "$built.tar.gz" \
  && { [ "$built" = "$name" ] || mv "unpacked/$built" "unpacked/$name"; } \
  && mkdir "unpacked/$name/lib" \
- && cp -P /usr/local/lib/libbson2.so* /usr/local/lib/libbsoncxx.so* \
-          /usr/local/lib/libmongoc2.so* /usr/local/lib/libmongocxx.so* \
-          /usr/lib/*-linux-gnu/libsodium.so.23* "unpacked/$name/lib/" \
+ && libs=$(ls -d /usr/local/lib/libbson2.so* /usr/local/lib/libbsoncxx.so* \
+          /usr/local/lib/libmongoc2.so* /usr/local/lib/libmongocxx.so* /usr/lib/*-linux-gnu/libsodium.so.23*) \
+ && cp -P $libs "unpacked/$name/lib/" \
+ && printf '%s\n' $libs | sh /src/server/packaging/bundle-notices.sh "unpacked/$name" \
  && for lib in "unpacked/$name"/lib/*; do \
         [ -L "$lib" ] || { patchelf --set-rpath '$ORIGIN' "$lib" && strip --strip-unneeded "$lib"; }; \
     done \

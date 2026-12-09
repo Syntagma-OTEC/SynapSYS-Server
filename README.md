@@ -62,6 +62,9 @@ folder. What it needs from the system besides MariaDB and MongoDB:
 | `…-linux-x86_64` (glibc) | Qt 6.8 or newer (Core, Network, Sql) and its MySQL driver plugin, libpng, ncursesw, time zone data (`tzdata`) |
 | `…-linux-musl-x86_64` | musl and time zone data (`tzdata`); Qt and every other library are in it (`BUNDLED.txt`) |
 
+`…-alpine-sources.tar.gz` beside them holds the source of every GPL, LGPL or
+MPL package the musl archive and the Docker image carry, at those versions.
+
 1. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
    to start from a `.env` that other users can read; where access is
@@ -792,4 +795,4 @@ offer its source to that service's users. Unmodified, there is nothing to do.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [CLA.md](docs/CLA.md) — if you want to send
   a patch.
 - [THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) — Qt, libsodium and the
-  rest.
+  rest; a release archive adds `BUNDLED.txt` for every library it carries.

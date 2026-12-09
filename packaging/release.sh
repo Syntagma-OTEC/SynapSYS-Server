@@ -9,6 +9,8 @@
 #                                                    Alpine, with compose.yaml, setup.sh,
 #                                                    README.md and the backup, restore and
 #                                                    upgrade scripts to run it
+#   synapsys-server-VERSION-alpine-sources.tar.gz    the source of every GPL, LGPL or MPL
+#                                                    package the musl archive and the image carry
 #   SHA256SUMS
 #
 # Each is compiled once: the image is made from the musl build's cache.
@@ -34,6 +36,9 @@ docker build -f packaging/docker/Dockerfile --target tarball \
     --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
     --output "type=local,dest=$dist" .
 
+docker build -f packaging/docker/Dockerfile --target sources \
+    --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
+    --output "type=local,dest=$dist" .
 docker build -f packaging/docker/Dockerfile --target image \
     --build-arg "SYNAPSYS_PACKAGE_VERSION=$version" \
     -t synapsys-server:latest -t "synapsys-server:$version" .

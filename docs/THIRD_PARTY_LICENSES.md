@@ -6,6 +6,13 @@ version 3 or later. Copyright (c) 2026 Syntagma. See `LICENSE`.
 It incorporates the third-party components listed below. Full license texts
 are in the `licenses/` directory installed alongside the application.
 
+A release archive also lists, in `BUNDLED.txt`, every library and plugin in its
+`lib/` and `plugins/` folders, the package each came from and its licence, with
+the texts in `licenses/bundled/`; the build fails when one is missing. The
+Docker image lists its Alpine packages in `licenses/image/PACKAGES.txt`. The
+source of every package under the GPL, LGPL or MPL that the musl archive or the
+image carries is in the release's `-alpine-sources.tar.gz`.
+
 ## Qt 6 — GNU Lesser General Public License v3.0
 
 Copyright (C) The Qt Company Ltd. and other contributors.
@@ -44,6 +51,21 @@ Copyright (c) MongoDB, Inc.
 Used unmodified for MongoDB access (mongocxx, bsoncxx).
 
 - License text: `licenses/mongo-cxx-driver-LICENSE.txt`
+- In a release archive, its notices for what it bundles:
+  `licenses/bundled/mongo-cxx-driver/`
+
+## MongoDB C driver — Apache License 2.0
+
+Copyright (c) MongoDB, Inc.
+
+The C libraries the C++ driver is built on (libmongoc, libbson). Built from
+the project's release source; only its build files are changed, to drop
+warnings-as-errors.
+
+- Homepage: https://github.com/mongodb/mongo-c-driver
+- License text: `licenses/mongo-cxx-driver-LICENSE.txt` (the same Apache 2.0)
+- In a release archive, its own copy and its third-party notices:
+  `licenses/bundled/mongo-c-driver/`
 
 ## libpng — PNG Reference Library License, version 2
 
@@ -66,7 +88,7 @@ Used for the server's terminal console. Used unmodified.
 Database access goes through Qt's QMYSQL SQL driver plugin, which is a
 **runtime** dependency installed by the server operator (e.g. the
 `libqt6sql6-mysql` package on Debian/Ubuntu). Neither that plugin nor any
-MySQL or MariaDB client library is shipped in this package.
+MySQL or MariaDB client library is shipped in the glibc archive.
 
 This is deliberate, and it stays deliberate now that the server is AGPL-3.0.
 The reason changed rather than went away: Oracle's libmysqlclient is
@@ -78,4 +100,7 @@ would mean re-checking on every release.
 Keeping the driver a runtime dependency avoids the question entirely: the
 operator installs whichever build their distribution ships (Debian's
 `libqt6sql6-mysql` links MariaDB Connector/C, LGPL-2.1), and nothing about it
-is conveyed with this package. Do not add it.
+is conveyed with the glibc archive. Do not add it there. The musl archive and
+the image carry Alpine's own builds of the plugin and of MariaDB Connector/C
+(LGPL-2.1, never libmysqlclient), listed in `BUNDLED.txt`, with their source in
+`-alpine-sources.tar.gz`.

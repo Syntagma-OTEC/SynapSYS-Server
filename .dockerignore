@@ -18,3 +18,4 @@ dist
 packaging/docker
 !packaging/docker/entrypoint.sh
 !packaging/docker/mongo-drivers.sh
+!packaging/docker/alpine-sources.sh

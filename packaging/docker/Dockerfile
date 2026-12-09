@@ -41,9 +41,9 @@ ARG SYNAPSYS_PACKAGE_VERSION=
 
 # lib/ holds every library the binary and the plugins load, found by ldd;
 # each finds the next beside itself, the plugins two folders up. qt.conf tells
-# Qt its plugins are beside the binary. BUNDLED.txt says which package each
-# file came from and under which licence; licenses/bundled/ has the text of
-# every licence it names.
+# Qt its plugins are beside the binary. BUNDLED.txt (bundle-notices.sh) says
+# which package each file came from and under which licence, with the texts in
+# licenses/bundled/, and stops the build at a file without one.
 RUN cd /src/build \
  && built=$(basename "$(ls synapsys-server-*.tar.gz)" .tar.gz) \
  && version=${SYNAPSYS_PACKAGE_VERSION:-$(echo "$built" | cut -d- -f3)} \
@@ -52,35 +52,19 @@ RUN cd /src/build \
  && tar -C unpacked -xzf "$built.tar.gz" \
  && { [ "$built" = "$name" ] || mv "unpacked/$built" "unpacked/$name"; } \
  && dir="unpacked/$name" \
- && mkdir -p "$dir/lib" "$dir/plugins/sqldrivers" "$dir/plugins/tls" "$dir/licenses/bundled" \
- && cp /usr/lib/qt6/plugins/sqldrivers/libqsqlmysql.so "$dir/plugins/sqldrivers/" \
- && cp /usr/lib/qt6/plugins/sqldrivers/libqsqlite.so "$dir/plugins/sqldrivers/" \
- && cp /usr/lib/qt6/plugins/tls/libqopensslbackend.so "$dir/plugins/tls/" \
+ && mkdir -p "$dir/lib" "$dir/plugins/sqldrivers" "$dir/plugins/tls" \
+ && plugins="/usr/lib/qt6/plugins/sqldrivers/libqsqlmysql.so /usr/lib/qt6/plugins/sqldrivers/libqsqlite.so /usr/lib/qt6/plugins/tls/libqopensslbackend.so" \
+ && for plugin in $plugins; do cp "$plugin" "$dir/plugins/$(basename "$(dirname "$plugin")")/"; done \
  && printf '[Paths]\nPlugins = plugins\n' > "$dir/qt.conf" \
  && for object in "$dir/SynapSYS-Server" "$dir"/plugins/*/*.so; do \
         ldd "$object" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }'; \
     done | sort -u | grep -v 'ld-musl\|libc.musl' > /tmp/libs \
- && echo "Libraries bundled in lib/, and the Alpine $(cat /etc/alpine-release) packages they came from:" > "$dir/BUNDLED.txt" \
- && while read -r path; do \
-        cp -L "$path" "$dir/lib/$(basename "$path")"; \
-        owner=$(apk info --who-owns "$path" 2>/dev/null | sed -n 's/.* is owned by //p'); \
-        if [ -z "$owner" ]; then \
-            echo "  $(basename "$path")  built here; licenses/ has its licence" >> "$dir/BUNDLED.txt"; \
-            continue; \
-        fi; \
-        entry=$(apk list -I "${owner%-*-r*}" 2>/dev/null | head -n 1); \
-        licence=$(echo "$entry" | sed -n 's/.*} (\(.*\)) .*/\1/p'); \
-        echo "  $(basename "$path")  $owner  ($licence)" >> "$dir/BUNDLED.txt"; \
-        echo "$licence" >> /tmp/licences; \
-    done < /tmp/libs \
- && { cat /tmp/licences; echo "GPL-3.0-or-later GCC-exception-3.1"; } \
-        | tr ' ()' '\n\n\n' | grep -vE '^(AND|OR|WITH|)$' | sort -u \
-        | while read -r id; do cp "/usr/share/spdx/text/$id.txt" "$dir/licenses/bundled/"; done \
- && echo "libstdc++, libgcc_s and libgomp are under GCC's runtime library exception (GCC-exception-3.1)." >> "$dir/BUNDLED.txt" \
+ && while read -r path; do cp -L "$path" "$dir/lib/$(basename "$path")"; done < /tmp/libs \
+ && { cat /tmp/libs; printf '%s\n' $plugins; } | sh /src/server/packaging/bundle-notices.sh "$dir" \
+ && echo "Qt is Alpine's own build of it, dynamically linked and replaceable. The source of every package above under the GPL, LGPL or MPL, at the version bundled, is in synapsys-server-$version-alpine-sources.tar.gz in the same release." >> "$dir/BUNDLED.txt" \
  && patchelf --set-rpath '$ORIGIN/lib' "$dir/SynapSYS-Server" \
  && for lib in "$dir"/lib/*; do patchelf --set-rpath '$ORIGIN' "$lib" && strip --strip-unneeded "$lib"; done \
  && for plugin in "$dir"/plugins/*/*.so; do patchelf --set-rpath '$ORIGIN/../../lib' "$plugin"; done \
- && echo "Qt is Alpine's own build of it, $(apk info -e -v qt6-qtbase), dynamically linked and replaceable; its source is Qt's (download.qt.io) with Alpine's patches (aports, community/qt6-qtbase)." >> "$dir/BUNDLED.txt" \
  && tar -C unpacked --owner=0 --group=0 -czf "/out/$name.tar.gz" "$name" \
  && mv "$dir" /opt/synapsys
 
@@ -96,9 +80,13 @@ COPY --from=build /out/ /
 # its console needs.
 FROM ${ALPINE_IMAGE} AS image
 
-RUN apk add --no-cache ca-certificates tzdata ncurses-terminfo-base
-
 COPY --from=build /opt/synapsys/ /opt/synapsys/
+COPY packaging/bundle-notices.sh /tmp/
+RUN apk add --no-cache ca-certificates tzdata ncurses-terminfo-base \
+ && apk list -I 2>/dev/null > /tmp/installed \
+ && apk add --no-cache --virtual .notices spdx-licenses-text \
+ && sh /tmp/bundle-notices.sh --image /opt/synapsys/licenses/image < /tmp/installed \
+ && apk del .notices && rm /tmp/bundle-notices.sh /tmp/installed
 RUN ! ldd /opt/synapsys/SynapSYS-Server 2>&1 | grep -E 'not found|Error' \
  && mkdir -m 700 /data && chown 10001:10001 /data
 
@@ -113,3 +101,23 @@ VOLUME /data
 EXPOSE 1644/tcp
 
 ENTRYPOINT ["/usr/local/bin/synapsys-entrypoint"]
+
+
+# The source of every package the musl tarball and the image carry under the
+# GPL, LGPL or MPL, at the versions they carry (alpine-sources.sh):
+#   docker build -f packaging/docker/Dockerfile --target sources --output type=local,dest=dist .
+FROM ${ALPINE_IMAGE} AS fetch-sources
+
+RUN apk add --no-cache curl git tar
+COPY --from=image /lib/apk/db/installed /tmp/image.db
+COPY --from=build /lib/apk/db/installed /tmp/build.db
+COPY --from=build /opt/synapsys/BUNDLED.txt /tmp/
+COPY --chmod=755 packaging/docker/alpine-sources.sh /usr/local/bin/
+RUN name=$(sed -n 's/.* is in \(synapsys-server-.*-alpine-sources\.tar\.gz\) .*/\1/p' /tmp/BUNDLED.txt) \
+ && [ -n "$name" ] \
+ && { sed -n 's/^  [^ ]*  \([^ ]*\)  (.*/\1/p' /tmp/BUNDLED.txt; \
+      awk '/^P:/ { p = substr($0, 3) } /^V:/ { print p "-" substr($0, 3) }' /tmp/image.db; } \
+    | alpine-sources.sh "/out/$name" /tmp/image.db /tmp/build.db
+
+FROM scratch AS sources
+COPY --from=fetch-sources /out/ /

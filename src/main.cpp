@@ -154,6 +154,7 @@ int main(int argc, char* argv[]) {
                 << "  Qt 6              LGPL v3 (dynamically linked, replaceable)\n"
                 << "  libsodium         ISC License\n"
                 << "  mongo-cxx-driver  Apache License 2.0\n"
+                << "  MongoDB C driver  Apache License 2.0\n"
                 << "  libpng            PNG Reference Library License v2\n"
                 << "  ncurses           X11-style License\n\n"
                 << "Full texts: LICENSE, THIRD_PARTY_LICENSES.md and licenses/ "
