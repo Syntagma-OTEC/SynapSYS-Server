@@ -41,8 +41,9 @@ See [BUILD.md](docs/BUILD.md). `packaging/release.sh` builds what a release
 carries, with only Docker: two Linux `.tar.gz` archives, one for glibc
 systems (Debian 13 and newer, Fedora, Arch and the like) and one for musl
 systems (Alpine, Chimera), which carries its own Qt and libraries; and the
-Docker image, which is the musl one on Alpine. On every push to master,
-`.gitea/workflows/nightly.yml` puts them on the "nightly" pre-release.
+Docker image, which is the musl one on Alpine; the unit tests run first.
+`.github/workflows/release.yml` puts them on the rolling "nightly" pre-release
+on every push to master, and makes a release from every `v*` tag.
 
 ```bash
 cmake --preset linux-release && cmake --build --preset linux-release

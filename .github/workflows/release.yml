@@ -1,0 +1,43 @@
+# Nightly on every push to master (the rolling "nightly" pre-release), stable on every v* tag.
+# The build, the tests and the packages are packaging/release.sh's; lane.sh picks the lane, publish.sh publishes.
+
+name: release
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Lane
+        run: sh packaging/lane.sh >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: sh packaging/release.sh "$VERSION"
+
+      - name: Install minisign
+        if: env.LANE == 'nightly'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Publish
+        env:
+          NAME: SynapSYS Server
+          GH_TOKEN: ${{ github.token }}
+          MINISIGN_KEY: ${{ env.LANE == 'nightly' && secrets.MINISIGN_NIGHTLY_KEY || '' }}
+        run: sh packaging/publish.sh dist

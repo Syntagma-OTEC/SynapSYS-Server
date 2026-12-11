@@ -86,10 +86,10 @@ target_include_directories(synapsys_server_core PUBLIC
 )
 
 # The source of this very build, which the server names to every client (AGPL section 13); a nightly names its commit.
-set(SYNAPSYS_SOURCE_REF "tag/v${PROJECT_VERSION}" CACHE STRING "This build in the project's repository: tag/<tag> or commit/<sha>")
+set(SYNAPSYS_SOURCE_REF "v${PROJECT_VERSION}" CACHE STRING "This build in the project's repository: a tag or a commit")
 target_compile_definitions(synapsys_server_core PUBLIC
         SYNAPSYS_VERSION="${PROJECT_VERSION}"
-        SYNAPSYS_SOURCE_URL="https://git.syntagma.site/sashex/SynapSYS-Server/src/${SYNAPSYS_SOURCE_REF}")
+        SYNAPSYS_SOURCE_URL="https://github.com/Syntagma-OTEC/SynapSYS-Server/tree/${SYNAPSYS_SOURCE_REF}")
 
 target_link_libraries(synapsys_server_core PUBLIC
         Qt6::Core

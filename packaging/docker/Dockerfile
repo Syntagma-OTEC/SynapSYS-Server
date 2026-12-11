@@ -15,7 +15,7 @@
 # the first start.
 #
 # SYNAPSYS_PACKAGE_VERSION names the archive (the project's version if empty).
-# SYNAPSYS_SOURCE_REF is where the server says its source is: commit/<sha> for a nightly, the version's tag if empty.
+# SYNAPSYS_SOURCE_REF is where the server says its source is: the commit for a nightly, the version's tag if empty.
 
 ARG ALPINE_IMAGE=alpine:3.22
 

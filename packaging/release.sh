@@ -24,7 +24,7 @@ cd "$(dirname "$0")/.."
 version=${1:-$(sed -n 's/^[[:space:]]*VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -n 1)}
 machine=$(uname -m)
 # Where the server says its source is: a nightly's commit; a release's tag, CMake's default.
-case $version in *-nightly.*) ref=commit/${version##*.} ;; *) ref= ;; esac
+case $version in *-nightly.*) ref=${version##*.} ;; *) ref= ;; esac
 dist=dist
 
 rm -rf "$dist"

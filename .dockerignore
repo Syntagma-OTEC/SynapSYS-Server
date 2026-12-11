@@ -1,7 +1,7 @@
 # What the images in packaging/ are built from: the source, without builds,
 # local settings or release output.
 .git
-.gitea
+.github
 .idea
 build
 b

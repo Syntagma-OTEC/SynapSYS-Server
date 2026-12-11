@@ -20,11 +20,25 @@ that matters.
 If you run a server, watch the repository for releases. Nothing phones home to
 tell you an update exists.
 
+## Verifying a release
+
+Every release carries `SHA256SUMS`, the hash of each of its files, and
+`SHA256SUMS.minisig`, a minisign signature over it. A stable release is signed
+with the maintainer's key, which never touches the build service:
+`packaging/minisign.pub`. A nightly is signed with a separate nightly key that
+the build service holds, `packaging/minisign-nightly.pub`; it says only that
+the files came from this project's builds.
+
+```bash
+minisign -Vm SHA256SUMS -p minisign.pub
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
 ## The source is the specification
 
 SynapSYS is AGPL-3.0. Everything claimed below is checkable against the code at
-<https://git.syntagma.site/sashex/SynapSYS-Client> and
-<https://git.syntagma.site/sashex/SynapSYS-Server>, and you are encouraged to
+<https://github.com/Syntagma-OTEC/SynapSYS> and
+<https://github.com/Syntagma-OTEC/SynapSYS-Server>, and you are encouraged to
 check rather than take it on trust. That is most of the reason the project is
 open.
 
@@ -601,8 +615,8 @@ random 32-byte master key, except where the table says otherwise:
 | `client.lock` | Keeps a second copy of the app from running for the same user (not secret) |
 
 Settings are kept apart from these, by Qt's settings store: on Linux a file
-under your configuration directory, on macOS a property list, on Windows the
-registry under HKEY_CURRENT_USER. They hold the theme and language, whether
+under your configuration directory, on Windows the registry under
+HKEY_CURRENT_USER. They hold the theme and language, whether
 link previews and notifications are on, the folders you last saved to and
 attached from, the player's volume, and which channel was last open on each
 server. They also hold the username you last logged in with, which server it
@@ -688,7 +702,7 @@ minutes; this is counted in memory, so a restart starts it again. DM requests
 and questions that arrive while it is up wait until it is unlocked; none is
 answered for you.
 
-On Linux and macOS the client keeps itself out of core files in release builds;
+On Linux the client keeps itself out of core files in release builds;
 on Windows, the system's error reporting can still write a dump of it. Release
 builds print no debug output. The client runs once per user at a time, so two
 copies never write the same files.
@@ -771,8 +785,7 @@ may be is the server operator's setting, 25 MB unless they change it. The app
 never opens a file it received: it is decrypted only to where you choose with
 Save As, and the card then offers to show it in its folder, nothing more. A
 file or picture saved this way gets the extension of what it is and the
-system's mark for downloaded files (on Windows its zone, on macOS
-quarantine), and a name that would run when opened is warned about first. A
+system's mark for downloaded files (on Windows its zone), and a name that would run when opened is warned about first. A
 video shows a poster, a still frame the sender's client took, decoded like any
 other image. The video itself is decoded, by Qt Multimedia's FFmpeg backend,
 only when you press play, and it plays straight from the sealed file, so
