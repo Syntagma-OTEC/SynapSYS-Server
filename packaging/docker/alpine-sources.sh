@@ -23,8 +23,9 @@ sort -u > "$work/list"
 awk -F'\t' 'NR == FNR { want[$0] = 1; next } ($1 in want) && $2 ~ /GPL|MPL/ { print $3 "\t" $4 "\t" $2 }' \
     "$work/list" "$work/known" | sort -u > "$work/wanted"
 
+# Alpine's own mirror on GitHub: its GitLab turns build services away (HTTP 418); the commits are the same.
 git clone -q --filter=blob:none --no-checkout --single-branch --branch "$release-stable" \
-    https://gitlab.alpinelinux.org/alpine/aports.git "$work/aports"
+    https://github.com/alpinelinux/aports.git "$work/aports"
 
 echo "Alpine $release packages under the GPL, LGPL or MPL that this release carries, built from what is beside this file:" > "$index"
 while IFS='	' read -r origin version licence; do
