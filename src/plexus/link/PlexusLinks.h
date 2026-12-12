@@ -349,6 +349,9 @@ namespace synapsys::services {
 
     private:
         struct Link;
+
+        /** @return Whether @p adding more items would take @p ownerUserId past plexus::kMaxOwnerQueueItems on @p link (or the count failed). */
+        bool ownerShareFull(const Link& link, quint64 ownerUserId, int adding);
         struct Inflight {
             quint64 seq = 0;
             qint64 bytes = 0;

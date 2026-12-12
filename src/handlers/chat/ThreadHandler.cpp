@@ -25,6 +25,7 @@ namespace {
 
     /** @brief Private threads one member keeps going in one channel, so none crowds out the rest. */
     constexpr int kMaxActivePrivateThreads = 20;
+    constexpr int kMaxThreadsPerMember = 500;   ///< Per channel, archived ones too: one member cannot take the channel's whole ceiling.
 
     /** @return The permission moderating a thread takes; a private one has its own. */
     Permission managing(const Thread& thread) {
@@ -102,8 +103,9 @@ void ThreadHandler::handleCreate(ClientRequest& r) {
     if (isPrivate) {
         if (!takesChat(type)) return r.fail(ErrorCode::Forbidden);
         if (const QString why = checkAudience(*roles, *members, actorId, {}); !why.isEmpty()) return r.fail(why);
-        if (ctx.messages.activePrivateThreadsOf(channel, actorId) >= kMaxActivePrivateThreads) return r.fail(ErrorCode::PrivateThreadLimit);
+        if (ctx.messages.threadsStartedBy(channel, actorId, true) >= kMaxActivePrivateThreads) return r.fail(ErrorCode::PrivateThreadLimit);
     }
+    if (ctx.messages.threadsStartedBy(channel, actorId) >= kMaxThreadsPerMember) return r.fail(ErrorCode::ThreadLimit);
 
     // Slow mode last: the turn is used when taken.
     if (const int wait = takeSlowModeTurn(ctx, actorId, QString::number(channel), perms); wait > 0)

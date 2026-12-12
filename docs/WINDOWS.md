@@ -90,8 +90,9 @@ tmux starts the server through a shell, and the `synapsys` user's own is `nologi
 
 ## 3. The Windows side
 
-`packaging/windows/synapsys-wsl.ps1` does the rest, in an administrator PowerShell, from the folder it is in. Pass
-your distro and the server's `.env` (its path in Debian) so it uses your ports:
+`packaging/windows/synapsys-wsl.ps1` does the rest, in an administrator PowerShell, from the folder it is in (the
+logon task runs a copy of its own, see `autostart`). Pass your distro and the server's `.env` (its path in Debian) so
+it uses your ports:
 
 ```powershell
 $s = '-Distro Debian -EnvFile /home/me/synapsys/.env'
@@ -102,9 +103,10 @@ powershell -ExecutionPolicy Bypass -File .\synapsys-wsl.ps1 run $s.Split()
 
 - `firewall` opens the server's ports in Windows' firewall (and, on Windows 11, in the Hyper-V firewall WSL is
   behind). Open the same ports on the router for clients from outside.
-- `autostart` adds a task that, when you log on and when the PC wakes from sleep, starts Debian and keeps it running,
-  sets its clock again (it can be minutes off after sleep, which breaks TLS and sign-ins), and on Windows 10 forwards
-  the ports anew.
+- `autostart` copies the script to `Program Files\SynapSYS Server`, where only administrators can change it, and
+  adds a task that runs that copy. When you log on and when the PC wakes from sleep, the task starts Debian and keeps
+  it running, sets its clock again (it can be minutes off after sleep, which breaks TLS and sign-ins), and on Windows
+  10 forwards the ports anew. After you replace the script, run `autostart` again to update the copy.
 - `run` does now what the task does at logon. On Windows 10 it forwards the TCP ports to Debian, whose address
   changes at every start: `forward` alone does only that.
 - `status` shows the mode, the rules, the task, the forwarding and which ports answer; `remove` takes it all out
@@ -125,8 +127,8 @@ Debian window leaves the server running.
 ([README](../README.md#operating-notes)). A backup may be copied to a Windows drive (`/mnt/c/...`): it is sealed.
 `wsl --update` updates WSL itself; Debian updates with `sudo apt update && sudo apt upgrade`.
 
-`synapsys-wsl.ps1 remove` takes out the firewall rules, the task and the forwarding. `wsl --unregister Debian`
-deletes the distro **with the server's data and databases in it**: back up first.
+`synapsys-wsl.ps1 remove` takes out the firewall rules, the task, its copy of the script in `Program Files` and the
+forwarding. `wsl --unregister Debian` deletes the distro **with the server's data and databases in it**: back up first.
 
 ## When something does not work
 

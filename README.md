@@ -111,6 +111,10 @@ MPL package the musl archive and the Docker image carry, at those versions.
 | `HEADLESS` | `0` | `1` runs without the ncurses console even with a terminal. Without one it goes headless on its own. |
 | `MAX_CLIENTS` | `1000` | Concurrent connections, not members: a member on two devices holds two. Connections beyond it are refused with an error the client shows. Each one needs a file descriptor, so the open-file limit has to be above it. |
 | `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
+| `ACCEPT_RATE_LIMIT` | `60` | New connections one address may open, at once and per ten seconds. Raise it behind a proxy or NAT that many users share. |
+| `LOGIN_RATE_LIMIT` | `30` | Password logins one address may make, passed or failed, at once and per five minutes. Devices that logged in to their account before skip it. Raise it behind a proxy or NAT that many users share. |
+| `LOGIN_NET_RATE_LIMIT` | `120` | The same for a whole /24 (IPv4) or /48 (IPv6). |
+| `LOGIN_POW_THRESHOLD` | `100` | Password logins from devices new to their account, per ten seconds, server-wide, above which each one must carry a proof of work first, up to about a second of one core. `0` turns it off. |
 | `PRELOGIN_TIMEOUT_SECS` | `30` | A connection that has not logged in by then is dropped. Logged-in connections are never timed out; TCP keepalive finds the dead ones. |
 | `HANDSHAKE_TIMEOUT_SECS` | `5` | A connection that has not completed the handshake by then is dropped. A real client does it in one round trip. |
 | `MAX_PRELOGIN_CONNECTIONS` | `MAX_CLIENTS / 4` | Connections that may be waiting to log in at once. Past it, the oldest of them is dropped to make room, so idle sockets cannot keep real clients out. |
@@ -131,13 +135,13 @@ MPL package the musl archive and the Docker image carry, at those versions.
 | `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |
 | `DB_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MariaDB connections. Only threads borrow them, so more than that sits unused; fewer than the two thread counts together makes threads wait. |
 | `MONGO_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MongoDB connections, for each of the two pools (messages, attachments). A request that waits more than 30 seconds for one fails instead of hanging. |
-| `USR_DB_*` | — | MariaDB host, user, password, database |
-| `MSG_DB_*` | — | MongoDB URI, database, collections |
+| `USR_DB_*` | see `env.example` | MariaDB host, user, password, database, and driver options (`USR_DB_CONNECT_OPTIONS`). Once migrations and the seal pass are done, a read, a write or a reconnect that hears nothing back for 120 seconds fails (`MYSQL_OPT_READ_TIMEOUT`, `MYSQL_OPT_WRITE_TIMEOUT`, `MYSQL_OPT_CONNECT_TIMEOUT`); your own value for any of them here wins. |
+| `MSG_DB_*` | see `env.example` | MongoDB URI, database, collections. An operation that hears nothing back for 120 seconds fails (`socketTimeoutMS=120000`); your own `socketTimeoutMS` in `MSG_DB_HOST` wins. |
 | `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |
 | `MAX_ATTACHMENT_STORAGE_MB` | `2048` | Most attachment bytes one account may have stored at once, sent files and parked DM files together. Past it, uploads are refused with `STORAGE_QUOTA` until something of theirs is deleted. |
 | `MAX_SYNC_LOG_MB` | `1024` | Most one account's sealed history on the server (the sync log its devices keep each other up to date with) may hold, entries and the direct-message files it keeps together, from `16` to `16384`. Past it the oldest kept files are let go of first, then appends are refused with `LOG_FULL` until a device folds the log. Each entry is up to 1 MB; MariaDB's `max_allowed_packet` must allow that (its default of 16 MB does). |
 | `MAX_PLEXUS_LINKS` | `64` | How many Plexus links (other servers) this server may hold, `1` to `256`. |
-| `PLEXUS_QUEUE_MAX_ITEMS` / `PLEXUS_QUEUE_MAX_MB` | `10000` / `256` | Most items and MB one link's queue may hold; a full queue refuses new items. |
+| `PLEXUS_QUEUE_MAX_ITEMS` / `PLEXUS_QUEUE_MAX_MB` | `10000` / `256` | Most items and MB one link's queue may hold; a full queue refuses new items. One account may hold at most 1,000 items in it. |
 | `PLEXUS_QUEUE_TTL_HOURS` | `168` | How long a queued item waits for its link before it is dropped. |
 | `PLEXUS_LINK_RATE` / `PLEXUS_LINK_MB_PER_MIN` | `50` / `64` | What one linked server may send: frames a second (burst of four seconds' worth) and MB a minute (at least `8`). Five breaches in ten minutes pause the link until resumed by hand. |
 | `PLEXUS_FILES_MAX_MB` | `2048` | Most MB of files pushed from one linked server that may be parked here at once. |
@@ -486,6 +490,12 @@ with a certificate from an authority); plain `turn:` is the default.
 The console acts with the server's own authority: it is not bound by the role
 hierarchy below, and it is the way to hand the owner role on.
 
+SIGTERM and SIGINT (`systemctl stop`, `docker compose stop`, `kill`) stop the
+server as `/shutdown 0` does: members are told, and connections close in
+order. Give it the time: the Docker setup waits 30 seconds
+(`stop_grace_period`), and so does the systemd unit in
+[docs/BUILD.md](docs/BUILD.md) (`TimeoutStopSec=30`).
+
 ## Roles and permissions
 
 Every account holds `@everyone` plus any roles it has been given, and its
@@ -607,7 +617,9 @@ and adds `BACKUP_PUBLIC_KEY` to the `.env`. Keep the file and its passphrase
 away from the server: together they open every backup. From then on
 `./synapsys-backup` writes `backups/synapsys-DATE-TIME.backup` (`BACKUP_DIR`)
 and keeps the newest seven (`BACKUP_KEEP`). It asks for nothing, so cron can
-run it while the server runs; copy the backups to another machine.
+run it while the server runs; copy the backups to another machine. A backup of
+a running server is not one moment across both databases; the one
+`synapsys-upgrade` makes, with the server stopped, is.
 
 ```
 15 3 * * *  cd /opt/synapsys && ./synapsys-backup >/dev/null
@@ -615,9 +627,10 @@ run it while the server runs; copy the backups to another machine.
 
 Left out: `exports/`, the log, `console-secrets.txt`, and the integrity anchor
 and journal (the first start after a restore pins the databases as restored).
-With `SYNAPSYS_APOPTOSIS=on` the key files (`server.key`, `server.identity`)
-are left out too, so that no backup undoes Second Apoptosis; keep a copy of
-them yourself, or take them in with `--with-keys`.
+Only regular files go in: links are neither followed nor kept. With
+`SYNAPSYS_APOPTOSIS=on` (or `1`, `true`) the key files (`server.key`,
+`server.identity`) are left out too, so that no backup undoes Second
+Apoptosis; keep a copy of them yourself, or take them in with `--with-keys`.
 
 `./synapsys-restore BACKUP KEYFILE` asks for the backup passphrase and puts
 back the databases, the `.env` and the files. Stop the server first. On a new
@@ -627,7 +640,9 @@ passphrase it had when the backup was made. Over a server that holds data it
 asks for `--force` and replaces everything; a `.env` that differed is kept as
 `.env.before-restore`. A backup without key files takes them from
 `--keys FOLDER`, or keeps the folder's own. A backup from a newer server than
-the one in the folder is refused.
+the one in the folder is refused, and so is one that holds anything a real
+backup never does: links or special files, absolute paths or `..`, the
+program's own files or the backup folder.
 
 Stop the server, then `./synapsys-upgrade NEW-RELEASE.tar.gz`. It backs up, swaps in the new release's files (data and
 `assets/` stay), and starts the new server in your terminal: type the
@@ -635,7 +650,9 @@ passphrase as at any start. Once it takes connections it is stopped again, and
 you start it the way you always do. If it ends before that (a migration that
 failed, a wrong passphrase), you choose to start it again or roll back:
 program, databases and files as they were. The copy a rollback needs is kept
-unsealed only in a private folder beside the server's files during the run. A
+unsealed only in a private folder beside the server's files during the run,
+and deleted when the run ends, even if the rollback fails; one left by a
+killed run is deleted by the next backup, restore or upgrade. A
 server from before these scripts: unpack the new release elsewhere and run its
 scripts by their path, in the server's folder.
 

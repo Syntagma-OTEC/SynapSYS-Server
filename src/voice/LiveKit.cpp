@@ -292,6 +292,26 @@ std::optional<QStringList> LiveKit::participants(const QString& room) const {
     return out;
 }
 
+std::optional<std::map<QString, QStringList>> LiveKit::listed(bool (*wanted)(const QString&), int maxRooms) const {
+    const auto all = rooms();
+    if (!all) return std::nullopt;
+
+    std::map<QString, QStringList> seen;
+    int asked = 0;
+    for (const QString& room : *all) {
+        if (!wanted(room)) continue;
+        if (++asked > maxRooms) break;
+        if (const auto present = participants(room)) seen[room] = *present;
+    }
+    return seen;
+}
+
+void LiveKit::removeStrays(const std::map<QString, QStringList>& seen, const std::set<std::pair<QString, QString>>& held, QChar prefix) const {
+    for (const auto& [room, present] : seen)
+        for (const QString& identity : present)
+            if (identity.startsWith(prefix) && !held.count(std::make_pair(room, identity))) remove(room, identity);
+}
+
 std::optional<QStringList> LiveKit::rooms() const {
     int status = 0;
     const QByteArray answer = call(QStringLiteral("ListRooms"), QString(), QJsonObject{}, &status, kMaxRoomListBytes);

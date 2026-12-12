@@ -293,6 +293,7 @@ TTYPath=/dev/tty6
 TTYReset=yes
 TTYVHangup=yes
 Restart=on-failure
+TimeoutStopSec=30
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/synapsys
@@ -315,6 +316,10 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 ```
+
+`systemctl stop synapsys` stops the server as `/shutdown 0` at its console
+does: members are told, and connections close in order. `TimeoutStopSec=30`
+gives it the time for that.
 
 The default port (1644) needs no privileges. To listen on one address only,
 such as the loopback behind a proxy, set `BIND_ADDRESS` in `.env`.

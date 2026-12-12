@@ -248,8 +248,7 @@ void PlexusCalls::start() {
     links_.setLiveResetHook([this](quint64 linkId) { onLiveReset(linkId); });
     if (!config_.turnDb.isEmpty()) links_.setMediaListener([this](const QStringList& allowlist) { onAllowlist(allowlist); });
 
-    // The media known without a lookup, so the first announcement is right; a host name is looked up on the thread.
-    // This machine's own names too, before the relay's allowlist is first written.
+    // The media known without a lookup, so the first announcement is right, and this machine's own names; hosts looked up later.
     resolveMedia();
     if (!config_.turnDb.isEmpty()) resolveOwn();
 
@@ -523,8 +522,7 @@ void PlexusCalls::onTicket(quint64 linkId, const QString& callId, const QJsonObj
         const auto key = std::make_pair(linkId, *remote);
         auto it = hosted_.find(key);
 
-        // The same call again (a reconnect, another device of theirs): a new slot. Another call of the pair: in place of the old.
-        // A call id another pair of the link holds is someone else's.
+        // The same call again: a new slot; another call of the pair replaces the old; another pair's call id is someone else's.
         const Hosted* holder = hostedByCall(linkId, callId);
         if ((it != hosted_.end() && it->second.callId == callId && it->second.member != *member)
             || (holder && (holder->remote != *remote || holder->member != *member))) {
@@ -569,8 +567,7 @@ void PlexusCalls::onTicket(quint64 linkId, const QString& callId, const QJsonObj
         it->second.slot = *slot;
         it->second.identity = remoteIdentity(tag, *remote, *slot);
 
-        // The member's absence is measured from the call's start and their own tickets: the other side asking again
-        // never keeps a call alive the member stays away from.
+        // The member's absence counts from the call's start and their tickets: the other side asking again keeps nothing alive.
         if (created) it->second.ticketMs = now;
     }
 
@@ -1230,36 +1227,21 @@ void PlexusCalls::sweepRooms(qint64 now, std::map<QString, QStringList> seen) {
 }
 
 void PlexusCalls::sweepListedRooms() {
-    const auto rooms = liveKit_.rooms();
-    if (!rooms) return;
-
     // Only the rooms of calls across links, as many as one pass may ask about; the rest wait for the next.
-    std::map<QString, QStringList> seen;
-    int asked = 0;
-    for (const QString& room : *rooms) {
-        if (!isLinkRoom(room)) continue;
-        if (++asked > kMaxListedRooms) break;
-        if (const auto present = liveKit_.participants(room)) seen[room] = *present;
-    }
-    removeStrays(seen);
+    if (const auto seen = liveKit_.listed(isLinkRoom, kMaxListedRooms)) removeStrays(*seen);
 }
 
 void PlexusCalls::removeStrays(const std::map<QString, QStringList>& seen) {
-    // A remote participant no session holds goes, whatever brought it in (a token LiveKit refreshed through the tunnel,
-    // an old slot, a link gone, a call this server forgot when it restarted): such a token buys at most one sweep.
-    std::vector<std::pair<QString, QString>> orphans;
+    // A remote participant no session holds goes, whatever brought it in: such a token buys at most one sweep.
+    std::set<std::pair<QString, QString>> held;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        std::set<std::pair<QString, QString>> held;
         for (const auto& [key, h] : hosted_)
             if (!h.identity.isEmpty()) held.emplace(h.room, h.identity);
         for (const auto& [key, h] : hubHosted_)
             if (!h.identity.isEmpty()) held.emplace(h.room, h.identity);
-        for (const auto& [room, present] : seen)
-            for (const QString& identity : present)
-                if (identity.startsWith(QLatin1Char('r')) && !held.count(std::make_pair(room, identity))) orphans.emplace_back(room, identity);
     }
-    for (const auto& [room, identity] : orphans) liveKit_.remove(room, identity);
+    liveKit_.removeStrays(seen, held, QLatin1Char('r'));
 }
 
 void PlexusCalls::sweepHomes(qint64 now) {

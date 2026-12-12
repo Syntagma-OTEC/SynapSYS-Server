@@ -345,8 +345,8 @@ namespace synapsys::services {
         /** @brief A page of a channel's threads, most recently active first. @p viewers: see ThreadViewers. */
         std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more, const ThreadViewers& viewers = {});
 
-        /** @return How many private threads @p userId started in @p channelId that are not archived. */
-        int64_t activePrivateThreadsOf(uint64_t channelId, uint64_t userId);
+        /** @return How many threads @p userId started in @p channelId, archived ones included unless @p activePrivateOnly. */
+        int64_t threadsStartedBy(uint64_t channelId, uint64_t userId, bool activePrivateOnly = false);
 
         /** @return Those of @p ids that are threads of @p channelId; at most model::kThreadPageSize are looked for. */
         std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids);

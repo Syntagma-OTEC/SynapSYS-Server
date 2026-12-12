@@ -14,6 +14,17 @@
 
 #include <thread>
 
+namespace {
+    /** @brief An Argon2 hash in the older accounts' format, made here: the server only verifies them now. */
+    std::string hashPassword(const std::string& transportHash) {
+        char hash[crypto_pwhash_STRBYTES];
+        if (sodium_init() < 0 || crypto_pwhash_str(hash, transportHash.c_str(), transportHash.size(), crypto_pwhash_OPSLIMIT_MODERATE,
+                                                   crypto_pwhash_MEMLIMIT_MODERATE) != 0)
+            throw std::runtime_error("Argon2 hashing failed");
+        return std::string(hash);
+    }
+}
+
 class TestAuthUtils : public QObject {
     Q_OBJECT
 

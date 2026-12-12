@@ -9,7 +9,7 @@
 #   MINISIGN_KEY         nightly only: the nightly secret key, without a password
 #
 # Writes SHA256SUMS over the files. A nightly signs it and replaces the last nightly; a stable release is made once,
-# with SHA256SUMS unsigned: sign-release.sh signs it on the maintainer's machine.
+# as a draft with SHA256SUMS unsigned: sign-release.sh signs it on the maintainer's machine, then publishes it.
 
 set -eu
 cd "$(dirname "$0")/.."
@@ -63,7 +63,7 @@ rm -f SHA256SUMS SHA256SUMS.minisig
 sha256sum -- * > SHA256SUMS
 
 if [ "$LANE" = stable ]; then
-    gh release create "$TAG" --verify-tag --title "$NAME $VERSION" --notes-file "$notes" -- *
+    gh release create "$TAG" --verify-tag --draft --title "$NAME $VERSION" --notes-file "$notes" -- *
 else
     key=$(mktemp)
     printf '%s\n' "$MINISIGN_KEY" > "$key"

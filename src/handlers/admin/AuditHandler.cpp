@@ -117,6 +117,8 @@ namespace {
             const QJsonObject stored = it.value().toObject();
             out[it.key()] = sight.ref(isCategory, stored["id"].toString().toULongLong(), stored["name"].toString());
         }
+        // A pick's channel is a bare id: kept only where the reader sees that channel.
+        if (details["channel"].isString() && !sight.ref(false, details["channel"].toString().toULongLong(), {}).contains("name")) out.remove("channel");
         return out;
     }
 }

@@ -504,6 +504,7 @@ bool AccountHandler::handleUpdate(ClientRequest& r) {
        avatar.isEmpty()    ? "" : avatar.toStdString(),
        extras
     );
+    if (claim.owns_lock()) claim.unlock();
 
     switch (result) {
         case UserDatabase::UpdateResult::Updated: {

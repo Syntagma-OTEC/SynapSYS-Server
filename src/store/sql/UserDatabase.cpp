@@ -3349,7 +3349,7 @@ quint64 UserDatabase::queueDmControl(
     if (kind == QLatin1String("EDIT")) {
         QSqlQuery mine(db);
         mine.prepare(R"SQL(
-            SELECT COUNT(*)
+            SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
             FROM dm_control_mailbox
             WHERE to_user_id = :to
               AND to_device_id = :to_device
@@ -3360,7 +3360,8 @@ quint64 UserDatabase::queueDmControl(
         mine.bindValue(":to_device", toDeviceId);
         mine.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
         mine.bindValue(":kind", kind);
-        if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender) {
+        if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender
+            || mine.value(1).toLongLong() + payloadJson.toUtf8().size() > kMaxDmEditBytesPerSender) {
             db.rollback();
             return 0;
         }

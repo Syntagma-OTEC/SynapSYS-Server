@@ -79,8 +79,7 @@ int Server::run(QCoreApplication& app) {
     const int workerThreads = synapsys::threads::workers();
     workers_.setMaxThreadCount(workerThreads);
 
-    // One address gets a share of the budget: a host sitting on open sockets
-    // must not turn everyone else away with SERVER_FULL.
+    // One address gets a share of the budget: a host on open sockets must not turn everyone away with SERVER_FULL.
     maxPerAddress_ = dotenv::config.get<int>("MAX_CONNECTIONS_PER_ADDRESS", 32);
     if (maxPerAddress_ <= 0) {
         std::cerr << "FATAL: MAX_CONNECTIONS_PER_ADDRESS must be greater than zero (got " << maxPerAddress_ << ")\n";
@@ -96,8 +95,7 @@ int Server::run(QCoreApplication& app) {
     // Idle workers never expire: letting them die only churns threads in a reconnect storm, the busiest time.
     workers_.setExpiryTimeout(-1);
 
-    // Logins get their own pool: one thread per concurrent password check, plus two for the
-    // handshake, salt and resume. A login crowd then waits behind itself, never ahead of members.
+    // Logins get their own pool (a thread per password check, two for handshake, salt and resume): they wait behind themselves.
     const int loginThreads = synapsys::threads::logins();
     loginWorkers_.setMaxThreadCount(loginThreads);
     loginWorkers_.setExpiryTimeout(-1);
@@ -131,6 +129,7 @@ int Server::run(QCoreApplication& app) {
                 std::cerr << "Failed to initialize DB\n";
             return -1;
         }
+        userDatabase_.armTimeouts();
     } catch (const std::exception& e) {
         // acquire() throws when no pooled connection comes free; uncaught that is std::terminate.
         std::cerr << "Failed to initialize DB: " << e.what() << "\n";
@@ -156,9 +155,7 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    // Both secrets now live only as derived keys: the identity above and the user database's data key.
-    // The less they sit in memory as text, the less a crash or stray read can carry off. Forgotten,
-    // not only erased, because the databases built later reload the .env.
+    // Both secrets live on only as derived keys; forgotten, not only erased, since the databases built later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
     if (!synapsys::auth::prepareKeys() || !synapsys::services::rowseal::prepareKeys()
         || !synapsys::services::docseal::prepareKeys() || !synapsys::services::anchor::prepareKeys()) {
@@ -261,8 +258,7 @@ int Server::run(QCoreApplication& app) {
     // Every database opened under this key: a seed moved from the .env is kept for good and its line goes.
     if (!synapsys::services::serverkey::finishIdentityMove()) return -1;
 
-    // Checked once here: a slow or unreachable database would otherwise hang whoever asked later.
-    // main.cpp already refused an invalid SECOND_APOPTOSIS_DROP.
+    // Checked once here, else a slow database would hang whoever asked later; main.cpp refused an invalid SECOND_APOPTOSIS_DROP.
     if (synapsys::services::storageeraser::dropEnabled()) {
         const auto cap = synapsys::services::storageeraser::checkCapability();
         synapsys::services::storageeraser::cacheCapability(cap);
@@ -432,8 +428,7 @@ int Server::run(QCoreApplication& app) {
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
     reactor_->setHandshakeTimeout(std::max(1, dotenv::config.get<int>("HANDSHAKE_TIMEOUT_SECS", 5)));
 
-    // A quarter of the slots, and a few per address, for connections not logged in yet, so idle
-    // sockets cannot keep real clients out. Past either cap the oldest of them makes way.
+    // A quarter of the slots and a few per address for connections not logged in yet; past either cap the oldest makes way.
     reactor_->setPreLoginLimits(
         std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_CONNECTIONS", std::max(1, maxClients_ / 4))),
         std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_PER_ADDRESS", 4)));
@@ -452,6 +447,7 @@ int Server::run(QCoreApplication& app) {
     if (headless)
         std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
 
+    ConsoleController::stopOnSignals();
     ConsoleController console(*serverContext_, serverSocket_, workers_, headless);
     synapsys::controller::g_console = &console;
 
@@ -699,8 +695,7 @@ void Server::acceptClients() {
 
         SocketUtils::tuneAcceptedSocket(clientSocket, sendBufferBytes_);
 
-        // Counted here, not by whoever serves it: the gate above reads it, and a socket handed over
-        // but not yet registered is already admitted.
+        // Counted here, not by whoever serves it: the gate above reads it, and a socket handed over is already admitted.
         activeConnections_.fetch_add(1, std::memory_order_relaxed);
         reactor_->adopt(clientSocket, peerAddress);
     }

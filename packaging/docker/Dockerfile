@@ -22,7 +22,7 @@ ARG ALPINE_IMAGE=alpine:3.22
 FROM ${ALPINE_IMAGE} AS build
 
 RUN apk add --no-cache \
-        build-base cmake samurai pkgconf curl patchelf tar spdx-licenses-text \
+        build-base cmake samurai pkgconf curl patchelf tar spdx-licenses-text tzdata \
         qt6-qtbase-dev qt6-qtbase-mysql qt6-qtbase-sqlite libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
 
 # Before the source, so a change to it does not build the drivers again.
@@ -31,12 +31,14 @@ RUN mongo-drivers.sh
 
 COPY . /src/server
 
+# The unit tests run before the archive is made, as in the glibc build; tzdata holds the zones they use.
 ARG SYNAPSYS_SOURCE_REF=
 RUN cmake -S /src/server -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         ${SYNAPSYS_SOURCE_REF:+-DSYNAPSYS_SOURCE_REF=$SYNAPSYS_SOURCE_REF} \
-        -DSYNAPSYS_BUILD_TESTS=OFF -DENABLE_PACKAGING=ON \
+        -DSYNAPSYS_BUILD_TESTS=ON -DENABLE_PACKAGING=ON \
         -DCMAKE_INSTALL_RPATH='$ORIGIN/lib' -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
  && cmake --build /src/build \
+ && QT_QPA_PLATFORM=offscreen ctest --test-dir /src/build -LE protocol --output-on-failure -j"$(nproc)" \
  && cd /src/build \
  && cpack -G TGZ
 

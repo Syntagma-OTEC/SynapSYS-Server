@@ -217,6 +217,9 @@ namespace synapsys::services {
         /** @return Every call there is, by channel. */
         std::vector<std::pair<uint64_t, std::vector<Member>>> calls() const;
 
+        /** @return (channel, user) of every ticket still young enough to join with. */
+        std::vector<std::pair<uint64_t, uint64_t>> ticketHolders(qint64 nowMs) const;
+
         /** @return The current key of @p channelId's call; empty when there is no call. */
         Key key(uint64_t channelId) const;
 

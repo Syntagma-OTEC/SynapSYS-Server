@@ -63,6 +63,9 @@ namespace synapsys::services {
         /** @brief Borrows a pooled connection; see ConnectionPool::acquire(). */
         ConnectionGuard acquire() { return pool_->acquire(); }
 
+        /** @brief See ConnectionPool::armTimeouts(). */
+        void armTimeouts() { pool_->armTimeouts(); }
+
         /** @return The pool, for the stores that share it. */
         ConnectionPool& pool() { return *pool_; }
 
@@ -943,6 +946,7 @@ namespace synapsys::services {
 
         /** @brief Most edits one sender may have waiting for one recipient: a tenth of the room, so one cannot take it all. */
         static constexpr int kMaxDmEditsPerSender = 200;
+        static constexpr qint64 kMaxDmEditBytesPerSender = 2 * 1024 * 1024;   ///< And their bytes: ACCEPT, END and COPY keep room.
 
         /** @brief Most bytes of control messages held for one recipient device, all of which a login reads at once. */
         static constexpr qint64 kMaxDmControlBytesPerUser = 32 * 1024 * 1024;

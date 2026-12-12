@@ -2175,10 +2175,12 @@ namespace {
     }
 }
 
-int64_t MessageDatabase::activePrivateThreadsOf(uint64_t channelId, uint64_t userId) {
+int64_t MessageDatabase::threadsStartedBy(uint64_t channelId, uint64_t userId, bool activePrivateOnly) {
     return withDb(*pool_, dbName(), [&](auto db) -> int64_t {
-        return db["threads"].count_documents(make_document(kvp("channelId", asB64(channelId)), kvp("createdBy", asB64(userId)),
-                                                           kvp("private", true), kvp("archived", make_document(kvp("$exists", false)))).view());
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("createdBy", asB64(userId)), kvp("channelId", asB64(channelId)));
+        if (activePrivateOnly) filter.append(kvp("private", true), kvp("archived", make_document(kvp("$exists", false))));
+        return db["threads"].count_documents(filter.view());
     });
 }
 

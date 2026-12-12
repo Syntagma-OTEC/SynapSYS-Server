@@ -28,6 +28,8 @@ services:
     tty: true
     stdin_open: true
     init: true
+    # A stop tells the members and closes calls and links in order; past this it is killed.
+    stop_grace_period: 30s
     user: "${SYNAPSYS_UID:?run ./setup.sh first}:${SYNAPSYS_GID:?run ./setup.sh first}"
     environment:
       HOME: /data

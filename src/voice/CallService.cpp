@@ -128,8 +128,7 @@ quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms
     // A moderator's mute stops everything they send, streams included.
     if (mod.muted) return 0;
 
-    // Only what they asked for; a stream is granted when it starts (setStream()), never with the ticket.
-    // On a stage room's floor only its speakers get a microphone.
+    // Only what they asked for (a stream is granted when it starts, never with the ticket); on a stage floor only speakers talk.
     quint8 sources = 0;
     if (wants.voice && hasPermission(perms, Speak) && !inAudience(userId, channelId)) sources |= LiveKit::Microphone;
     const ChannelType type = ctx_.channels.channelType(channelId);
@@ -178,8 +177,7 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
 
     registry_->setGrants(userId, sources, canSubscribe);
 
-    // The room's screen starts only if its sharer is still in that room and it is still free:
-    // a move while LiveKit answered could put them where someone else shares.
+    // The room's screen starts only if its sharer is still there and it is free: a move meanwhile could clash.
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (voiceRoom && screen && !m->screen) {
         if (!registry_->startRoomScreen(userId, m->roomId, now)) {
@@ -574,7 +572,7 @@ uint64_t CallService::takeOut(uint64_t userId, SocketType onlySocket, const QStr
 
     // Out at LiveKit before the rest move to a key they never get.
     if (!liveKit_->remove(LiveKit::roomFor(left.channelId), LiveKit::identityFor(userId)))
-        qWarning() << "Calls: LiveKit did not confirm taking someone out of a call.";
+        qWarning() << "Calls: LiveKit did not confirm taking someone out of a call; the stray sweep tries again.";
 
     if (!reason.isEmpty())
         sendToUser(ctx_, userId, Magic::CallEnded, { { "channelId", QString::number(left.channelId) }, { "reason", reason } });
@@ -828,6 +826,23 @@ void CallService::pruneRooms() {
     }
 }
 
+std::set<std::pair<QString, QString>> CallService::heldIdentities(qint64 nowMs) const {
+    std::set<std::pair<QString, QString>> held;
+    for (const auto& [channelId, members] : registry_->calls())
+        for (const CallRegistry::Member& m : members) held.emplace(LiveKit::roomFor(channelId), LiveKit::identityFor(m.userId));
+    for (const auto& [channelId, userId] : registry_->ticketHolders(nowMs)) held.emplace(LiveKit::roomFor(channelId), LiveKit::identityFor(userId));
+    return held;
+}
+
+void CallService::sweepStrays(qint64 nowMs) {
+    // Held before the listing and after it, so one joining meanwhile counts by ticket or by membership.
+    std::set<std::pair<QString, QString>> held = heldIdentities(nowMs);
+    const auto seen = liveKit_->listed(LiveKit::isChannelRoom, kMaxSweptRooms);
+    if (!seen) return;
+    held.merge(heldIdentities(QDateTime::currentMSecsSinceEpoch()));
+    liveKit_->removeStrays(*seen, held, QLatin1Char('u'));
+}
+
 void CallService::sweep() {
     expireRooms();
 
@@ -859,6 +874,7 @@ void CallService::sweep() {
     sweptGeneration_ = generation;
     lastFullSweepMs_ = now;
     pruneRooms();
+    sweepStrays(now);
 
     for (const auto& [channelId, members] : registry_->calls()) {
         const bool channelStands = ctx_.channels.channelExists(channelId)

@@ -130,7 +130,7 @@ namespace synapsys::model::search {
     /** @brief One word of a query. */
     struct Term {
         QString word;          ///< Folded.
-        bool    exact = false; ///< Quoted: the whole word, not its start.
+        bool    exact = false; ///< Quoted, or one byte long: the whole word, not its start.
         bool operator==(const Term& o) const { return word == o.word && exact == o.exact; }
     };
 
@@ -145,7 +145,9 @@ namespace synapsys::model::search {
             const QString& piece = pieces.at(p);
             eachWord(piece, [&](int start, int length) {
                 if (out.size() >= kMaxTerms) return;
-                const Term t{ fold(piece.mid(start, length)), p % 2 == 1 };
+                // One byte (a Latin letter or digit) is a whole word: as a start it would be the start of nearly every message.
+                const QString word = fold(piece.mid(start, length));
+                const Term t{ word, p % 2 == 1 || word.toUtf8().size() == 1 };
                 if (!t.word.isEmpty() && !out.contains(t)) out.append(t);
             });
         }

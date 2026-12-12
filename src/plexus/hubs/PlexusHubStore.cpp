@@ -1575,6 +1575,20 @@ int HostStore::distinctEmoji(const Post& post) {
     return n;
 }
 
+int HostStore::emojiOn(const Post& post, const QString& emoji) {
+    int64_t n = -1;
+    withDb(pool_.get(), dbName_, "looking for an emoji on a post", [&](mongocxx::database& db) {
+        mongocxx::options::count one;
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        one.limit(1);
+SYNAPSYS_MONGO_OPTIONS_END
+        n = db[kReactions].count_documents(make_document(kvp("hub", s(post.hub)), kvp("postId", s(post.postId)), kvp("emoji", s(emoji)),
+                                                         kvp("on", make_document(kvp("$ne", false)))).view(), one);
+        return true;
+    });
+    return static_cast<int>(n);
+}
+
 int HostStore::reactionDocsOf(const Post& post, const QString& fp, uint64_t userId) {
     int64_t n = -1;
     withDb(pool_.get(), dbName_, "counting a member's reactions on a post", [&](mongocxx::database& db) {

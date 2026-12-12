@@ -71,6 +71,9 @@ namespace synapsys::services::plexus {
     /** @brief The largest item body in bytes: it travels as base64 in one frame, which every request's 4 MiB cap bounds. */
     inline constexpr int kMaxItemBodyBytes = 2816 * 1024;
 
+    /** @brief The most items one member may have queued on a link, so a host that is down keeps room for the rest. */
+    inline constexpr int kMaxOwnerQueueItems = 1000;
+
     /** @brief The longest alias. */
     inline constexpr int kMaxAliasLength = 32;
 

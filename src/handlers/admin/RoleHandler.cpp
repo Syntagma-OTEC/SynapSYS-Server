@@ -13,6 +13,7 @@
 #include "src/utils/UploadedPicture.h"
 #include "src/rules/BoundedJson.h"
 
+#include <limits>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -255,16 +256,15 @@ void RoleHandler::handleSettingsUpdate(ClientRequest& r) {
     if (name.startsWith(QLatin1String("reflexChannel")) && !ctx.roles.isOwner(actorId)) return r.fail(ErrorCode::Forbidden);
 
     // A whole number, said as one: 50.5 and "50" are not.
-    const QJsonValue given = r.body.value("value");
-    const double asked = given.toDouble(-1);
-    if (!given.isDouble() || asked != static_cast<double>(static_cast<int>(asked))) return r.fail(ErrorCode::InvalidFormat);
+    const auto asked = synapsys::json::intIn(r.body.value("value"), std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
+    if (!asked) return r.fail(ErrorCode::InvalidFormat);
 
     int previous = 0;
-    if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) return r.fail(ErrorCode::InvalidFormat);
+    if (!ctx.services.settings.set(name, *asked, &previous)) return r.fail(ErrorCode::InvalidFormat);
 
-    if (previous != static_cast<int>(asked)) {
+    if (previous != *asked) {
         recordAudit(ctx, actorId, AuditAction::SettingsUpdate, AuditTarget::None, 0,
-                    { {"name", name}, {"from", previous}, {"to", static_cast<int>(asked)} });
+                    { {"name", name}, {"from", previous}, {"to", *asked} });
         ctx.messageController.broadcastLimits(ctx.services.settings.values());
     }
 
@@ -455,11 +455,9 @@ void RoleHandler::handleInvitePause(ClientRequest& r) {
         recordAudit(ctx, actorId, AuditAction::InviteResume, AuditTarget::None, 0, {});
     } else if (action == QLatin1String("pause")) {
         // A whole number of minutes: 0 lasts until someone resumes, else up to a day.
-        const QJsonValue minutesValue = r.body["minutes"];
-        const double minutes = minutesValue.toDouble(-1);
-        if (!minutesValue.isDouble() || minutes != static_cast<double>(static_cast<int>(minutes))
-            || minutes < 0 || minutes > kLockMaxMinutes)
-            return r.fail(ErrorCode::InvalidDuration);
+        const auto minutesIn = synapsys::json::intIn(r.body["minutes"], 0, kLockMaxMinutes);
+        if (!minutesIn) return r.fail(ErrorCode::InvalidDuration);
+        const int minutes = *minutesIn;
 
         const bool indefinite = minutes == 0;
         const qint64 until = indefinite ? 0 : QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(minutes) * 60 * 1000;
@@ -469,7 +467,7 @@ void RoleHandler::handleInvitePause(ClientRequest& r) {
         if (indefinite) ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
         else scheduleInvitePauseEnd(ctx, until);
         recordAudit(ctx, actorId, AuditAction::InvitePause, AuditTarget::None, 0,
-                    { {"minutes", static_cast<int>(minutes)}, {"until", QString::number(until)} });
+                    { {"minutes", minutes}, {"until", QString::number(until)} });
     } else {
         return r.fail(ErrorCode::InvalidFormat);
     }

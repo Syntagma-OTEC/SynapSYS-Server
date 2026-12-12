@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <optional>
+#include <set>
 
 #include <QByteArray>
 #include <QJsonObject>
@@ -134,6 +136,17 @@ namespace synapsys::services {
 
         /** @brief Every room LiveKit has, by name, asked with a token that may only list rooms. Blocks. @return nothing on no answer or an error. */
         std::optional<QStringList> rooms() const;
+
+        /** @brief Who is in each listed room @p wanted takes, at most @p maxRooms of them; nothing when LiveKit cannot list. Blocks. */
+        std::optional<std::map<QString, QStringList>> listed(bool (*wanted)(const QString&), int maxRooms) const;
+
+        /** @brief Removes from @p seen's rooms each identity starting with @p prefix that @p held lacks: nobody's session or ticket. */
+        void removeStrays(const std::map<QString, QStringList>& seen, const std::set<std::pair<QString, QString>>& held, QChar prefix) const;
+
+        /** @return Whether @p room is a channel call's (roomFor()). */
+        static bool isChannelRoom(const QString& room) {
+            return room.size() > 1 && room.front() == QLatin1Char('c') && std::all_of(room.begin() + 1, room.end(), [](QChar c) { return c.isDigit(); });
+        }
 
         /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections. */
         QUrl apiUrl() const { return apiUrl_; }

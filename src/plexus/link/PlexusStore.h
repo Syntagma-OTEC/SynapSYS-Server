@@ -120,8 +120,9 @@ namespace synapsys::services {
             bool deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QString& kind,
                                      const std::function<bool(const QByteArray&)>& match, int* deleted);
 
-            /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId (0: not counted). */
-            bool kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
+            /** @brief Body bytes of items of @p kind (empty: any) queued on @p linkId, of those @p ownerUserId's, and their count. */
+            bool kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes,
+                           qint64* ownerItems = nullptr);
 
             /** @brief Writes a linked server's icon (base64 of a PNG, empty for none) over its row; the caller then saves the row. */
             bool savePeerIcon(quint64 linkId, const QByteArray& iconBase64);

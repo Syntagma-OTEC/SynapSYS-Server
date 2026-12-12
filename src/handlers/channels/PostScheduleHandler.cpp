@@ -97,7 +97,7 @@ namespace {
         };
 
         const User author = ctx.userDatabase.getUsersByIds(QSet<uint64_t>{ post->authorId }).value(post->authorId);
-        if (author.userId() == 0) { failed(text(ErrorCode::Forbidden)); return; }
+        if (author.userId() == 0 || !author.isActive()) { failed(text(ErrorCode::Forbidden)); return; }
         if (const QString refused = postRefusal(ctx, post->authorId, channel); !refused.isEmpty()) { failed(refused); return; }
 
         // The roles it pings, as the author may ping now.

@@ -79,6 +79,17 @@ private slots:
         QVERIFY(t[1].exact);
     }
 
+    void oneByteTermsAreWholeWords() {
+        // Bytes, not characters: a Latin letter is a whole word, a CJK character (three bytes) still a start.
+        const auto t = search::terms(QStringLiteral("a 7 ж 東 ab"));
+        QCOMPARE(t.size(), 5);
+        QVERIFY(t[0].exact && t[1].exact);
+        QVERIFY(!t[2].exact && !t[3].exact && !t[4].exact);
+
+        auto index = built({ entry(1, kGeneral, kAlice, QStringLiteral("a apple")), entry(2, kGeneral, kBob, QStringLiteral("apple")) });
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("a"))), std::vector<uint64_t>{ 1 });
+    }
+
     void markupIsNotText() {
         const QString key(43, QLatin1Char('K'));
         const QString content = QStringLiteral("<reply:12345@99><img:%1:%2:png:10x10:100:holiday%20photo.png>"

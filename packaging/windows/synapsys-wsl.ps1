@@ -23,6 +23,8 @@ $WslCreator = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
 # The WSL package's own wsl.exe: Windows 10's built-in one is a stub that fails outside an interactive session.
 $Wsl = Join-Path $env:ProgramFiles 'WSL\wsl.exe'
 if (-not (Test-Path $Wsl)) { $Wsl = 'wsl.exe' }
+# The copy the elevated task runs, where only administrators can change it.
+$Installed = Join-Path $env:ProgramFiles 'SynapSYS Server\synapsys-wsl.ps1'
 
 # Each port the server's side may listen on: .env key, default, protocol, whether NAT mode can forward it.
 $Ports = @(
@@ -109,9 +111,10 @@ function Start-Server {
 }
 
 function Set-Autostart {
-    $script = $PSCommandPath
-    $arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`" run -Distro $Distro"
-    if ($EnvFile) { $arguments += " -EnvFile $EnvFile" }
+    New-Item -ItemType Directory -Force -Path (Split-Path $Installed) | Out-Null
+    if ($PSCommandPath -ne $Installed) { Copy-Item -LiteralPath $PSCommandPath -Destination $Installed -Force }
+    $arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Installed`" run -Distro `"$Distro`""
+    if ($EnvFile) { $arguments += " -EnvFile `"$EnvFile`"" }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $me
@@ -156,10 +159,11 @@ function Remove-All {
         'TCP', 'UDP' | ForEach-Object { Remove-NetFirewallHyperVRule -Name "$Rule-$_" -ErrorAction SilentlyContinue }
     }
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Split-Path $Installed) -Recurse -Force -ErrorAction SilentlyContinue
     foreach ($port in (Get-Settings).Ports | Where-Object Protocol -eq 'TCP' | ForEach-Object Port | Select-Object -Unique) {
         & netsh.exe interface portproxy delete v4tov4 listenport=$port listenaddress=0.0.0.0 2>$null | Out-Null
     }
-    Write-Output 'Firewall rules, task and forwarding removed; the distro and the server are untouched.'
+    Write-Output 'Firewall rules, task, its copy of this script and forwarding removed; the distro and the server are untouched.'
 }
 
 switch ($Action) {

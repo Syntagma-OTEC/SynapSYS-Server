@@ -1,4 +1,5 @@
 #include "src/store/sql/ConnectionPool.h"
+#include "src/store/DbTimeouts.h"
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/dotenv.h"
 
@@ -186,12 +187,27 @@ bool ConnectionPool::revive(QSqlDatabase &db) {
     return false;
 }
 
+void ConnectionPool::armTimeouts() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const QString seconds = QString::number(dbtimeouts::kRuntimeSeconds);
+    for (QSqlDatabase* conn : available_) {
+        conn->close();
+        conn->setConnectOptions(dbtimeouts::mysqlOptions(conn->connectOptions(), { QStringLiteral("MYSQL_OPT_READ_TIMEOUT=") + seconds,
+                                                                                  QStringLiteral("MYSQL_OPT_WRITE_TIMEOUT=") + seconds,
+                                                                                  QStringLiteral("MYSQL_OPT_CONNECT_TIMEOUT=") + seconds }));
+        if (!conn->open()) idle_[conn].suspect = true;
+    }
+}
+
 void ConnectionPool::release(QSqlDatabase *conn) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         available_.push_back(conn);
         idle_[conn].since = std::chrono::steady_clock::now();
-        if (!conn->isOpen()) idle_[conn].suspect = true;
+        if (!conn->isOpen()) {
+            idle_[conn].suspect = true;
+            qWarning() << "UserDatabase: a connection was lost or timed out; it is opened again before its next use.";
+        }
     }
 
     cv_.notify_one();

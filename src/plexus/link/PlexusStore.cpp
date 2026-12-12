@@ -388,19 +388,23 @@ bool Store::deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QStri
     });
 }
 
-bool Store::kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes) {
+bool Store::kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes,
+                      qint64* ownerItems) {
     *linkBytes = 0;
     *ownerBytes = 0;
     return reading("counting queued bytes", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT COALESCE(SUM(LENGTH(body)), 0), COALESCE(SUM(CASE WHEN owner_user_id = :owner THEN LENGTH(body) "
-                                 "ELSE 0 END), 0) FROM plexus_queue WHERE link_id = :id AND kind = :kind"));
+                                 "ELSE 0 END), 0), COALESCE(SUM(owner_user_id = :mine), 0) FROM plexus_queue WHERE link_id = :id")
+                  + (kind.isEmpty() ? QString() : QStringLiteral(" AND kind = :kind")));
         q.bindValue(QStringLiteral(":id"), u64(linkId));
         q.bindValue(QStringLiteral(":owner"), u64(ownerUserId));
-        q.bindValue(QStringLiteral(":kind"), kind);
+        q.bindValue(QStringLiteral(":mine"), u64(ownerUserId));
+        if (!kind.isEmpty()) q.bindValue(QStringLiteral(":kind"), kind);
         if (!exec(q, "counting queued bytes") || !q.next()) return false;
         *linkBytes = q.value(0).toLongLong();
         *ownerBytes = q.value(1).toLongLong();
+        if (ownerItems) *ownerItems = q.value(2).toLongLong();
         return true;
     });
 }

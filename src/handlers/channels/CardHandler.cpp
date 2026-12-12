@@ -42,6 +42,16 @@ namespace {
         r.ctx.messageController.broadcastCardUpdate(id, channelId);
     }
 
+    /** @return Whether the caller may answer a card in @p channel: sees it, agreed to the rules, writes there, the thread open. */
+    bool mayAnswer(ClientRequest& r, uint64_t channel) {
+        const quint64 perms = channelPermissions(r.ctx, r.userId, QString::number(channel));
+        if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound), false;
+        if (r.ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed), false;
+        if (!hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden), false;
+        if (const char* closed = threadWriteRefusal(r.ctx, channel, perms)) return r.fail(QString::fromLatin1(closed)), false;
+        return true;
+    }
+
 }
 
 void CardHandler::handleCreate(ClientRequest& r) {
@@ -109,10 +119,7 @@ void CardHandler::handleVote(ClientRequest& r) {
     if (!card || card->kind != cards::kPoll) return r.fail(ErrorCode::MessageNotFound);
 
     // Where the voter may write: whoever may not see the channel is told nothing more about it.
-    const quint64 perms = channelPermissions(ctx, r.userId, QString::number(card->channelId));
-    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
-    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
-    if (!hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
+    if (!mayAnswer(r, card->channelId)) return;
 
     bool fits = false;
     const cards::PollSpec spec = cards::PollSpec::fromJson(card->spec, &fits);
@@ -163,10 +170,7 @@ void CardHandler::handleSubmit(ClientRequest& r) {
 
     const auto card = ctx.messages.card(id);
     if (!card || card->kind != cards::kForm) return r.fail(ErrorCode::MessageNotFound);
-    const quint64 perms = channelPermissions(ctx, r.userId, QString::number(card->channelId));
-    if (!hasPermission(perms, ViewChannel)) return r.fail(ErrorCode::MessageNotFound);
-    if (ctx.channels.mustAgreeToRules(r.userId)) return r.fail(ErrorCode::RulesNotAgreed);
-    if (!hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
+    if (!mayAnswer(r, card->channelId)) return;
 
     bool ok = false;
     const cards::FormSpec spec = cards::FormSpec::fromJson(card->spec, &ok);

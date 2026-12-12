@@ -1,5 +1,6 @@
 # Nightly on every push to master (the rolling "nightly" pre-release), stable on every v* tag.
 # The build, the tests and the packages are packaging/release.sh's; lane.sh picks the lane, publish.sh publishes.
+# A stable release stays a draft until sign-release.sh has signed it.
 
 name: release
 
@@ -9,8 +10,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# Read only; the publish job alone may write releases.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -23,13 +25,38 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Lane
         run: sh packaging/lane.sh >> "$GITHUB_ENV"
 
       - name: Build and test
         run: sh packaging/release.sh "$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Lane
+        run: sh packaging/lane.sh >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Install minisign
         if: env.LANE == 'nightly'

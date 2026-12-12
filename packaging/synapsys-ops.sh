@@ -22,10 +22,11 @@ program_files=" SynapSYS-Server lib plugins licenses qt.conf BUNDLED.txt README.
 
 envfile=.env
 
-# The last value the settings file sets for $1, without surrounding double quotes.
+# The last value the settings file sets for $1, trimmed (a trailing \r too) and without surrounding double quotes.
 setting() {
     [ -r "$envfile" ] || return 0
-    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$envfile" | tail -n 1 | sed 's/^"\(.*\)"$/\1/'
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$envfile" | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/'
 }
 
 if [ -f compose.yaml ]; then
@@ -71,17 +72,20 @@ swapped=no
 migrated=no
 cleanup() {
     # A failure after the swap puts the old program back, and the databases too once the new one may have migrated
-    # them; the sealed backup stays either way.
-    if [ "$swapped" = yes ] && [ "$migrated" = yes ]; then rollback
-    elif [ "$swapped" = yes ]; then swap_back; fi
+    # them; the sealed backup stays either way. Run apart, so the plain work folder goes even if putting back fails.
+    set +e
+    if [ "$swapped" = yes ] && [ "$migrated" = yes ]; then (set -e; rollback)
+    elif [ "$swapped" = yes ]; then (set -e; swap_back); fi
     if [ -n "$work" ]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
 
-# One of these at a time in a folder, and a work folder beside the data it copies (plain dumps: removed on exit).
+# One of these at a time in a folder, and a work folder beside the data it copies (plain dumps: removed on exit, and
+# those of a killed run by the next one).
 begin() {
     exec 9>.synapsys-ops.lock
     flock -n 9 || die "another backup, restore or upgrade is running in this folder."
+    rm -rf .synapsys-work.*
     work=$(mktemp -d "$PWD/.synapsys-work.XXXXXX")
 }
 
@@ -166,8 +170,10 @@ databases_up() {
     if [ "$kind" = docker ]; then docker compose up -d --wait mariadb mongodb >/dev/null; fi
 }
 
+# The values that arm the server's Apoptosis Codes (ApoptosisSwitch.h).
 key_files_excluded() {
-    [ "$(setting SYNAPSYS_APOPTOSIS)" = on ]
+    case $(setting SYNAPSYS_APOPTOSIS) in on|1|true) return 0 ;; esac
+    return 1
 }
 
 # True for a path the backup leaves out: what is made again, sent away or never kept, and the key files when $keys=no.
@@ -188,26 +194,78 @@ left_out() {
     return 1
 }
 
-# The server's data files, NUL-separated: what a backup holds and a restore replaces.
+# The physical path of $1, also when its last parts do not exist yet.
+physical() {
+    if [ -d "$1" ]; then (cd "$1" && pwd -P); return; fi
+    echo "$(physical "$(dirname "$1")" | sed 's,/$,,')/$(basename "$1")"
+}
+
+# BACKUP_DIR as a path from this folder, however it is spelled; empty when it lies outside.
+backups_here() {
+    local dir top
+    dir=$(setting BACKUP_DIR)
+    dir=${dir:-backups}
+    top=$(pwd -P)
+    case $(basename "$dir") in
+        .|..) dir=$(physical "$dir") ;;
+        *) dir=$(physical "$(dirname "$dir")" | sed 's,/$,,')/$(basename "$dir") ;;
+    esac
+    [ "$dir" != "$top" ] || die "BACKUP_DIR must be a folder of its own, not the server's folder."
+    case $dir in "$top"/*) echo "${dir#"$top"/}" ;; esac
+}
+
+# True for a top-level name in a release archive install that is never data: the program and these scripts' files.
+not_data() {
+    case $program_files in *" $1 "*) return 0 ;; esac
+    case $1 in .synapsys-work.*|.synapsys-ops.lock|.env.before-restore) return 0 ;; esac
+    return 1
+}
+
+# The server's data files as they are in the folder now, NUL-separated: what a backup holds and a restore replaces.
+# Regular files only, never what lies in BACKUP_DIR (nor in $own_backups, the folder's own one during a restore).
+own_backups=
 data_files() {
-    local roots=() entry path backups
+    local roots=() entry path inside
+    inside=$(backups_here)
     if [ "$kind" = docker ]; then
         for entry in .env data; do
             if [ -e "$entry" ]; then roots+=("$entry"); fi
         done
     else
-        backups=$(setting BACKUP_DIR)
-        backups=${backups:-backups}
         for entry in *; do
-            case $program_files in *" $entry "*) continue ;; esac
-            case $entry in "$backups"|.synapsys-work.*|.synapsys-ops.lock|.env.before-restore) continue ;; esac
-            roots+=("$entry")
+            not_data "$entry" || roots+=("$entry")
         done
     fi
     [ ${#roots[@]} -gt 0 ] || return 0
-    find "${roots[@]}" ! -type d -print0 | while IFS= read -r -d '' path; do
+    find "${roots[@]}" -type f -print0 | while IFS= read -r -d '' path; do
+        case $path in "$inside"/*|"$own_backups"/*) continue ;; esac
         left_out "$path" || printf '%s\0' "$path"
     done
+}
+
+# Dies unless files.tar holds only what a backup of this kind can hold; anything else marks a forged backup.
+check_members() {
+    local tar=$work/x/files.tar inside member
+    inside=$(backups_here)
+    tar -tvPf "$tar" > "$work/long"
+    tar -tPf "$tar" > "$work/names"
+    [ "$(wc -l < "$work/long")" = "$(wc -l < "$work/names")" ] && ! grep -q -v '^[-d]' "$work/long" \
+        || die "the backup holds links or special files, which no real backup holds: refused."
+    while IFS= read -r member; do
+        member_fits "$member" "$inside" || die "the backup holds $member, which no real backup holds: refused."
+    done < "$work/names"
+}
+
+# True for a member path a backup can hold: relative, no . or .., not in BACKUP_DIR (from this folder: $2), not the
+# program's (Docker: .env and data/ only).
+member_fits() {
+    case $1 in /*|.|..|./*|../*|*/.|*/..|*/./*|*/../*) return 1 ;; esac
+    case ${1%/} in "$2"|"$2"/*) return 1 ;; esac
+    if [ "$kind" = docker ]; then
+        case $1 in .env|data|data/*) return 0 ;; esac
+        return 1
+    fi
+    ! not_data "${1%%/*}"
 }
 
 # The plain backup in $work/x: what it is, both databases and the data files.
@@ -242,6 +300,7 @@ seal_archive() {
     name=$dir/synapsys-$(date -u +%Y%m%d-%H%M%S).backup
     tar -C "$work/x" -czf - . | server_bin --seal-backup "$key" > "$name.part"
     mv "$name.part" "$name"
+    rm -f "$dir"/synapsys-*.backup.part
     ls -1 "$dir" | { grep -E '^synapsys-[0-9]{8}-[0-9]{6}\.backup$' || true; } | sort -r | tail -n +$((keep + 1)) | while read -r old; do
         rm -f "$dir/$old"
     done
@@ -274,7 +333,7 @@ empty_databases() {
 
 # Puts the archive in place: data files (the folder's own key files kept when the archive has none), then the databases.
 load_archive() {
-    local x=$work/x from_messages rename=()
+    local x=$work/x from_messages rename=() sandbox=()
     keys=$(manifest keys)
     if [ "$keys" = no ] && [ -n "${keys_dir:-}" ]; then
         cp -p "$keys_dir/$keyfile" "$keys_dir/$identity" "$work/" || die "--keys: $keys_dir must hold $keyfile and $identity."
@@ -292,7 +351,9 @@ load_archive() {
     rm -f "${kp}integrity.anchor" "${kp}integrity.journal" "${kp}integrity.journal.settling"
 
     databases_up
-    db_tool mariadb "$users_db" < "$x/users.sql"
+    # Statements only: no client commands such as \! (a shell), and the sandbox too where the client has it.
+    case $(db_tool mariadb --help 2>/dev/null || true) in *--sandbox*) sandbox=(--sandbox) ;; esac
+    db_tool mariadb --binary-mode "${sandbox[@]}" "$users_db" < "$x/users.sql"
     from_messages=$(manifest messages)
     if [ "$from_messages" != "$messages_db" ]; then
         rename=(--nsFrom "$from_messages.*" --nsTo "$messages_db.*")
@@ -412,7 +473,10 @@ restore_main() {
     [ "$(manifest format)" = 1 ] || die "this backup is of a format this script does not know."
     [ "$(manifest kind)" = "$kind" ] || die "this backup was made from a $(manifest kind) install; restore it into one."
 
-    # The backup's settings are the server's from now on.
+    # Checked against this folder's settings before anything is taken from it. The backup's settings are the server's
+    # from now on; the folder's own backups stay whatever the backup's name.
+    own_backups=$(backups_here)
+    check_members
     tar -C "$work" -xf "$work/x/files.tar" .env
     envfile=$work/.env
     read_settings

@@ -1,0 +1,2 @@
+# LF everywhere, as built and tested: a Windows checkout with CRLF breaks the patches the build applies.
+* text=auto eol=lf

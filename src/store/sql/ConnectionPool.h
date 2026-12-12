@@ -78,6 +78,9 @@ namespace synapsys::services {
         /** @brief Borrows a connection, waiting while none is free. @throws PoolTimeout after kAcquireTimeoutSeconds. */
         ConnectionGuard acquire();
 
+        /** @brief Read and write timeouts on every idle connection, unless the operator's options set them; after the start's long work. */
+        void armTimeouts();
+
     private:
         /** @brief Gives a connection back and wakes one waiter. */
         void release(QSqlDatabase* conn);

@@ -1,4 +1,5 @@
 #include "src/security/StorageEraser.h"
+#include "src/store/DbTimeouts.h"
 #include "src/security/integrity/DocSeal.h"
 #include "src/security/integrity/IntegrityAnchor.h"
 #include "src/security/integrity/RowSeal.h"
@@ -29,19 +30,10 @@ using bsoncxx::builder::basic::make_document;
 namespace synapsys::services::storageeraser {
 
 namespace {
-    /** @brief The user's own connect options, plus a short connect timeout: a database that is down must not hang the check or the drop. */
-    QString withEraserConnectTimeout(QString opts) {
-        if (!opts.isEmpty()) opts += QLatin1Char(';');
-        opts += QStringLiteral("MYSQL_OPT_CONNECT_TIMEOUT=5;MYSQL_OPT_READ_TIMEOUT=10;MYSQL_OPT_WRITE_TIMEOUT=10");
-        return opts;
-    }
-
-    /** @brief A Mongo URI with the operator's own query parameters, plus short timeouts for the eraser's own connection. */
-    std::string withEraserMongoTimeouts(const std::string& uriStr) {
-        std::string uri = uriStr;
-        uri += (uri.find('?') == std::string::npos) ? '?' : '&';
-        uri += "connectTimeoutMS=5000&serverSelectionTimeoutMS=5000&socketTimeoutMS=30000";
-        return uri;
+    /** @brief The operator's connect options plus short timeouts: a database that is down must not hang the check or the drop. */
+    QString withEraserConnectTimeout(const QString& opts) {
+        return dbtimeouts::mysqlOptions(opts, { QStringLiteral("MYSQL_OPT_CONNECT_TIMEOUT=5"), QStringLiteral("MYSQL_OPT_READ_TIMEOUT=10"),
+                                                QStringLiteral("MYSQL_OPT_WRITE_TIMEOUT=10") });
     }
 
     std::mutex g_capabilityMutex;
@@ -171,7 +163,7 @@ Result eraseAll() {
         } else {
             try {
                 mongoInstance();
-                mongocxx::uri uri{withEraserMongoTimeouts(uriStr)};
+                mongocxx::uri uri{dbtimeouts::mongoUri(uriStr, { "connectTimeoutMS=5000", "serverSelectionTimeoutMS=5000", "socketTimeoutMS=30000" })};
                 mongocxx::client client{uri};
                 client[dbName].drop();
                 result.mongoDropped = true;
@@ -197,8 +189,7 @@ Result eraseAll() {
                 if (!conn.open()) {
                     result.mysqlError = conn.lastError().text().toStdString();
                 } else {
-                    // A few seconds, not MariaDB's day-long default: a DROP TABLE stuck on another connection's
-                    // metadata lock (the stuck-worker case the deadline exists for) fails before the deadline.
+                    // A few seconds, not MariaDB's day-long default: a DROP stuck on a metadata lock fails before the deadline.
                     QSqlQuery timeouts(conn);
                     timeouts.exec(QStringLiteral("SET SESSION lock_wait_timeout = 5, innodb_lock_wait_timeout = 5"));
 

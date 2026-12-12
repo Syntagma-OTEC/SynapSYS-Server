@@ -14,6 +14,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <set>
 
 namespace synapsys::controller {
 
@@ -32,6 +33,7 @@ namespace synapsys::controller {
 
         /** @brief How often it checks everyone regardless, in milliseconds. */
         static constexpr qint64 kFullSweepMs = 30000;
+        static constexpr int kMaxSweptRooms = 256;   ///< Channel rooms asked about per full sweep; the rest wait for the next.
 
         /** @brief Announcements of one call's roster closer than this fold into one, in milliseconds. */
         static constexpr qint64 kAnnounceFoldMs = 250;
@@ -203,6 +205,12 @@ namespace synapsys::controller {
 
         /** @brief One sweep; see the class. */
         void sweep();
+
+        /** @brief Takes out of LiveKit's channel rooms whoever no call or live ticket holds: a ghost keeps a slot and sees who speaks. */
+        void sweepStrays(qint64 nowMs);
+
+        /** @return (room, identity) of every member of a call and every holder of a live ticket. */
+        std::set<std::pair<QString, QString>> heldIdentities(qint64 nowMs) const;
 
         model::ServerContext& ctx_;
         std::mutex moderationWrites_;    ///< One moderation write at a time, so memory follows the database's order.

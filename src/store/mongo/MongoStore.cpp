@@ -1,4 +1,5 @@
 #include "src/store/mongo/MongoStore.h"
+#include "src/store/DbTimeouts.h"
 
 #include "src/security/integrity/DocSeal.h"
 #include "src/utils/ThreadCounts.h"
@@ -19,7 +20,8 @@ using bsoncxx::builder::basic::make_document;
 
 std::unique_ptr<mongocxx::pool> makePool(int size, int waitMs) {
     if (size <= 0) size = threads::mongoConnections();
-    auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
+    auto uri = dbtimeouts::mongoUri(dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017"),
+                                    { "socketTimeoutMS=" + std::to_string(dbtimeouts::kRuntimeSeconds * 1000) });
     uri += (uri.find('?') == std::string::npos) ? '?' : '&';
     uri += "maxPoolSize=" + std::to_string(size) + "&waitQueueTimeoutMS=" + std::to_string(waitMs);
     return std::make_unique<mongocxx::pool>(mongocxx::uri{ uri });

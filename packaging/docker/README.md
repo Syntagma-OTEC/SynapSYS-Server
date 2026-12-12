@@ -12,10 +12,14 @@ in it, about 60 MB.
 
 ## Getting the image
 
-**From a release**: download `synapsys-server-VERSION-docker-x86_64.tar.gz`
-and check it against `SHA256SUMS`, then
+**From a release**: download `synapsys-server-VERSION-docker-x86_64.tar.gz`,
+`SHA256SUMS` and `SHA256SUMS.minisig`. Check the signature with the project's
+key, `packaging/minisign.pub` in the source (key id `6487FA8A575BC746`, also
+published outside the repository: compare the two), and the archive against
+`SHA256SUMS`, then
 
 ```bash
+minisign -Vm SHA256SUMS -p minisign.pub
 sha256sum --ignore-missing -c SHA256SUMS
 tar xzf synapsys-server-*-docker-x86_64.tar.gz
 cd synapsys-server-*-docker-x86_64
@@ -54,6 +58,8 @@ The prompt was shown before you attached, so the screen may stay empty: type
 the passphrase and press Enter anyway (twice at the first start). `docker logs
 synapsys` shows what the server said so far. `Ctrl-P Ctrl-Q` leaves the
 console with the server running; `docker attach synapsys` comes back to it.
+`docker compose stop` stops the server as `/shutdown 0` at its console does:
+members are told, and connections close in order, within 30 seconds.
 Three wrong passphrases stop the server, and Docker starts it again at once,
 asking anew.
 
@@ -116,7 +122,9 @@ In the folder the server was set up in, from a release or from the source:
 git pull && ../synapsys-upgrade --build
 ```
 
-It stops the server, backs up, loads the new image (and puts the release's
+It does not check the release's signature yet: verify the archive as under
+[Getting the image](#getting-the-image) first. It stops the server, backs up,
+loads the new image (and puts the release's
 `compose.yaml`, README and scripts in place), then starts the new server in
 your terminal: type the passphrase as at any start. Once it takes connections
 it is stopped again; then `docker compose up -d` and `docker attach synapsys`.

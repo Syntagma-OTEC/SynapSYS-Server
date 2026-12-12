@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <QThreadPool>
+#include <csignal>
 #include <QJsonObject>
 #include <QDateTime>
 #include <QDir>
@@ -38,6 +39,22 @@ namespace {
     bool isUtf8Continuation(char c) {
         return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
     }
+
+    /** @brief Raised by SIGTERM or SIGINT, taken by the input loop (or, headless, the main thread) as /shutdown 0. */
+    std::atomic<bool> g_stopSignaled{false};
+
+    extern "C" void onStopSignal(int) {
+        g_stopSignaled.store(true, std::memory_order_relaxed);
+    }
+}
+
+void ConsoleController::stopOnSignals() {
+    struct sigaction action{};
+    action.sa_handler = onStopSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    ::sigaction(SIGTERM, &action, nullptr);
+    ::sigaction(SIGINT, &action, nullptr);
 }
 
 void ConsoleController::utf8PopBack(std::string& s) {
@@ -106,8 +123,15 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
     };
 
     if (headless_) {
-        // No windows, no input thread: torndown_ keeps log() and the destructor off ncurses.
+        // No windows, no input thread: torndown_ keeps log() and the destructor off ncurses; a signal is polled here.
         torndown_ = true;
+        auto* stopWatch = new QTimer(QCoreApplication::instance());
+        QObject::connect(stopWatch, &QTimer::timeout, stopWatch, [this, stopWatch] {
+            if (!g_stopSignaled.exchange(false)) return;
+            stopWatch->stop();
+            poweroff();
+        });
+        stopWatch->start(200);
         return;
     }
 
@@ -321,10 +345,11 @@ void ConsoleController::inputLoop() {
     while (running_.load()) {
         drawLogIfDirty();
 
-        // A /shutdown countdown ran out: carried out here, where the windows are, as /shutdown 0 is.
-        if (shutdownDue_.exchange(false)) {
+        // A /shutdown countdown ran out, or a stop signal came: carried out here, where the windows are, as /shutdown 0 is.
+        const bool signaled = g_stopSignaled.exchange(false);
+        if (shutdownDue_.exchange(false) || signaled) {
             QString reason;
-            {
+            if (!signaled) {
                 std::lock_guard<std::mutex> lock(shutdownMutex_);
                 reason = shutdownReason_;
             }
@@ -391,6 +416,7 @@ void ConsoleController::handleTestLine(ClientRequest& r) {
 
     // Headless only: a console with a screen keeps its own thread for what it draws.
     if (!r.wellFormed || !g_console || !g_console->headless_) return r.fail(ErrorCode::InvalidJson);
+    if (!g_console->ctx_.roles.isOwner(r.client.user.userId())) return r.fail(ErrorCode::Forbidden);
     g_console->runLine(r.body.value(QStringLiteral("line")).toString());
     r.ok({{"status", "success"}});
 }
@@ -433,8 +459,7 @@ void ConsoleController::processKey(int ch) {
         historyPos_ = history_.size();
         historyDraft_.clear();
 
-        // The whole line on the screen, only the command's name in the file:
-        // an argument can be an address, an invite code or a name.
+        // The whole line on the screen, only the command's name in the file: an argument can be an address, a code or a name.
         logSensitive("[CMD] " + raw);
         synapsys::utils::FileLogger::instance().write("[CMD] " + raw.substr(0, raw.find(' ')));
 
@@ -755,10 +780,9 @@ void ConsoleController::poweroff(const QString& reason) {
 
     log("[INFO] Server stopped.");
 
-    // On the input thread, so joining it would deadlock: clearing running_ lets inputLoop()
-    // end, and the destructor joins it later from the main thread.
+    // On the input thread (joining it would deadlock): clearing running_ ends inputLoop(), the destructor joins it later.
     running_ = false;
-    teardownCurses();
+    if (!headless_) teardownCurses();
 
     g_console = nullptr;
     qInstallMessageHandler(nullptr); // restore default

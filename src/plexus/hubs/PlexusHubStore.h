@@ -359,6 +359,8 @@ namespace synapsys::services {
             bool putReaction(const Post& post, const Reaction& reaction);
             /** @return How many distinct emoji a post carries (reactions on); -1 on failure. */
             int distinctEmoji(const Post& post);
+            /** @return 1 if @p emoji is on @p post already, else 0; -1 on failure. Unverified: it only spares a duplicate the cap. */
+            int emojiOn(const Post& post, const QString& emoji);
             /** @return How many reaction documents (on or taken back) one member keeps on a post; -1 on failure. */
             int reactionDocsOf(const Post& post, const QString& fp, uint64_t userId);
             /** @brief Drops reactions taken back with an act time before @p before (ms): a react older than that is refused anyway. */

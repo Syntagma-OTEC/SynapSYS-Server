@@ -34,6 +34,11 @@ minisign -Vm SHA256SUMS -p minisign.pub
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
+The stable key's id is `6487FA8A575BC746`, as `minisign.pub` names it. The id
+is also published outside this repository: compare the two, so that a key
+swapped in the repository does not go unnoticed. `synapsys-upgrade` does not
+check the signature yet, so verify a release before you upgrade to it.
+
 ## The source is the specification
 
 SynapSYS is AGPL-3.0. Everything claimed below is checkable against the code at
@@ -384,20 +389,23 @@ discussions of 50 replies each, and 2 MiB of comment text.
 **Announcements can wait, and ask for a "Got it".** A scheduled announcement
 waits on the server, sealed, until its time: at most 20 per channel and 5 per
 author, up to a year ahead. When the time comes, the server checks again that
-its author may still post there. Its author sees and edits it; those with
-Manage Announcements see it and may cancel it, which is in the audit log. A
-post that asks readers to confirm keeps who pressed "Got it": everyone sees how
-many have; its author, while they may still post announcements there, and
-those with Manage Announcements see who has not, and may remind them, once
-every 12 hours for each post and at most 20 times in 12 hours in all.
+its author may still post there; a banned author's announcements are not
+published. Its author sees and edits it; those with Manage Announcements see
+it and may cancel it, which is in the audit log. A post that asks readers to
+confirm keeps who pressed "Got it": everyone sees how many have; its author,
+while they may still post announcements there, and those with Manage
+Announcements see who has not, and may remind them, once every 12 hours for
+each post and at most 20 times in 12 hours in all.
 
 **Threads can be locked, archived and kept private.** Manage threads (given
 by an upgrade to every role that had Manage Messages) locks, archives,
 renames and deletes threads; a thread's starter may lock or archive their
 own, and only a manager undoes what a manager did. Nobody but managers
-writes in a locked thread, and nobody in an archived one: messages, polls and
-forms alike. A thread may become a forum post: the server seals a copy of its
-messages under the forum's key, and its files stay where they were.
+writes in a locked thread, and nobody in an archived one: messages, edits,
+poll votes and form answers alike. A locked forum post takes no edit to its
+body but from those with Manage forum posts. A thread may become a forum
+post: the server seals a copy of its messages under the forum's key, and its
+files stay where they were.
 A private thread is seen only by its starter, the roles and members they let
 in, and holders of Manage private threads (given by an upgrade to every role
 that had Manage Channels); Manage Messages and Manage threads alone do not open
@@ -405,9 +413,11 @@ it, Administrator does. Everyone else learns only that a message started a
 private thread: never its name, messages, people or activity, which search,
 the inbox, thread lists, the member list and every push leave out. A mention
 of someone not let in notifies nobody, and only its writer is told. A member
-keeps at most 20 active private threads in a channel. The audit log records
-what moderators do to a private thread without its name. Like a private
-channel, a private thread is private from members, not from the operator.
+keeps at most 20 active private threads in a channel, and at most 500
+threads of their own there in all, archived ones included. The audit log
+records what moderators do to a private thread without its name. Like a
+private channel, a private thread is private from members, not from the
+operator.
 
 **A channel can be private from its first moment.** Made from a category's
 "+" in the channel list, a private channel and who may see it go in one
@@ -461,8 +471,9 @@ someone who could lift that lock themselves.
 
 Sound, screens and cameras go through LiveKit, a media server the
 operator runs beside this server. This server never carries them: it decides
-who may join and send, in a ticket valid for 60 seconds and one join, and hands
-out the call's key.
+who may join and send, in a ticket valid for 60 seconds, and hands out the
+call's key. The server takes each ticket for one join; LiveKit itself takes
+the token in it until it expires.
 
 **The operator can listen to channel calls**, as they can read channel text.
 The server makes a key for each call and gives it to members over the
@@ -1147,7 +1158,7 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 | What | How long | What for |
 |---|---|---|
 | A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
-| Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
+| Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits, or 2 MB of them, from any one person |
 | A direct message, request or receipt queued for a linked server (Plexus): ciphertext, the user ids, the sender's username, ephemeral public keys and device ids (a lookup: the typed name), never a private key or plaintext; a file's sealed chunks; a profile (username, display name, avatar) | Until that server acknowledges it, or it expires (`PLEXUS_QUEUE_TTL_HOURS`, a week; a key question a minute); a deleted, erased or banned account's at once | Carrying it there; what became of it is told to the sender |
 | A hub act or membership change queued for a hub's host (Plexus Hubs): a post's or edit's words, an emoji, the member's card and picture at a join, the author's signature; like every queued item, encrypted at rest under the content key (bound to its link and number) | Until the host acknowledges it, or it expires (a week; a deletion's leave is queued again until it goes); unsent by its author, left with its hub, or a deleted, erased or banned account's, at once | Carrying it to the host; what became of it is told to the author |
 | A file you uploaded for a person on a linked server | An hour until its message is sent; then until your other devices have it and a send that carried it is delivered, at most 30 days | Pushing it with the message; your other devices; a Retry |
@@ -1349,7 +1360,12 @@ else, not even to an account with the same name and password on another
 server, and anyone who has it still has to pay an Argon2 for every guess at
 the password behind it. Accounts made before this kept an Argon2 hash of an
 older credential; the first login after the update sends both, and the server
-replaces the old hash with the keyed one.
+replaces the old hash with the keyed one. The server checks the older
+credential, at the cost of an Argon2, only for an account that still holds
+such a hash; for any other name, unknown ones included, it costs nothing. So
+on a server upgraded from a version before 1.0, a slower answer tells that a
+name has not signed in since before protocol 53. A server that started on 1.0
+holds no such names.
 
 **Logging in from your own device.** After a password login the server hands
 your device a cookie that says it has logged in to this account before. It is
@@ -1547,7 +1563,8 @@ server's rules that the owner can erase the server.
   unless the operator takes them in, so a backup does not bring back what
   Second Apoptosis destroyed. During an upgrade an unsealed copy waits in a
   private folder beside the server's files, for a rollback, and is deleted
-  when the upgrade ends.
+  when the upgrade ends, even if the rollback fails. One left by a killed run
+  is deleted by the next backup, restore or upgrade.
 - **Swap:** the passphrase and the data key are kept in memory that is never
   swapped out, but the keys made from it and what the server reads from the
   databases are not. Encrypt or turn off swap.
@@ -1638,17 +1655,20 @@ malformed frame, and so learns nothing about which servers are linked. While
 a link waits for a key decision it dials nothing, but still takes an inbound
 connection that proves the pinned key: the operator then sees the link up with
 the other key still shown, and either keeps the pinned key or takes the new
-one. A service record or name that leads to a loopback, private, shared
+one. A service record that leads to a loopback, private, shared
 (carrier-grade NAT) or otherwise internal address, an IPv4 address inside NAT64
-or 6to4 included, is not dialed unless the operator sets `PLEXUS_ALLOW_PRIVATE=1`,
-so a stranger's DNS cannot make the server dial into its own network. Blocking a server (`/plexus block-server`) cuts and refuses
+or 6to4 included, is not followed unless the operator sets `PLEXUS_ALLOW_PRIVATE=1`,
+so a stranger's DNS cannot make the server dial into its own network. An
+address the operator typed is dialed, and so is a typed name without a service
+record, wherever it resolves: the operator chose them. Blocking a server (`/plexus block-server`) cuts and refuses
 it, linked or not, until it is unblocked.
 
 **What a link carries, and for how long.** Each link has a queue on the
 sending server: items in order, each sent until the other server acknowledges
 it, so a server that is down gets them in order, once each, when it is back.
 The queue is bounded per link (`PLEXUS_QUEUE_MAX_ITEMS`, `PLEXUS_QUEUE_MAX_MB`;
-a full queue refuses new items) and items expire after
+a full queue refuses new items, and one account may hold at most 1,000 items
+in it) and items expire after
 `PLEXUS_QUEUE_TTL_HOURS` (a week by default). The links, the queues and the
 list of blocked servers are sealed rows like the rest of the database (17a; a
 blocked-server row that fails its seal still blocks, and a queued row that
@@ -1678,6 +1698,7 @@ automatically. Addresses are not written to the audit log.
 short timers. It is for the test suite alone and must never be set on a real
 server; the server warns at start when it is. Under it, an Administrator can
 also shorten the life of queued direct messages, so a test can see one expire.
+The test console line it adds runs for the owner alone.
 
 ### Direct messages with people on linked servers
 
@@ -2279,7 +2300,8 @@ server does not start; to put such a database back on purpose, remove that
 file, and everything in it is sealed again as it stands at the next start. A
 backup restored with its seals but not its anchor makes the server read-only
 where it differs; `/integrity` shows where, and `/integrity accept all`, or
-removing `integrity.anchor`, takes what the databases hold as what they
+removing `integrity.anchor` while the server is stopped (a running server
+writes it again when it stops), takes what the databases hold as what they
 should.
 
 **DM identities are pinned, but first contact is unverified.** The client
@@ -2333,7 +2355,8 @@ anonymous on a server.
 different words and 20 mentions of a message, takes at most 5,000 words it has
 never seen from one author a day, and stops adding new words once it knows two
 million; a search with no words looks through the newest 400,000 messages. Past those, older or longer content is not found by search, though
-it is still there.
+it is still there. A search word of one ASCII letter or digit matches only
+that whole word, not every word that starts with it.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it
 to whom. The server knows every account, who has a direct conversation with
@@ -2365,6 +2388,42 @@ signatures go; within that, these remain:
   old one; until then, posts waiting for the old host stay Not sent.
 - The Hub roles pop-up lists at most 1000 bans; more are kept and enforced, and lifted from the console.
 - A hub call's client remembers its last 4096 call keys against replay.
+
+**Smaller limits, as of 1.0.** Known, and left as they are for this release:
+
+- Anyone who knows a username can keep new-device sign-ins for it locked, 5 minutes at a time. Known devices, resume
+  tokens and recovery are unaffected.
+- On a server upgraded from a database before 1.0, a slow sign-in answer can tell that a name has not signed in since
+  before protocol 53. Servers that started on 1.0 have no such names.
+- Test hooks (`PLEXUS_TEST_HOOKS`) are never for a real server.
+- A 1.0 server drops a connection after 8 unknown requests. A 1.x client raises `proto` and gates new frames on the
+  server's value (docs/PROTOCOL.md).
+- The server listens on IPv4 only.
+- A database that stops answering fails a request after 120 seconds of silence (MariaDB reads, writes and reconnects,
+  MongoDB operations), or a few times that where the driver retries a read. A value the operator set for the same option in
+  `USR_DB_CONNECT_OPTIONS` or `MSG_DB_HOST` wins.
+- Removing the seal flag file reseals the database as it stands at the next start.
+- When one of a person's devices has a full mailbox, it misses messages that their other devices get.
+- A hub event dropped by the link budget reaches remote members only when the host next shows as up again, or when
+  they load the hub anew.
+- Typed Plexus addresses, and typed names that resolve to private addresses, are dialed. Only service records that
+  lead to private addresses are refused.
+- After a crash between the two steps of a delete, a file's chunks can stay on disk without their record. Nothing
+  serves them, and they stay sealed as the file was.
+- A restore after a rollback to an older program can keep collections the backup lacks.
+- A backup of a running server is not a consistent snapshot. The backup `synapsys-upgrade` makes is.
+- A backup is trusted input. Anyone with `BACKUP_PUBLIC_KEY` can make a file that restore accepts, and a backup made
+  after a break-in can carry what the intruder left. Restore refuses unexpected files and runs the database client in
+  binary mode. Signed backups are planned for 1.1.
+- A call ticket is single use in the server's registry. The token itself is valid at LiveKit until it expires.
+- Video size and bitrate limits are kept by clients, not enforced by the server.
+- A search word of one ASCII letter or digit matches whole words only, and the total for a very common word is
+  counted in full. Many searches for one- or two-letter words slow chat delivery: ten a second on a server with 200
+  members online add about 40% to its slowest deliveries, a few milliseconds.
+- Container images are pulled by tag, and bundled libraries are frozen at build time.
+- Verify a download with `SHA256SUMS` and minisign. The key id is published outside the repository.
+  `synapsys-upgrade` does not check the signature yet.
+- The server container can read the database root passwords. The LiveKit and Caddy containers are not hardened.
 
 ---
 

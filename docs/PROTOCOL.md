@@ -251,7 +251,7 @@ Everyone gets the list at login and again on every change; the pictures are fetc
 
 A thread is a conversation branching off a text channel: seen and written in by whoever may do so in the channel, its messages sent and read with the channel frames under the thread's id. The channel tree carries, per channel, the threads its list shows ("threads").
 
-- `Magic::ThreadCreate` `0x000E0001` client -> server, Send Messages: {channelId, name, messageId?, private?, roles?, members?} PRIVATE_THREAD_LIMIT: 20 active private threads per member per channel
+- `Magic::ThreadCreate` `0x000E0001` client -> server, Send Messages: {channelId, name, messageId?, private?, roles?, members?} PRIVATE_THREAD_LIMIT: 20 active private threads per member per channel; THREAD_LIMIT: 500 threads per member per channel, archived ones included, or 10,000 in the channel
 - `Magic::ThreadCreateResponse` `0x100E0001` server -> client, {status, thread} or {error}
 - `Magic::ThreadList` `0x000E0002` client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
 - `Magic::ThreadListResponse` `0x100E0002` server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
@@ -1183,6 +1183,7 @@ fcf4e679abb16afc03d0ac570f003cf8).
 | Hub bans page | 400 | |
 | Former hosts in a hub's chain | 16 | |
 | Private threads | 20 active per member and channel | |
+| Threads | 500 per member and channel, archived included; 10,000 a channel | one member cannot take a channel's whole ceiling |
 | Forum tags | 5 a post | |
 | Calendar range | 62 days per request | |
 | Media albums | 100 a channel, 200 items each | |
@@ -1198,9 +1199,12 @@ Every 1.x client talks to every 1.x server, and every 1.x server to every other 
 
 - A new feature adds a new magic or an optional field. A field never changes its meaning, and a frame never loses one.
 - A side ignores magics and fields it does not know. A server answers nothing to an unknown request and drops a
-  connection only after eight of them. Reflex definitions are the exception: the server refuses a field it does not
-  know with `UNKNOWN_FIELD`, because it could not run the reflex.
+  connection only after eight of them. A 1.0 server never forgets them, so they add up over the connection's life.
+  Reflex definitions are the exception: the server refuses a field it does not know with `UNKNOWN_FIELD`, because it
+  could not run the reflex.
 - A newer side checks the other side's version, which the handshake signature covers, before it uses a newer frame.
+  A 1.x release that adds a request raises `kProtocolVersion`, and its client sends that request only to a server
+  whose `proto` is at least that version.
 - `kProtocolMin` goes up only with a breaking change, and a breaking change waits for 2.0.
 - Links agree on `linkVersions` and on features in their hello. Calls and hubs across servers arrive as new features,
   never as a changed meaning.

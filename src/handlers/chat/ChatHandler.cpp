@@ -545,8 +545,7 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
     const QString actualChannel = ctx.messages.getChannelIdForMessage(messageId);
     if (actualChannel.isEmpty()) return r.fail(ErrorCode::MessageNotFound);
 
-    // Only the author (the database checks), where they may still see and write; a post or item only while they
-    // may still make one there: rewriting an announcement is announcing.
+    // Only the author (the database checks) who may still write here; a post or item only while they may still make one.
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) return r.fail(ErrorCode::Forbidden);
 
@@ -554,6 +553,13 @@ void ChatHandler::handleMessageEdit(ClientRequest& r) {
     if (kind == QLatin1String("post") || kind == QLatin1String("forum") || kind == QLatin1String("media")) {
         const quint64 creates = createPermission(ctx.channels.channelType(actualChannel.toULongLong()));
         if (creates != 0 && (perms & creates) != creates) return r.fail(ErrorCode::Forbidden);
+    }
+
+    // A closed thread takes no edits, nor a locked forum post, whose body is in the forum channel itself.
+    if (const char* closed = threadWriteRefusal(ctx, actualChannel.toULongLong(), perms)) return r.fail(closed);
+    if (kind == QLatin1String("forum") && !hasPermission(perms, ManageForumPosts)) {
+        const auto post = ctx.messages.forumPost(messageId.toULongLong());
+        if (post && post->state.locked) return r.fail(QStringLiteral("POST_LOCKED"));
     }
 
     // A media item's pictures: at most two added (the editor's unsent uploads) and two dropped (theirs and this item's).
@@ -902,8 +908,7 @@ void ChatHandler::handleSearch(ClientRequest& r) {
     const uint64_t userId = r.userId;
     if (!r.budget(ctx.services.limiters[app::Limit::Search])) return;
 
-    // Only where they may read now; an unreadable channel and a missing one both hold nothing. Threads are read
-    // through their channel, so never listed.
+    // Only where they may read now (unreadable and missing hold nothing alike); threads are read through their channel.
     if (!wanted.empty()) {
         for (uint64_t channel : wanted)
             if (ctx.channels.canView(userId, channel)) query.channels.insert(channel);
@@ -1064,8 +1069,7 @@ void ChatHandler::handleMessageBulkDelete(ClientRequest& r) {
         return *it;
     };
 
-    // Only channels that lost something are told, never the request's channel: nobody makes one channel reload
-    // over a deletion elsewhere.
+    // Only channels that lost something are told: nobody makes one channel reload over a deletion elsewhere.
     QSet<QString> touched;
     QHash<QString, int> othersDeleted;
 

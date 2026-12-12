@@ -525,8 +525,7 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
         link->row.fingerprint = *fingerprint;
         link->row.pendingFingerprint.clear();
 
-        // A new key is another server: what the old one carried goes, its media addresses too; the allowlist follows
-        // at the next tick.
+        // A new key is another server: what the old one carried goes, media addresses too; the allowlist follows next tick.
         if (!keep) {
             link->row.peerKey.clear();
             link->row.peerMaxFileMb = 0;
@@ -759,6 +758,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerp
 
     // One enqueue at a time per link: numbers are given in the order rows are committed.
     std::lock_guard<std::mutex> row(link->rowMutex);
+    if (ownerShareFull(*link, ownerUserId, 1)) { result.status = Enqueued::QueueFull; return result; }
 
     LinkRow snapshot;
     quint64 seq = 0;
@@ -811,6 +811,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueBatch(const QByteArray& fingerpri
 
     // One enqueue at a time per link: the batch takes consecutive numbers, nothing else in between.
     std::lock_guard<std::mutex> row(link->rowMutex);
+    if (ownerShareFull(*link, ownerUserId, count)) { result.status = Enqueued::QueueFull; return result; }
 
     LinkRow snapshot;
     quint64 first = 0;
@@ -915,6 +916,12 @@ void PlexusLinks::afterOwnedDeleted(const std::shared_ptr<Link>& link) {
         changed_ = true;
     }
     wake();
+}
+
+bool PlexusLinks::ownerShareFull(const Link& link, quint64 ownerUserId, int adding) {
+    qint64 linkBytes = 0, ownerBytes = 0, ownerItems = 0;
+    if (ownerUserId == 0) return false;
+    return !store_.kindBytes(link.row.id, {}, ownerUserId, &linkBytes, &ownerBytes, &ownerItems) || ownerItems + adding > kMaxOwnerQueueItems;
 }
 
 bool PlexusLinks::queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes) {
@@ -2131,8 +2138,7 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
     std::vector<quint64> broken;
     if (!store_.readQueue(id, after, fits, &items, &broken)) return;
 
-    // A row failing its seal can never be sent: dropped so it does not stop every item behind it until it expires.
-    // The next tick reads past it, the next item going as a jump.
+    // A row failing its seal can never be sent: dropped, so the next tick reads past it, the next item going as a jump.
     if (!broken.empty()) {
         bool dropped = false;
         {

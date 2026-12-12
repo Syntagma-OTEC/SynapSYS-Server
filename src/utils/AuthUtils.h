@@ -134,24 +134,6 @@ namespace synapsys::auth_detail {
 
 }
 
-/** @brief Argon2-hashes a credential as older accounts were stored; now only for the decoy. @throws HashGateBusy if too many run; std::runtime_error if hashing fails. */
-inline std::string hashPassword(const std::string& transportHash) {
-    if (sodium_init() < 0)
-        throw std::runtime_error("libsodium init failed");
-
-    synapsys::auth_detail::HashSlot slot;
-    char hash[crypto_pwhash_STRBYTES];
-    if (crypto_pwhash_str(
-        hash,
-        transportHash.c_str(), transportHash.size(),
-        crypto_pwhash_OPSLIMIT_MODERATE,
-        crypto_pwhash_MEMLIMIT_MODERATE
-    )!= 0) {
-        throw std::runtime_error("Argon2 hashing failed (out of memory?)");
-    }
-    return std::string(hash);
-}
-
 /** @brief Verifies a credential against an older account's "$argon2" hash, at login or a member's password check. @throws HashGateBusy if too many run. */
 inline bool validateUser(const std::string& transportHash, const std::string& storedArgon2Hash) {
     if (sodium_init() < 0)

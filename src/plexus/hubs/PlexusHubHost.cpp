@@ -171,8 +171,7 @@ PlexusHubs::Handled PlexusHubs::onLeave(const Item& item) {
     if (!hostStore_.server(l->hub, route->fp)) return Handled::Dropped;
     const auto m = hostStore_.member(l->hub, route->fp, l->userId);
 
-    // A member going changes a hub being copied: its move is called off first. A repeated leave changes nothing unless
-    // it takes their posts or reactions, or the account went.
+    // A member going calls off the hub's move first; a repeated leave changes nothing unless it takes posts, reactions or the account.
     if (m && movingOut(l->hub) && (!m->left || l->removePosts || l->removeReactions || l->reason == QLatin1String("deleted")))
         cancelOut(l->hub, QStringLiteral("cancelled"), true, 0, QStringLiteral("leave"));
     if (!m) {
@@ -616,9 +615,9 @@ void PlexusHubs::answerLive(const Route& route, LiveOp op, const QJsonObject& fr
 
     QJsonObject full = answer;
     for (auto it = page.begin(); it != page.end(); ++it) full.insert(it.key(), it.value());
-    if (links_.sendHubLive(route.linkId, full) || op != LiveOp::File) return;
+    if (links_.sendHubLive(route.linkId, full)) return;
 
-    // The files' budget towards that server is spent for now: said in a few bytes, so the member asks again shortly.
+    // The budget towards that server is spent for now: said in a few bytes, so the member asks again shortly.
     answer.insert(QStringLiteral("retryAfterSeconds"), 1);
     send(QStringLiteral("RATE_LIMITED"));
 }
@@ -1232,12 +1231,9 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
 
     const bool wasOn = before && before->on;
     if (on && !wasOn) {
-        const auto present = hostStore_.reactions(hubId, { target->postId });
-        bool emojiThere = false;
-        if (const auto it = present.find(target->postId); it != present.end())
-            for (const Reaction& e : it->second)
-                if (e.emoji == act.emoji) emojiThere = true;
-        if (!emojiThere) {
+        const int emojiThere = hostStore_.emojiOn(*target, act.emoji);
+        if (emojiThere < 0) return fail("SERVER_ERROR");
+        if (emojiThere == 0) {
             const int distinct = hostStore_.distinctEmoji(*target);
             if (distinct < 0) return fail("SERVER_ERROR");
             if (distinct >= kMaxEmojiPerPost) return fail("NOT_ALLOWED");
@@ -1488,8 +1484,7 @@ void PlexusHubs::publish(const QString& hub, const Applied& applied, const QStri
             if (probe.contains(QLatin1String("hosts"))) base.insert(QStringLiteral("hosts"), probe.value(QLatin1String("hosts")));
         }
 
-        // This server's own members who joined: mine marked for each one who reacted, the rest share one frame. Nothing of a
-        // person this server's operator blocked reaches them.
+        // This server's own members: mine marked for each who reacted, the rest share one frame; none sees a person the operator blocked.
         if (host_.toAccounts && !hidden(p.fp, p.userId) && !hidden(byFp, byUserId)) {
             QSet<uint64_t> reactors;
             for (const Reaction& r : onPost)

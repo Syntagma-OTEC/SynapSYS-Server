@@ -31,6 +31,14 @@ std::optional<CallRegistry::Grant> CallRegistry::takeTicket(uint64_t userId, uin
     return ticket.grant;
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> CallRegistry::ticketHolders(qint64 nowMs) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    for (auto it = tickets_.cbegin(); it != tickets_.cend(); ++it)
+        if (nowMs - it->issuedMs <= kTicketGraceMs) out.emplace_back(it->channelId, it.key());
+    return out;
+}
+
 int CallRegistry::size(uint64_t channelId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = calls_.constFind(channelId);
@@ -220,8 +228,7 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
 
     // A broadcast reaches the whole call, a whisper its targets alone, anything else the speaker's room.
     // A whisper silently skips anyone who blocked the whisperer or was blocked by them.
-    // Routes sit in a vector sized before any reference is taken: a growing hash would move them and the
-    // speaker's own route would dangle.
+    // Routes sit in a vector sized first: a growing hash would move them and leave the speaker's own route dangling.
     std::vector<Member>& members = it->members;
     std::vector<Route> routes(members.size());
     for (size_t s = 0; s < members.size(); ++s) {

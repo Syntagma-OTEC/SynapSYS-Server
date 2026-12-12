@@ -22,14 +22,10 @@ bool opens(const QString& stored, const QString& accountId, const QString& crede
     // After Second Apoptosis nothing opens, the old hashes included.
     if (synapsys::auth::keysWiped()) return false;
 
-    // The cost depends on the request alone: an old credential costs one Argon2, against the old hash or a hash
-    // of nothing. Otherwise a slow answer would tell which names exist unconverted, or keep an old code.
-    bool legacyMatch = false;
-    if (isTransportHash(legacy)) {
-        static const std::string decoyArgon2 = hashPassword(std::string());
-        const bool old = synapsys::auth::isLegacyHash(stored);
-        legacyMatch = validateUser(legacy.toStdString(), old ? stored.toStdString() : decoyArgon2) && old;
-    }
+    // Argon2 only for a hash still in the old format: any other name, unknown ones included, costs nothing here.
+    // The price is a slower answer for names unconverted since before protocol 53 (SECURITY.md).
+    const bool legacyMatch = synapsys::auth::isLegacyHash(stored) && isTransportHash(legacy)
+                             && validateUser(legacy.toStdString(), stored.toStdString());
     const bool keyedMatch = synapsys::auth::keyedMatches(stored, accountId, credential);
     return legacyMatch || keyedMatch;
 }

@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QStringList>
+#include <QTimer>
 #include <functional>
 #include <string>
 #include <vector>
@@ -66,6 +67,9 @@ namespace synapsys::controller {
 
         /** @brief kTestConsoleLine; the caller checked the test hooks are on. */
         static void handleTestLine(ClientRequest& r);
+
+        /** @brief SIGTERM and SIGINT stop the server as /shutdown 0 does; set before ncurses, which takes them only if unset. */
+        static void stopOnSignals();
 
     private:
         friend class SecretFlow;
